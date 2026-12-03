@@ -234,8 +234,13 @@ def classify(snapshot: StateSnapshot) -> Verdict | None:
     if fe.moving or fe.turning:
         return Verdict(FREE, 0.95, True, {**base, "phase": "turning" if fe.turning else "stepping"})
     if snapshot.map is None or snapshot.map.player is None:
-        # the map reader fails for a few frames around a warp; nothing can be planned without it
-        return Verdict(FREE, 0.8, True, {**base, "phase": "map_unavailable"})
+        # the map reader fails for a few frames around a warp (and deterministically on some
+        # cave maps such as the Three Island Dunsparce Tunnel).  We reach this line only with
+        # a standing avatar, free controls and no fade/move/turn/forced movement: the player
+        # is decision-ready.  Marking it BUSY makes the runner busy-wait forever and never
+        # emit a decision frame (E_BUSY_STUCK / RUN_CHURN), so it must claim non-busy and let
+        # the builder offer an ambient/diagnostic decision instead of blocking on the map.
+        return Verdict(FREE, 0.8, False, {**base, "phase": "map_unavailable"})
     if not snapshot.map.player.position_consistent:
         return Verdict(FREE, 0.9, True, {**base, "phase": "position_settling"})
     return Verdict(FREE, 0.95, False, {**base, "phase": "controllable"})
