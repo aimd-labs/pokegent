@@ -378,9 +378,8 @@ def object_targets(
             and obj.hidden_flag_set is not False
             and not (
                 exempt_required_npc_hidden
-                and obj.local_id == required_npc
                 and (
-                    obj.hidden_flag_set is None
+                    (obj.local_id == required_npc and obj.hidden_flag_set is None)
                     or obj.local_id in claimable_collect_npcs
                 )
             )
