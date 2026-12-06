@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import pytest
 
-import pokegent.games.observation as observation
-import pokegent.games.plugin as plugin
 from second_title_fixture import (
     CAPABILITIES,
     GAME,
@@ -19,6 +17,9 @@ from second_title_fixture import (
     SecondTitlePlugin,
     make_observation,
 )
+
+import pokegent.games.observation as observation
+import pokegent.games.plugin as plugin
 
 OTHER = b"synthetic-unrelated-rom" * 8
 
