@@ -8,7 +8,6 @@ real title, no support claim.
 from __future__ import annotations
 
 import pytest
-
 from second_title_fixture import (
     CAPABILITIES,
     GAME,
