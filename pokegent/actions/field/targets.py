@@ -713,10 +713,26 @@ def pc_targets(state: MapState, nav: N.Navigator) -> list[Target]:
 
 
 def tile_target(state: MapState, x: int, y: int) -> Target:
+    # A ``reach`` objective onto a step-trigger warp tile (a cave door, ladder or warp
+    # pad, e.g. the Lorelei cave door at Indigo Plateau PC 1F tile (4,1)) must surface
+    # as a walk/stand ONTO the tile so the step warp fires.  ``final="none"`` (the plain
+    # tile default) is refused by :func:`plan_target` on any terminal tile ("a warp tile
+    # on the way is a trap, not a standing place"), so from anywhere not already on the
+    # tile there was no exposed walk and the step trigger never fired.  Mark the tile as
+    # a ``step`` warp when it carries a non-door warp (door tiles are entered by standing
+    # south and pressing A, never by walking onto them).
+    final = next(
+        (
+            ("step" if (w.trigger or "step") != "door" else "none")
+            for w in state.warps
+            if w.x == x and w.y == y
+        ),
+        "none",
+    )
     return Target(
         f"tile:{x}:{y}",
         "tile",
-        "none",
+        final,
         f"Walk to a specific spot of this area ({x}, {y})",
         (Approach((x, y), None),),
         at=(x, y),
