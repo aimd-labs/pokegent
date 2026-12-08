@@ -31,7 +31,7 @@ pokegent rom-data setup --rom "$FIRERED_ROM_PATH" --out-dir "$POKEGENT_LOCAL_DAT
   --decomp /absolute/private/pinned-pokefirered.tar.gz
 ```
 
-The [local-data guide](local-data.md#explicit-local-setup) names the exact pret
+The [local-data guide](../local-data.md#explicit-local-setup) names the exact pret
 source pin, digest and offline archive/checkout rules. Local-data and cache paths
 must be separate; choose absent output paths. Omitting `--decomp` permits the fixed
 public source download. Preserve failed prefixes and restart Python after setup.

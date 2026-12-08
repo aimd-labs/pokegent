@@ -95,7 +95,7 @@ games:
         - test_path
         sources:
         - pokegent/server.py
-        - docs/connect-your-agent.md
+        - docs/getting-started/connect-your-agent.md
         test_paths:
         - tests/test_step_choose_frame_id.py
         - tests/test_agent_onboarding.py
@@ -147,7 +147,7 @@ games:
         sources:
         - pokegent/app.py
         - pokegent/emulator.py
-        - docs/clean-start.md
+        - docs/getting-started/clean-start.md
         test_paths:
         - tests/test_intro_save_validation.py
         limitations: Full multi-game/session lifecycle not audited.
@@ -622,7 +622,7 @@ games:
         - documented_native_smoke
         sources:
         - pokegent/actions/menu/system_flow/build_endgame.py
-        - docs/clean-start.md
+        - docs/getting-started/clean-start.md
         test_paths:
         - tests/test_intro_save_validation.py
         limitations: Native smoke documented; complete intro variants not demonstrated.

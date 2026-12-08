@@ -23,7 +23,7 @@ For the ROM-free setup and checks:
 For local emulator runs, in addition:
 
 - mGBA Python bindings and the native `libmgba` library. mGBA is external; it is not bundled
-  in this repository. See the [bounded native setup](docs/native-install.md) for the tested
+  in this repository. See the [bounded native setup](docs/getting-started/native-install.md) for the tested
   Ubuntu 24.04 amd64 / Python 3.11 path.
 - Your own legally obtained supported FireRed ROM, kept outside the checkout. No ROM, save,
   extracted game tables, map index, sprites or gameplay recordings are included.
@@ -70,7 +70,7 @@ locks and are not native or cross-platform claims; `native-helper` keeps its own
 | Native/emulator path | Ubuntu 24.04 amd64, CPython 3.11, `mgba==0.10.2`, `libmgba0.10t64=0.10.2+dfsg-1.1build3` | Other systems, architectures and minimal images |
 | Game data | FireRed USA Rev 0; local setup reached the first field and three RAM-verified movements | Other ROM revisions, full-game coverage |
 
-The [native setup](docs/native-install.md) and [clean-start](docs/clean-start.md) guides
+The [native setup](docs/getting-started/native-install.md) and [clean-start](docs/getting-started/clean-start.md) guides
 carry the source pins and limits behind these rows. Setup success alone is not gameplay proof,
 and synthetic checks do not establish the full compatibility matrix.
 
@@ -90,20 +90,20 @@ not gameplay proof, and no row claims complete campaign reliability.
 
 The quick start does not install or exercise the emulator. For an emulator run:
 
-1. Complete the [native mGBA setup](docs/native-install.md).
+1. Complete the [native mGBA setup](docs/getting-started/native-install.md).
 2. Generate the local data and private ROM cache with
    [`pokegent rom-data setup --rom "$FIRERED_ROM_PATH" --out-dir "$POKEGENT_LOCAL_DATA_DIR"`](docs/local-data.md#explicit-local-setup).
 3. Export `POKEGENT_LOCAL_DATA_DIR` and an absolute `FIRERED_ROM_PATH` before startup.
-4. Follow the [clean-start recipe](docs/clean-start.md) for a fresh game and agent choices.
+4. Follow the [clean-start recipe](docs/getting-started/clean-start.md) for a fresh game and agent choices.
 
 Install `.[firered,dashboard]` for later emulator setup (`firered` and `rom` are aliases for
 `mgba`). The extra installs the Python binding only; the separate native `libmgba` and the
-[bounded native setup](docs/native-install.md) preflight still apply. `POKEGENT_LOCAL_DATA_DIR`
+[bounded native setup](docs/getting-started/native-install.md) preflight still apply. `POKEGENT_LOCAL_DATA_DIR`
 supplies the local game-data files; `POKEGENT_MAP_GROUPS` optionally overrides the map index.
 Keep generated data outside the repository. Unknown ROM revisions fail closed.
 
 The local dashboard listens on `http://127.0.0.1:19701`.
-See [connect your own agent or model](docs/connect-your-agent.md),
+See [connect your own agent or model](docs/getting-started/connect-your-agent.md),
 [configuration](docs/configuration.md), the [objective format](docs/objective-file.md),
 and [contracts](docs/contracts.md). Copy `pokegent.example.yaml` to ignored `pokegent.yaml`
 for local configuration. Keep credentials in environment variables.

@@ -22,7 +22,7 @@ from examples.choose_inspected_frame import main
 from pokegent import server
 from pokegent.user_config import load_user_config, to_legacy_config
 
-GUIDE = Path(__file__).resolve().parents[1] / "docs/connect-your-agent.md"
+GUIDE = Path(__file__).resolve().parents[1] / "docs/getting-started/connect-your-agent.md"
 
 
 @pytest.fixture
