@@ -238,6 +238,22 @@ def _start_menu_openable(ctx: BuildContext, snapshot) -> bool:
     )
 
 
+def _recent_fly_failures(ctx: BuildContext) -> int:
+    """Count non-progressing Fly failures in the runner's bounded failure window.
+
+    Fly is one executor family: a failure at any destination is evidence that the whole
+    family is stuck this frame.  Interrupted handoffs do not count (same rule as the
+    option ledger), so a battle or dialog cannot disable Fly.
+    """
+    return sum(
+        1
+        for failure in ctx.recent_failed
+        if failure.get("scene_id") == "field.free"
+        and str(failure.get("option_id", "")).startswith("fly:")
+        and _failure_counts_toward_demotion(failure)
+    )
+
+
 def _failure_counts_toward_demotion(failure: Mapping[str, Any]) -> bool:
     """Return whether a failed attempt is evidence that the option is genuinely stuck.
 
@@ -534,6 +550,7 @@ class FieldBuilder:
 
         objective, resolved = self._objective(ctx)
         resolved, collect_sources = resolve_collect_navigation(snap, resolved, self.world)
+        resolved = self._avoid_failed_fly(ctx, resolved)
         nav = N.Navigator(state)
         search = nav.search()
         signature = capability_signature(snap)
@@ -2244,6 +2261,27 @@ class FieldBuilder:
 
     # -- objective ---------------------------------------------------------------------------------
 
+    def _avoid_failed_fly(
+        self, ctx: BuildContext, resolved: ResolvedObjective | None
+    ) -> ResolvedObjective | None:
+        """Plan without Fly after repeated executor failures.
+
+        The graph's Fly shortcut is cheaper than the walk/Surf corridor, so a broken Fly
+        executor keeps winning the route even after every attempt failed (issue #586: a
+        Cinnabar run dead-ended because the only planned off-island step was Fly).  Once the
+        bounded recent-failure window reaches the ledger limit, exclude Fly from this
+        frame's objective so the planner proves the on-foot corridor instead.  The exclusion
+        is local to the frame: when the failure window clears, Fly is available again.
+        """
+        if resolved is None or _recent_fly_failures(ctx) < self.ledger.limit:
+            return resolved
+        if "fly" in resolved.objective.forbid:
+            return resolved
+        objective = resolved.objective.model_copy(
+            update={"forbid": (*resolved.objective.forbid, "fly")}
+        )
+        return replace(resolved, objective=objective)
+
     def _objective(self, ctx: BuildContext) -> tuple[Objective | None, ResolvedObjective | None]:
         if self.objectives is None or ctx.goal_id is None:
             return None, None
@@ -2603,14 +2641,22 @@ class FieldBuilder:
         cost = None
         tail = 0
         route_selected = False
-        if semantic is not None and semantic.kind == "fly":
+        fly_forbidden = bool(
+            (resolved is not None and "fly" in resolved.objective.forbid)
+            or _recent_fly_failures(ctx) >= self.ledger.limit
+        )
+        if semantic is not None and semantic.kind == "fly" and not fly_forbidden:
             dest_key = semantic.target_dict().get("dest")
             dest = fly.DESTINATIONS_BY_KEY.get(tuple(dest_key)) if dest_key is not None else None
             if dest is not None and navigation_plan is not None:
                 cost = navigation_plan.cost
                 tail = cost - semantic.cost if cost is not None else 0
             route_selected = dest is not None
-        elif resolved is not None and resolved.target.map_key is not None:
+        elif (
+            not fly_forbidden
+            and resolved is not None
+            and resolved.target.map_key is not None
+        ):
             # An explicit Fly destination is itself an executable objective, even when the
             # shortest graph plan currently prefers walking or has no verified route tail.
             requested = fly.DESTINATIONS_BY_KEY.get(resolved.target.map_key)
@@ -2628,6 +2674,7 @@ class FieldBuilder:
         # pass the same launch-cell proof used by the executor.
         if (
             dest is not None
+            and not fly_forbidden
             and (current_map_key is None or dest.map_key != current_map_key)
             and (not hasattr(state, "identity") or fly.can_launch(state))
         ):
@@ -2662,7 +2709,12 @@ class FieldBuilder:
                     expected_postcondition=f"Arrive at {T.pretty_map_name(dest.name)}.",
                 )
             )
-        if not route_selected and hasattr(state, "identity") and fly.can_launch(state):
+        if (
+            not route_selected
+            and not fly_forbidden
+            and hasattr(state, "identity")
+            and fly.can_launch(state)
+        ):
             # No planner edge or explicit objective selected Fly, but the scene is otherwise
             # ready.  Expose a small, stable set of visited destinations as general travel
             # choices.  They are never marked as serving the objective because no route proves
