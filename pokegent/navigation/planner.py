@@ -33,7 +33,26 @@ BLOCKED_SEARCH_TRUNCATED_FACT = "blocked route search truncated to keep the fron
 AVAILABLE_SEARCH_TRUNCATED_FACT = (
     "available route search truncated to keep the frontier reserve"
 )
+# A cross-map step-warp door reached through a SHORT Strength boulder maze is still an open
+# crossing: bound the number of pushable boulders accepted before a corridor is left to the
+# frontier reserve (live-0644 Six Island Ruin Valley -> Dotted Hole, #591 extended).
+_BOULDER_GATE_MAX_PUSHES = 8
 _objective_work: ContextVar[list[int] | None] = ContextVar("objective_work", default=None)
+
+
+def _pushable_strength_gate(edge: NavigationEdge) -> bool:
+    """True for a last-mile obstacle the player clears by pushing Strength boulders.
+
+    A Strength ``boulder_push`` whose unmet requirements are all ``strength`` is a routing
+    capability (#579), not a corridor gate: the agent can push it once in position, so the
+    corridor-frontier reserve owes it nothing.  A closed gate (unmet banner/warp/var/story
+    flag to the next map) is never pushable.
+    """
+    if edge.kind not in ("boulder_push", "field_move"):
+        return False
+    if not edge.unmet:
+        return False
+    return all(req.key == "strength" for req in edge.requirements if not req.met)
 
 
 @contextmanager
@@ -565,7 +584,12 @@ class NavigationPlanner:
                 source_rank = rank.get(node.map_key)
                 destination_rank = rank.get(edge.destination.map_key)
                 if edge.unmet:
-                    if (
+                    if _pushable_strength_gate(edge):
+                        # Strength boulder maze: a capability, not a gate. Expand through it
+                        # so the probe can reach the OPEN step-warp door beyond (#591 ext,
+                        # live-0644 Ruin Valley -> Dotted Hole).
+                        pass
+                    elif (
                         source_rank is not None
                         and destination_rank is not None
                         and destination_rank == source_rank + 1
@@ -576,7 +600,9 @@ class NavigationPlanner:
                         )
                     ):
                         frontier = destination_rank, cost + edge.cost, search_state, edge
-                    continue
+                        continue
+                    else:
+                        continue
                 # An available forward crossing that advances to the next map on the corridor is
                 # the deepest OPEN transition reached so far. Keep expanding through it (a deeper
                 # closed transition may still exist), but remember it as the fallback tip: when the
@@ -661,9 +687,25 @@ class NavigationPlanner:
             # search's remaining allowance.
             if saved is not None and work is not None:
                 work[0], work[1] = saved
-        if probe is None or probe.route is None or probe.unmet:
+        if probe is None or probe.route is None:
             return False
-        return probe.route[-1].destination.map_key == target.map_key
+        if probe.route[-1].destination.map_key != target.map_key:
+            return False
+        if not probe.unmet:
+            return True
+        # An OPEN step-warp door reached through a SHORT Strength boulder maze is still an
+        # open crossing: the player pushes the bounded boulders with Strength (a last-mile
+        # footstep kind, never a corridor gate), so no frontier reserve is owed (#591 extended,
+        # live-0644 Six Island Ruin Valley -> Dotted Hole).  A true CLOSED corridor gate (an
+        # unmet banner/warp/var crossing to the next map) must keep the reserve (#488/#489).
+        pushes = 0
+        for row in probe.route:
+            if not row.unmet:
+                continue
+            if not _pushable_strength_gate(row):
+                return False  # an unmet non-boulder corridor gate: keep the frontier reserve
+            pushes += 1
+        return pushes <= _BOULDER_GATE_MAX_PUSHES
 
     def plan_to_boulder_push(
         self,
