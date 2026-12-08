@@ -215,7 +215,53 @@ def warp_target(state: MapState, nav: N.Navigator, warp) -> Target:
         if twin:
             return Target(option_id, "warp", "step", label, (), at=at, info=info,
                           unavailable="inert_duplicate")  # fmt: skip
-    return Target(option_id, "warp", "step", label, (Approach(at, None),), at=at, info=info)
+    return Target(
+        option_id,
+        "warp",
+        "step",
+        label,
+        _step_warp_approaches(state, nav, at),
+        at=at,
+        info=info,
+    )
+
+
+def _step_warp_approaches(
+    state: MapState, nav: N.Navigator, at: tuple[int, int]
+) -> tuple[Approach, ...]:
+    """Field approaches to a step-trigger warp tile.
+
+    A step warp fires when the avatar steps from an ADJACENT tile ONTO the warp tile
+    (TryStartWarpEventScript reads the tile under the player after the step).  When the warp
+    tile itself is standable (ladder, warp pad) the avatar can plan straight onto it and the
+    step fires on arrival; that single standing-on-the-tile approach is kept first so the
+    framing walk surfaces it directly.
+
+    But when the warp tile is impassable (the Lorelei / Ruin Valley cave-door rows: the entry
+    tile has collision set, so there is no search node AT it), a stand-on approach has no node
+    and plan_target returns None -- the avatar can walk to the ADJACENT tile yet has no
+    executable step through the door, so the warp never fires and warp_done fails
+    (map_unchanged).  In that case offer the walkable neighbour stands facing the door too:
+    plan_target reaches one of them and the runner's last move presses ONTO the door, firing
+    the step warp.
+    """
+    approaches: list[Approach] = [Approach(at, None)]
+    if nav.state.collision(*at) != 0:
+        standable = {
+            (at[0] - vx, at[1] - vy): facing
+            for facing, (vx, vy) in (
+                ("N", (0, -1)), ("S", (0, 1)), ("W", (-1, 0)), ("E", (1, 0))
+            )
+        }
+        width = state.layout.width
+        height = state.layout.height
+        for (nx, ny), facing in standable.items():
+            if not (0 <= nx < width and 0 <= ny < height):
+                continue
+            if nav.state.collision(nx, ny) != 0:
+                continue
+            approaches.append(Approach((nx, ny), facing))
+    return tuple(approaches)
 
 
 def _collocated_door_sign(state: MapState, warp: "WarpInfo") -> int | None:
@@ -833,7 +879,7 @@ def plan_target(nav: N.Navigator, search: N.Search, target: Target) -> Plan | No
         node = search.best_at(*approach.stand)
         if node is None:
             continue
-        if target.final == "step" and node == search.start:
+        if target.final == "step" and approach.stand == target.at and node == search.start:
             # standing ON the warp tile (a mat arrival): stepping on it warps, so step off and back
             replay = _step_off_and_back(nav, search.start)
             if replay is None:
