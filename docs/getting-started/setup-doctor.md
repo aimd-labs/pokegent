@@ -30,7 +30,7 @@ produce interpreter caches. The report omits private paths, measured ROM hashes 
 details. Review local diagnostic output before sharing.
 
 Next actions are the existing [native preflight](native-install.md),
-[local data setup](local-data.md#explicit-local-setup),
+[local data setup](../local-data.md#explicit-local-setup),
 [agent connection](connect-your-agent.md) and [clean-start verification](clean-start.md).
 Do not bypass a blocked check or claim gameplay readiness. Full bootstrap, native diagnostics,
 cache checks and fresh-agent acceptance remain separate work under

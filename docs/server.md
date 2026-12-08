@@ -13,7 +13,7 @@ pokegent run --state path/to/start.state --rom "$FIRERED_ROM_PATH" \
   --max-steps 5 --out runs/agent-demo
 ```
 
-Use the [connect-your-agent guide](connect-your-agent.md#agent-mode-inspect-choose-verify)
+Use the [connect-your-agent guide](getting-started/connect-your-agent.md#agent-mode-inspect-choose-verify)
 and its executable example to inspect a frame and submit its exact `frame_id` with an offered
 `option_id`. The default bridge port is 19760. `pokegent step --port 19760` can inspect a frame.
 With `choose --frame-id <id>`, the CLI sends that inspected token without a `GET` and prints
