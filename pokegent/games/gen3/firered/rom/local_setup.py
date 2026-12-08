@@ -120,7 +120,7 @@ def _rerun(directory: Path, identity: dict) -> None:
         if len(content) > 65536:
             raise SetupError('existing setup manifest invalid')
         manifest = json.loads(content.decode('utf-8'))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         raise SetupError('existing setup manifest invalid') from None
     if manifest != {**identity, 'sha256': hashes}:
         raise SetupError('existing output differs; choose a new --out-dir')

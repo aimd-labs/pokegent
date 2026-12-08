@@ -410,7 +410,9 @@ def test_changed_local_output_is_never_repaired_silently(setup_inputs):
 
 
 
-@pytest.mark.parametrize('kind', ['fifo', 'directory', 'symlink', 'oversized', 'invalid-json'])
+@pytest.mark.parametrize('kind', [
+    'fifo', 'directory', 'symlink', 'oversized', 'invalid-json', 'deep-json',
+])
 def test_rerun_rejects_invalid_manifest_without_repair(setup_inputs, monkeypatch, kind):
     rom, out, decomp, cache, profile, _ = setup_inputs
     setup.setup(rom, out, decomp=decomp, cache_root=cache, profile=profile,
@@ -428,6 +430,9 @@ def test_rerun_rejects_invalid_manifest_without_repair(setup_inputs, monkeypatch
         manifest.symlink_to(other)
     elif kind == 'oversized':
         manifest.write_bytes(b' ' * 65537)
+    elif kind == 'deep-json':
+        # Below the byte cap, but beyond the supported Python parser's depth limit.
+        manifest.write_bytes(b'[' * 12000 + b'0' + b']' * 12000)
     else:
         manifest.write_bytes(b'{')
 
