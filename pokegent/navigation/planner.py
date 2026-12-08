@@ -700,28 +700,38 @@ class NavigationPlanner:
         capabilities: CapabilityState = CapabilityState(),
         *,
         live: MapState | None = None,
-        limit: int = 250_000,
+        sublimit: int = 8_000,
     ) -> NavigationPlan | None:
-        """Prove the in-map walk prefix to a door/step warp toward ``target``.
+        """Prefer an in-map door/step warp toward ``target`` over an OPEN corridor crossing.
 
         The available search prunes edges whose capability requirement is unmet but keeps a
-        plain door/step warp traversal when its destination is on (or toward) the objective
-        map path.  In a normal plan() a reserve-capped available search can still be truncated
-        before it reaches that door (live Dotted Hole on Six Island Ruin Valley -> Dotted Hole
-        1F, issue #590): a tall-grass wild snaps the player back and the corridor-frontier
-        fallback names a cheaper banner-corridor exit instead, dropping the door warp.  Walk the
-        current map and return the prefix up to the first reachable door/step warp whose landing
-        map is on the map corridor to the objective, so the frame keeps surfacing the door
-        approach instead of only the truncated fact (mirrors #577 keeping the walk prefix to a
-        gated door).
+        plain door/step warp traversal when its destination is on (or toward) the objective map
+        path.  In a normal plan() a reserve-capped available search can still be truncated before
+        it reaches that door (live Dotted Hole on Six Island Ruin Valley -> Dotted Hole 1F, issue
+        #590): a tall-grass wild snaps the player back and the corridor-frontier fallback names a
+        cheaper banner-corridor exit instead, dropping the door warp.  Walk the current map and
+        return the prefix up to the first door/step warp whose landing is a *verified* advance on
+        the map corridor toward the objective, so the frame keeps surfacing the door approach
+        instead of only the truncated fact (mirrors #577 keeping the walk prefix to a gated door).
+
+        This optional search is deliberately bounded and harmless to the already-proven advancing
+        frontier the adapter holds:
+          * exploration is restricted to ``start``'s own map -- only the selected terminal warp
+            may cross a map boundary, so a cheap off-corridor decoy can never run away with the
+            frame;
+          * it draws from its own charged ``sublimit`` and never touches the shared objective-frame
+            budget, so a long in-map walk returns ``None`` without exhausting (and thereby
+            discarding via ``_abandon``) the usable frontier;
+          * a forward map rank alone is not accepted as a continuation -- a warp can land in an
+            isolated component of the destination map with no way onward.  ``_landing_continuation``
+            boundedly re-walks the landing map and confirms a corridor-forward edge before the door
+            is preferred, preserving the known advancing frontier as the negative control.
         """
-        work = _objective_work.get()
-        if work is not None:
-            remaining = work[2] - work[0]
-            limit = max(1, min(limit, remaining))
         corridor = self.graph.map_route(start.map_key, target.map_key)
         rank = {map_key: index for index, map_key in enumerate(corridor)}
         start_rank = rank.get(start.map_key)
+        if start_rank is None:
+            return None
         tracked_flags = self.graph.stateful_flags_toward(start.map_key, target.map_key)
         initial_flags = frozenset(flag for flag in tracked_flags if flag in capabilities.flags)
         start_state = (start, initial_flags)
@@ -740,7 +750,7 @@ class NavigationPlanner:
             node, stateful_flags = search_state
             if cost != distance.get(search_state):
                 continue
-            if explored >= limit or not _take_objective_expansion(self.events, "blocked"):
+            if explored >= sublimit:
                 return None
             explored += 1
             effective = self._capabilities_for_state(capabilities, stateful_flags, tracked_flags)
@@ -750,18 +760,29 @@ class NavigationPlanner:
                 live=live if node.map_key == start.map_key else None,
                 include_unmet=False,
             ):
-                if edge.kind == "warp" and not edge.unmet:
-                    dest_rank = rank.get(edge.destination.map_key)
-                    if dest_rank is not None and (start_rank is None or dest_rank > start_rank):
-                        route = self._route_stateful(parent, search_state) + (edge,)
-                        return NavigationPlan(
-                            start,
-                            target,
-                            sum(row.cost for row in route),
-                            route,
-                            unmet=(),
-                            explored=explored,
-                        )
+                dest_rank = rank.get(edge.destination.map_key)
+                if (
+                    edge.kind == "warp"
+                    and not edge.unmet
+                    and dest_rank is not None
+                    and dest_rank > start_rank
+                    and self._landing_continuation(
+                        edge.destination, corridor, rank, capabilities, sublimit
+                    )
+                ):
+                    route = self._route_stateful(parent, search_state) + (edge,)
+                    return NavigationPlan(
+                        start,
+                        target,
+                        sum(row.cost for row in route),
+                        route,
+                        unmet=(),
+                        explored=explored,
+                    )
+                # Current-map only: never expand through an edge that leaves ``start``'s map. The
+                # terminal warp handled above is the only transition allowed across a boundary.
+                if edge.destination.map_key != start.map_key:
+                    continue
                 new_cost = cost + edge.cost
                 next_flags = self._next_stateful_flags(stateful_flags, edge, tracked_flags)
                 next_state = edge.destination, next_flags
@@ -771,6 +792,58 @@ class NavigationPlanner:
                 parent[next_state] = search_state, edge
                 heapq.heappush(heap, (new_cost, next(sequence), 0, next_state))
         return None
+
+    def _landing_continuation(
+        self,
+        landing: NavigationNode,
+        corridor: tuple[tuple[int, int], ...],
+        rank: dict[tuple[int, int], int],
+        capabilities: CapabilityState,
+        sublimit: int,
+    ) -> bool:
+        """Whether the warp landing is a *verified* advance along the corridor toward the target.
+
+        A warp to a later corridor map is not by itself a usable step: the entry tile can sit in
+        an isolated component of the destination map with no way onward (issue #590 negative
+        control), while NavigationPlan.reachable is derived from cost and unmet alone.  Boundedly
+        re-walk the landing map from the entry tile and confirm a corridor-forward edge (a map
+        strictly deeper on the corridor) is reachable, so only target-directed evidence prefers the
+        door; otherwise the adapter keeps the known advancing frontier.  Landing on the final
+        corridor map is arrival and needs no onward proof.  Uses its own charged ``sublimit`` and
+        never draws from the shared objective-frame budget.
+        """
+        landing_rank = rank.get(landing.map_key)
+        if landing_rank is None:
+            return False
+        if landing_rank >= len(corridor) - 1:
+            return True
+        tracked = self.graph.stateful_flags_toward(landing.map_key, corridor[landing_rank + 1])
+        initial_flags = frozenset(flag for flag in tracked if flag in capabilities.flags)
+        start_state = (landing, initial_flags)
+        seen = {start_state}
+        queue: list[tuple[NavigationNode, frozenset[int]]] = [start_state]
+        explored = 0
+        head = 0
+        while head < len(queue):
+            node, flags = queue[head]
+            head += 1
+            if explored >= sublimit:
+                return False
+            explored += 1
+            effective = self._capabilities_for_state(capabilities, flags, tracked)
+            for edge in self.graph.edges_from(node, effective, live=None, include_unmet=False):
+                onward_rank = rank.get(edge.destination.map_key)
+                if onward_rank is not None and onward_rank > landing_rank:
+                    return True
+                if edge.destination.map_key != landing.map_key:
+                    continue
+                next_flags = self._next_stateful_flags(flags, edge, tracked)
+                next_state = edge.destination, next_flags
+                if next_state in seen:
+                    continue
+                seen.add(next_state)
+                queue.append(next_state)
+        return False
 
     def _search(
         self,

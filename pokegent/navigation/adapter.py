@@ -330,8 +330,11 @@ class NavigationAdapter:
             # The frontier named an OPEN banner-corridor crossing (issue #590 Dotted Hole on
             # Ruin Valley): it may be a cheaper water-path exit while a door/step warp toward the
             # objective is what the player must approach. Walk the current map and prefer a
-            # reachable door/step warp whose landing map is on the corridor to the objective, so
-            # the frame keeps surfacing the door instead of only the truncated/dropped fact.
+            # reachable door/step warp whose landing is a *verified* advance on the corridor to the
+            # objective, so the frame keeps surfacing the door instead of only the truncated/
+            # dropped fact. The optional walk draws from its own sublimit and never exhausts the
+            # shared objective-frame budget, so it can only return None (keeping the frontier) and
+            # can never cause the outer plan() to _abandon the already-proven frontier.
             door = self.planner.plan_to_door_step(
                 plan.start, target, capabilities, live=live
             )
