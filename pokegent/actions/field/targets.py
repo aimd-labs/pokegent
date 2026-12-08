@@ -725,13 +725,15 @@ def tile_target(
     # it): a pass-through warp tile on a forward-walk / corridor-frontier path is never a
     # standing place, so it must not surface as a competing route step (route decider #132
     # regression).  Door tiles are entered by standing south and pressing A, never by
-    # walking onto them, so they stay ``"none"`` even as a destination.
+    # walking onto them, so they stay ``"none"`` even as a destination. Only an
+    # explicitly known, static step trigger can bind a fixed destination here.
+    # Directional, scripted, unknown and dynamic warps retain their typed path.
     final = "none"
     step_warp = None
     if warp_step:
         step_warp = next((
             w for w in state.warps
-            if w.x == x and w.y == y and (w.trigger or "step") != "door"
+            if w.x == x and w.y == y and w.trigger == "step" and not w.dynamic
         ), None)
         final = "step" if step_warp is not None else "none"
     info: dict[str, object] = {"x": x, "y": y}

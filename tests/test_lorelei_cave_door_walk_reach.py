@@ -187,3 +187,34 @@ def test_pass_through_warp_tile_stays_plain_walk():
     state = _build(warp_xy=(3, 1), player_xy=(0, 2))
     target = tile_target(state, 3, 1)  # no warp_step: this is a pass-through tile
     assert target.final == "none", target.final
+
+
+def test_step_reach_does_not_promote_other_warp_triggers():
+    """Only proven static step warps may use the coordinate-walk transition shortcut."""
+    for trigger in ("door", "arrow", "stairs", "none", None):
+        state = _build()
+        warp = state.warps[0].model_copy(update={"trigger": trigger})
+        state = state.model_copy(update={"warps": (warp,)})
+        target = tile_target(state, warp.x, warp.y, warp_step=True)
+        assert target.final == "none", trigger
+        assert "dest" not in target.info, trigger
+
+
+def test_dynamic_step_warp_does_not_bind_static_destination():
+    """MAP_DYNAMIC must remain a typed warp, never a fixed coordinate destination."""
+    state = _build()
+    warp = state.warps[0].model_copy(update={
+        "dynamic": True, "dest_group": 127, "dest_number": 127,
+    })
+    state = state.model_copy(update={"warps": (warp,)})
+    target = tile_target(state, warp.x, warp.y, warp_step=True)
+    assert target.final == "none"
+    assert "dest" not in target.info
+
+
+def test_static_step_reach_preserves_destination():
+    state = _build()
+    warp = state.warps[0]
+    target = tile_target(state, warp.x, warp.y, warp_step=True)
+    assert target.final == "step"
+    assert target.info["dest"] == (warp.dest_group, warp.dest_number)
