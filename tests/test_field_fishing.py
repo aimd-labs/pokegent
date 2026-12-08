@@ -407,3 +407,74 @@ def test_kindle_road_no_bite_result_on_a_dialog_resolves_as_no_battle():
         after=_obs(scene="field.free", frame=100).snapshot,
     )
     assert fishing.resolved(settled_ctx) is False
+
+
+def test_world_options_enrich_rod_option_with_fishing_species():
+    """A legal rod cast by fishable water exposes the map's fishing table and a fish-only
+    dex goal (e.g. Qwilfish) as the option's species list and serves_goal.
+
+    Regression (live Six Island Water Path): the rod option was surfaced only as a generic
+    ``field_action`` with no target tile, so the world enrichment skipped it entirely --
+    no species, no unseen_species, no serves_goal -- and the agent never connected fishing
+    to an unseen fish-only dex entry.
+    """
+    from pokegent.actions.field.builder import FieldBuilder
+    from pokegent.goals.models import DexOwnedProbe, Objective, Target
+    from pokegent.options.models import Option
+
+    rod = Option(
+        id="item:100:none",
+        label="Use Good Rod",
+        description="Use Good Rod.",
+        legality=Legality.LEGAL,
+        executor_ref="field.fish",
+        executor_args={"item_id": 100, "party_slot": -1, "move_slot": -1,
+                       "move_id": 0, "forget_move": 0},
+        facts={
+            "field_action": "rod",
+            "outcome": "casts the fishing rod into the facing water tile",
+        },
+        postcondition_ref="field.fishing_resolved",
+    )
+    view = SimpleNamespace(
+        dex=SimpleNamespace(
+            encounters=[
+                # A fish-only dex entry present only on the fishing table.
+                SimpleNamespace(method="fishing", species=130, name="GYARADOS",
+                                probability=0.15, min_level=15, max_level=25,
+                                seen=False, caught=False),
+                SimpleNamespace(method="fishing", species=129, name="MAGIKARP",
+                                probability=1.0, min_level=5, max_level=15,
+                                seen=True, caught=True),
+                # A land row must never leak into the fishing species list.
+                SimpleNamespace(method="land", species=21, name="SPEAROW",
+                                probability=0.2, min_level=44, max_level=44,
+                                seen=True, caught=True),
+            ],
+        ),
+    )
+    objective = Objective(
+        objective_id="dex_gyarados",
+        revision=1,
+        kind="dex",
+        target=Target(species=130),
+        success_probes=(DexOwnedProbe(species=130),),
+    )
+    out = FieldBuilder._world_options([rod], view, objective)
+    result = out[0]
+    assert result.facts["encounter_method"] == "fishing"
+    assert result.facts["encounter_species"] == [130, 129]
+    assert result.facts["unseen_species"] == ["GYARADOS"]
+    assert result.facts["serves_goal"] is True
+    assert result.facts["satisfies_objective"] is True
+    fishing_rows = [row["species"] for row in result.facts["encounters"]]
+    assert fishing_rows == [130, 129]
+    assert 21 not in fishing_rows
+    assert "GYARADOS" in result.description
+    # A land-only dex goal must NOT be served by the rod.
+    land_objective = Objective(
+        objective_id="dex_spearow", revision=1, kind="dex",
+        target=Target(species=21), success_probes=(DexOwnedProbe(species=21),),
+    )
+    out2 = FieldBuilder._world_options([rod], view, land_objective)
+    assert out2[0].facts["serves_goal"] is False
