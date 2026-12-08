@@ -1,8 +1,9 @@
-"""Progression facts for the next badge or first League challenge."""
+"""Progression facts for the next badge, the first League challenge, or the post-Champion step."""
 from functools import lru_cache
 from typing import Any
 
 from pokegent.games.gen3.firered.rom import constants as C
+from pokegent.games.gen3.mechanics.postgame import next_step_text
 from pokegent.games.gen3.mechanics.team_planning import E4_TRAINERS
 
 # include/constants/opponents.h at constants.PRET_COMMIT; ordered by badge,
@@ -51,6 +52,14 @@ def next_opponent(snapshot: Any, trainer_table: Any, tables: Any) -> dict[str, A
         else:
             if snapshot.flags.is_set(C.FLAG_LEAGUE_REMATCH):
                 return {"unknown": "League rematch roster unverified"}
+            if snapshot.flags.is_set(C.FLAG_SYS_GAME_CLEAR):
+                # The Hall of Fame clears the defeat flags, so they no longer mean "next is
+                # Lorelei". The post-Champion quest is pending (mechanics.postgame); the step is
+                # advisory, not a claim the League entrance is physically closed.
+                result = {"none": "no next opponent while the post-Champion quest is pending",
+                          "source": "flags"}
+                step = next_step_text(snapshot)
+                return {**result, "next_step": step} if step else result
             unbeaten = next((i for i, flag in enumerate(E4_FLAGS)
                              if not snapshot.flags.is_set(flag)), None)
             if unbeaten is None:

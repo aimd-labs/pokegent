@@ -182,6 +182,23 @@ if not result.accepted:
 For a separate writer, write a temporary file in the same directory, `fsync`, and atomically rename it;
 `pokegent.goals.atomic_write_json()` supplies that operation. Never write a partial final file.
 
+### Post-Champion progression (FireRed)
+
+After the Hall of Fame (`FLAG_SYS_GAME_CLEAR`) the owner briefing carries `progression`
+(`schema: postgame/1`): the Sevii quest that restores Celio's Network Machine, as `steps`
+(`done|todo|unknown`, from RAM flags/vars only), the `next_step` with a readable label,
+`key_items` from the bag, and `league: quest_pending|rematch`. The `league` field describes
+quest state only: `quest_pending` while the Network Machine is unrestored, `rematch` once it
+is. It is advisory progression, never a hard admission gate. A League/Elite Four objective
+(Indigo Plateau / Pokemon League maps as target, arrival probe or navigation target, or an
+Elite Four/Champion defeat probe) is *admitted* after the Champion: the quest facts and the
+next step are recommendations, and the game engine is trusted to keep that objective from
+completing while a step is genuinely unavailable. Team review's `next_opponent` reports `none`
+plus that pending step instead of an Elite Four member (the Hall of Fame clears their defeat
+flags). We only ever describe the League entrance as physically `closed` when positive
+in-engine evidence proves it; with only flags/vars we do not assert closure. Before the
+Champion, after the quest, or without readable RAM nothing changes.
+
 ## 6. Examples
 
 Reach the league lobby (the empty probe list derives map arrival):
