@@ -45,7 +45,10 @@ FLAG_DEFEATED_BRUNO = 0x4B9
 FLAG_DEFEATED_AGATHA = 0x4BA
 FLAG_DEFEATED_LANCE = 0x4BB
 FLAG_DEFEATED_CHAMP = 0x4BC
-# Set after the first Hall of Fame: the League scripts then use rematch rosters (735..738).
+# FLAG_SYS_CAN_LINK_WITH_RS (SYS_FLAGS + 0x44): set when Celio's Network Machine is restored
+# (data/maps/OneIsland_PokemonCenter_1F), NOT by the Hall of Fame; the League scripts then use
+# the rematch rosters (735..741). The Hall of Fame clears the five defeat flags above
+# (data/scripts/hall_of_fame.inc EventScript_ResetEliteFour).
 FLAG_LEAGUE_REMATCH = 0x844
 # include/constants/trainers.h
 TRAINER_CLASS_LEADER = 84
@@ -54,6 +57,25 @@ FLAG_SYS_POKEMON_GET = SYS_FLAGS + 0x28
 FLAG_SYS_POKEDEX_GET = SYS_FLAGS + 0x29
 FLAG_SYS_GAME_CLEAR = SYS_FLAGS + 0x2C
 FLAG_SYS_NOT_SOMEONES_PC = SYS_FLAGS + 0x34
+
+# Post-Champion Sevii quest (Celio's Network Machine), PRET_COMMIT:
+# include/constants/flags.h, vars.h, items.h; set by data/maps/OneIsland_PokemonCenter_1F,
+# MtEmber_RubyPath_B3F (Ruby), FiveIsland_RocketWarehouse (Sapphire), src/event_data.c.
+FLAG_SEVII_DETOUR_FINISHED = 0x2A1
+FLAG_RECOVERED_SAPPHIRE = 0x2DC
+FLAG_GOT_RUBY = 0x2DD
+FLAG_SYS_NATIONAL_DEX = SYS_FLAGS + 0x40
+FLAG_SYS_CAN_LINK_WITH_RS = SYS_FLAGS + 0x44
+FLAG_WORLD_MAP_ONE_ISLAND = SYS_FLAGS + 0x9B
+VAR_NATIONAL_DEX = 0x404E
+NATIONAL_DEX_VAR_VALUE = 0x6258  # EnableNationalPokedex(); the SaveBlock2 magic is not read
+# Celio's scene: 1 met (Tri-Pass), 3 detour done, 4 Ruby requested, 5 Ruby given (Rainbow Pass),
+# 6 Sapphire given (Network Machine restored), 7 quest done.
+VAR_MAP_SCENE_ONE_ISLAND_POKEMON_CENTER_1F = 0x4076
+ITEM_TRI_PASS = 367
+ITEM_RAINBOW_PASS = 368
+ITEM_RUBY = 373
+ITEM_SAPPHIRE = 374
 
 # include/constants/vars.h: VARS_START .. VARS_END, u16 each
 VARS_START = 0x4000

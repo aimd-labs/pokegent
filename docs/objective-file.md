@@ -182,6 +182,20 @@ if not result.accepted:
 For a separate writer, write a temporary file in the same directory, `fsync`, and atomically rename it;
 `pokegent.goals.atomic_write_json()` supplies that operation. Never write a partial final file.
 
+### Post-Champion progression (FireRed)
+
+After the Hall of Fame (`FLAG_SYS_GAME_CLEAR`) the owner briefing carries `progression`
+(`schema: postgame/1`): the Sevii quest that restores Celio's Network Machine, as `steps`
+(`done|todo|unknown`, from RAM flags/vars only), the `next_step` with a readable label,
+`key_items` from the bag, and `league: closed|rematch`. Team review's `next_opponent` then
+reports `none` plus that step instead of an Elite Four member (the Hall of Fame clears their
+defeat flags). While a bound fresh snapshot shows the Champion and an unrestored Network Machine
+(`FLAG_SYS_CAN_LINK_WITH_RS` unset), an objective that targets the League by map (Indigo
+Plateau / Pokemon League maps, also as an arrival probe or navigation target) or by an Elite
+Four/Champion defeat probe is rejected with `postgame_quest_first`, naming the next step; an
+external file write of such an objective is refused with the same warning and the active
+objective restored. Before the Champion, after the quest, or without readable RAM nothing changes.
+
 ## 6. Examples
 
 Reach the league lobby (the empty probe list derives map arrival):

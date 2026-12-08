@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from pokegent.games.gen3.firered.maps import map_names
+from pokegent.games.gen3.mechanics.postgame import postgame_progress
 from pokegent.games.gen3.mechanics.team_planning import _mon_level
 
 
@@ -443,5 +444,9 @@ def build_briefing(
     result["keys"] = {"location": location}
     if story_facts is not None:
         result["story_facts"] = dict(story_facts)
+    # Game-owned progress after the Champion (absent before the Hall of Fame).
+    progression = postgame_progress(snapshot) if player is not None else None
+    if progression is not None and "unknown" not in progression:
+        result["progression"] = progression
     result.update(_table_facts(snapshot, tables))
     return trim_briefing(result) if trim else result
