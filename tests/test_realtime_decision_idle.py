@@ -522,6 +522,173 @@ def test_external_budget_freeze_survives_scene_churn(actor, monkeypatch):
     assert not backend.read_u32(0x02000004)
 
 
+def _external_decider(monkeypatch, **kwargs):
+    from http.server import ThreadingHTTPServer
+    monkeypatch.setattr("pokegent.server.ThreadingHTTPServer",
+                        lambda address, handler: ThreadingHTTPServer((address[0], 0), handler))
+    return ExternalDecider(**kwargs)
+
+
+def _choose(decider, frame_id, option_id="confirm"):
+    """POST /choose over the real loopback bridge; return (status, body)."""
+    body = json.dumps({"frame_id": frame_id, "option_id": option_id}).encode()
+    request = Request(f"http://127.0.0.1:{decider.port}/choose", data=body,
+                      headers={"Content-Type": "application/json"})
+    try:
+        with urlopen(request, timeout=2) as response:
+            return response.status, json.loads(response.read())
+    except HTTPError as exc:
+        return exc.code, json.loads(exc.read())
+
+
+@pytest.mark.parametrize("limit", [2, 3])
+def test_external_bridge_freezes_and_accepts_fresh_frame_via_http(actor, monkeypatch, limit):
+    """Issue 609 end to end through the real external HTTP /choose bridge.
+
+    This replaces the gate-arithmetic stub (``SimpleNamespace(decide=...)``) with a
+    real ``ExternalDecider``: alternating scenes pile up latched-guard stale decisions
+    and the SERVED decision id must be REJECTED with 409 through HTTP; once the streak
+    reaches ``decision_idle_stale_limit`` the realtime fallback FROZES and the next
+    decision serves a FRESH frame whose /choose is ACCEPTED, with no idle advancement
+    while frozen; a successful decision then resets the budget so the next latched
+    decision is stale again, not silently frozen.
+    """
+    actor, backend = actor
+    source = synthetic_source(actor, monkeypatch, transition="menu_cursor")
+    source._last_atomic = actor.read_atomic_snapshot()
+    source.build(source._last_atomic)
+    # The guard stays unchanged for the first ~40 idle frames the decision serves,
+    # then latches (observable state flaps mid-decision). Frame-count bound, so the
+    # latch point is machine-speed independent.
+    def decision_guard(*args, **kwargs):
+        base = actor.frames_run
+
+        def guard(sample):
+            return actor.frames_run - base < 40
+
+        return guard
+
+    source.decision_guard = decision_guard
+    decider = _external_decider(monkeypatch)
+    published = threading.Event()
+    decider.bind_agent_request(lambda *args: published.set())
+    runner = Runner(decider=decider,
+                    executor=SimpleNamespace(actor=actor, perceiver=True),
+                    events=MemoryEventLog("synthetic"),
+                    perceiver=SimpleNamespace(source=source),
+                    config=RunnerConfig(decision_idle_stale_limit=limit))
+    scenes = ("dialog.end", "menu.start", "dialog.end", "menu.start", "dialog.end")
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for n in range(limit):
+                published.clear()
+                source._last_atomic = actor.read_atomic_snapshot()
+                source.build(source._last_atomic)
+                pending = pool.submit(runner._decide,
+                                      decision(source._last_atomic.frame,
+                                               scene=scenes[n]))
+                assert published.wait(3), "fresh decision was never served"
+                served_id = decider._frame["frame_id"]
+                # Advance idle frames so the realtime guard latches, then the served
+                # decision id must be rejected. The latch is frame-count stable; idle
+                # tiles stream while this non-frozen decision waits (decision_wait).
+                wait_frames(actor, 40)
+                code, _ = _choose(decider, served_id)
+                assert code == 409  # guard-stale served id must be rejected, not accepted
+                assert pending.result(timeout=5) is None  # stale: arms the streak
+
+            # An OLD (already withdrawn) served decision id is rejected 409 before the
+            # freeze arms.
+            code, _ = _choose(decider, served_id)
+            assert code == 409
+
+            # FROZEN: the next decision serves a FRESH frame and HTTP /choose ACCEPTS
+            # it, with no idle advancement while frozen (decision_wait is skipped).
+            published.clear()
+            source._last_atomic = actor.read_atomic_snapshot()
+            source.build(source._last_atomic)
+            before = actor.frames_run
+            frozen_frame = decision(source._last_atomic.frame, scene=scenes[limit])
+            frozen = pool.submit(runner._decide, frozen_frame)
+            assert published.wait(3), "frozen decision was never served"
+            fresh_id = decider._frame["frame_id"]
+            code, body = _choose(decider, fresh_id)
+            assert code == 202 and body["accepted"] is True, (code, body)
+            chosen = frozen.result(timeout=5)
+            assert chosen == (frozen_frame, "confirm")
+            assert actor.frames_run == before  # no idle advancement while frozen
+            assert runner.counters.stale_decisions == limit
+            assert runner.counters.frozen_decisions == 1
+            assert not backend.read_u32(0x02000004)
+
+            # Freeze resets after a successful decision: a new latched decision is
+            # stale again, not silently accepted on a stale freeze.
+            published.clear()
+            source._last_atomic = actor.read_atomic_snapshot()
+            source.build(source._last_atomic)
+            reset = pool.submit(runner._decide, decision(source._last_atomic.frame,
+                                                         scene=scenes[limit + 1]))
+            assert published.wait(3)
+            served_id = decider._frame["frame_id"]
+            wait_frames(actor, 40)
+            code, _ = _choose(decider, served_id)
+            assert code == 409
+            assert reset.result(timeout=5) is None
+            assert runner.counters.stale_decisions == limit + 1
+            assert runner.counters.frozen_decisions == 1  # not re-frozen
+    finally:
+        decider.close()
+
+
+def test_external_bridge_refresh_only_traffic_does_not_arm_freeze(monkeypatch):
+    """Re-serving the same RAM snapshot under a NEW served frame id (an ID-refresh
+    while an agent is mid-decision) is accepted and never latches the guard, so it
+    cannot consume the stale budget or arm the realtime freeze."""
+    decider = _external_decider(monkeypatch)
+    valid = threading.Event()
+    valid.set()  # state stays fresh: no observable flap
+    decider.bind_decision_valid(valid.is_set)
+    served = []
+    calls = {"n": 0}
+    decider.bind_agent_request(lambda *args: served.append(dict(decider._frame)))
+
+    def refresh(frame):
+        calls["n"] += 1
+        return frame if calls["n"] == 1 else None
+
+    decider.bind_pending_frame(refresh)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(decider.decide, decision())
+            deadline = time.monotonic() + 5
+            while len(served) == 0 and time.monotonic() < deadline:
+                threading.Event().wait(0.01)
+            first_id = served[0]["frame_id"]
+            # The refresh loop re-serves a NEW id for the same snapshot; the old id is
+            # withdrawn and the refreshed id is accepted.
+            deadline = time.monotonic() + 5
+            refreshed_id = None
+            while time.monotonic() < deadline:
+                current = decider._frame
+                if current is not None and current["frame_id"] != first_id:
+                    refreshed_id = current["frame_id"]
+                    break
+                threading.Event().wait(0.01)
+            assert refreshed_id is not None, "ID-refresh never served a new frame id"
+            assert refreshed_id != first_id
+            code, _ = _choose(decider, first_id)
+            assert code == 409  # the withdrawn id is gone
+            code, body = _choose(decider, refreshed_id)
+            assert code == 202 and body["accepted"] is True, (code, body)
+            result = pending.result(timeout=5)
+            assert result.decision_id == "choice-0"
+            assert valid.is_set()  # guard never latched -> no stale -> can't arm freeze
+            assert decider.take_decided_frame() is not None
+            assert calls["n"] >= 1
+    finally:
+        decider.close()
+
+
 @pytest.mark.parametrize("value", [0, -1, True, 1.5, "3"])
 def test_stale_limit_is_a_positive_integer(value):
     with pytest.raises(ValueError, match="decision_idle_stale_limit"):

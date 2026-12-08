@@ -1,7 +1,7 @@
 # Connect your own agent or model
 
 Use Python 3.11 and the installed checkout environment. Emulator runs also require
-[local ROM data setup](local-data.md#explicit-local-setup) and
+[local ROM data setup](../local-data.md#explicit-local-setup) and
 [native mGBA prerequisites](native-install.md). Keep your ROM, saved state, generated
 files and run configuration outside the checkout. Start a fresh game with the
 [clean-start recipe](clean-start.md), which records the accepted local result and host limits.
@@ -58,7 +58,7 @@ Offered actions come from RAM-backed legality checks. Before input, the executor
 rechecks the scene, state fingerprint and action against fresh RAM, then verifies
 the outcome. Unsafe or unknown legality fails closed. Some unknown scenes in hybrid
 mode have a bounded conservative primitive window; it does not grant arbitrary input.
-See [runtime contracts](contracts.md) and [bridge details](server.md).
+See [runtime contracts](../contracts.md) and [bridge details](../server.md).
 
 ## OpenAI-compatible System One model
 
@@ -98,7 +98,7 @@ escalates these choices to its agent; this configuration selects `system1` expli
 
 The request budget is eight seconds here, including transient retries. Connection
 and read limits also apply; malformed replies are not retried. Explicit configuration
-HTTP rejections stop for owner review. See [provider bounds and failure behavior](system-one.md).
+HTTP rejections stop for owner review. See [provider bounds and failure behavior](../system-one.md).
 
 Before any provider call, run the bounded offline mock checks:
 

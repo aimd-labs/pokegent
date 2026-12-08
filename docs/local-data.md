@@ -18,7 +18,7 @@ unknown while event ingestion continues. Generic per-user timer examples are in 
 The live stream runs this public code with private local game data kept outside the repository.
 No ROM, extracted dataset, sprites or run recordings are bundled. Bring your own legally obtained
 supported ROM. The generator below supplies all seven local files and the ROM cache.
-The [clean-start recipe](clean-start.md) describes the accepted local emulator/agent path and its
+The [clean-start recipe](getting-started/clean-start.md) describes the accepted local emulator/agent path and its
 tested-host limits.
 
 <a id="explicit-local-setup-generator-candidate"></a>

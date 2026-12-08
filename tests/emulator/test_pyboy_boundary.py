@@ -179,3 +179,64 @@ def test_pyboy_unloaded_save_preserves_checkpoint(tmp_path):
     with pytest.raises(EmulatorError, match="not loaded"):
         PyBoyEmulator().save_state(str(target))
     assert target.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("release_frames", [0, 1, 3])
+def test_pyboy_single_button_tap_accounts_for_release_frames(backend, release_frames):
+    emu, core = backend
+    emu.press_buttons(("A",), frames=2, release_frames=release_frames)
+    assert core.mock_calls == [
+        call.button_press("a"),
+        call.tick(),
+        call.tick(),
+        call.button_release("a"),
+        *[call.tick() for _ in range(release_frames)],
+    ]
+    assert emu.frame_count == 2 + release_frames
+
+
+@pytest.mark.parametrize("buttons", [("b", "right"), ("a", "a"), (), "l"])
+def test_pyboy_tap_rejects_chords_and_invalid_buttons(backend, buttons):
+    emu, core = backend
+    with pytest.raises(InputRejected):
+        emu.press_buttons(buttons)
+    assert core.mock_calls == []
+
+
+@pytest.mark.parametrize(
+    "frames,release_frames",
+    [(0, 1), (True, 1), (2, -1), (2, True), (2, 1.5), (2, None)],
+)
+def test_pyboy_tap_validates_both_durations_before_input(backend, frames, release_frames):
+    emu, core = backend
+    with pytest.raises(ValueError):
+        emu.press_buttons("a", frames, release_frames)
+    assert core.mock_calls == []
+
+
+def test_pyboy_tap_releases_on_hold_failure_without_advancing_release_frames(backend):
+    emu, core = backend
+    core.tick.side_effect = [None, RuntimeError("synthetic tick failure")]
+    with pytest.raises(RuntimeError, match="synthetic tick failure"):
+        emu.press_buttons("a", frames=3, release_frames=2)
+    assert core.mock_calls == [
+        call.button_press("a"),
+        call.tick(),
+        call.tick(),
+        call.button_release("a"),
+    ]
+    assert emu.frame_count == 1
+
+
+def test_pyboy_tap_propagates_release_frame_failure(backend):
+    emu, core = backend
+    core.tick.side_effect = [None, RuntimeError("release tick failed")]
+    with pytest.raises(RuntimeError, match="release tick failed"):
+        emu.press_buttons("a", frames=1, release_frames=1)
+    assert core.mock_calls == [
+        call.button_press("a"),
+        call.tick(),
+        call.button_release("a"),
+        call.tick(),
+    ]
+    assert emu.frame_count == 1

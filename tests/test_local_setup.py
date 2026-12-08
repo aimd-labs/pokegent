@@ -409,6 +409,56 @@ def test_changed_local_output_is_never_repaired_silently(setup_inputs):
     assert path.read_bytes() == before
 
 
+
+@pytest.mark.parametrize('kind', [
+    'fifo', 'directory', 'symlink', 'oversized', 'invalid-json', 'deep-json',
+])
+def test_rerun_rejects_invalid_manifest_without_repair(setup_inputs, monkeypatch, kind):
+    rom, out, decomp, cache, profile, _ = setup_inputs
+    setup.setup(rom, out, decomp=decomp, cache_root=cache, profile=profile,
+                ensure_cache=lambda *a: None)
+    manifest = out / setup.MANIFEST
+    original = manifest.read_bytes()
+    manifest.unlink()
+    if kind == 'fifo':
+        os.mkfifo(manifest)
+    elif kind == 'directory':
+        manifest.mkdir()
+    elif kind == 'symlink':
+        other = out.parent / 'other-manifest'
+        other.write_bytes(original)
+        manifest.symlink_to(other)
+    elif kind == 'oversized':
+        manifest.write_bytes(b' ' * 65537)
+    elif kind == 'deep-json':
+        # Below the byte cap, but beyond the supported Python parser's depth limit.
+        manifest.write_bytes(b'[' * 12000 + b'0' + b']' * 12000)
+    else:
+        manifest.write_bytes(b'{')
+
+    # A regression to the old FIFO read must fail promptly rather than hang CI.
+    read_text = Path.read_text
+
+    def guarded_read(path, *args, **kwargs):
+        if path == manifest and kind == 'fifo':
+            pytest.fail('FIFO must be rejected before a blocking pathname read')
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', guarded_read)
+    before = manifest.lstat()
+
+    def unexpected_cache(*args):
+        pytest.fail('invalid manifest must not trigger cache repair')
+
+    with pytest.raises(source.SetupError, match='existing setup manifest invalid'):
+        setup.setup(rom, out, cache_root=cache, profile=profile,
+                    ensure_cache=unexpected_cache)
+    after = manifest.lstat()
+    assert (after.st_ino, after.st_mode, after.st_size, after.st_mtime_ns) == (
+        before.st_ino, before.st_mode, before.st_size, before.st_mtime_ns,
+    )
+
+
 def test_download_total_deadline_and_owned_cleanup(tmp_path, monkeypatch):
     def timeout(command, **kwargs):
         assert command[1:4] == ['-m', source.__name__, '--download']

@@ -108,9 +108,20 @@ def _rerun(directory: Path, identity: dict) -> None:
         read_data(name, path=path)
         hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
     manifest_path = directory / MANIFEST
-    if manifest_path.is_symlink() or manifest_path.stat().st_size > 65536:
-        raise SetupError('existing setup manifest invalid')
-    manifest = json.loads(manifest_path.read_text())
+    # Open nonblocking and validate the opened file, not just its pathname.
+    # A FIFO can report size zero but block indefinitely in read_text().
+    try:
+        fd = os.open(manifest_path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'rb') as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > 65536:
+                raise SetupError('existing setup manifest invalid')
+            content = handle.read(65537)
+        if len(content) > 65536:
+            raise SetupError('existing setup manifest invalid')
+        manifest = json.loads(content.decode('utf-8'))
+    except (OSError, ValueError, RecursionError):
+        raise SetupError('existing setup manifest invalid') from None
     if manifest != {**identity, 'sha256': hashes}:
         raise SetupError('existing output differs; choose a new --out-dir')
 
