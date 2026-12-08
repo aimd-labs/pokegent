@@ -69,6 +69,8 @@ _DYNAMIC_WARP_TARGETS: dict[
 ] = {
     # Mt Ember Exterior cave mouth -> Ruby Path B1F (post-game Ruby quest cave).
     (1, 97): {(42, 39): (1, 103)},
+    # Cerulean City cave mouth (guard at (1,13)) -> CeruleanCave_1F (Mewtwo post-game).
+    (3, 3): {(1, 12): (1, 72)},
 }
 
 _HM_REQUIREMENTS = {

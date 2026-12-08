@@ -27,6 +27,9 @@ SOURCE = (90, 1)
 DEST = (90, 2)
 RUBY_PATH = (1, 103)  # real dest of the shipped Mt Ember override, invented body below.
 MT_EMBER_EXTERIOR = (1, 97)  # real source of the shipped Mt Ember override, invented body.
+# Real source/dest of the shipped Cerulean Cave override, invented bodies below.
+CERULEAN_CITY = (3, 3)
+CERULEAN_CAVE_1F = (1, 72)
 
 # The shipped fixed-destination override (Mt Ember Exterior cave mouth -> Ruby Path B1F).
 WARP_XY = (42, 39)
@@ -34,6 +37,12 @@ assert (MT_EMBER_EXTERIOR, WARP_XY) in {
     (key, xy) for key, rows in _DYNAMIC_WARP_TARGETS.items() for xy in rows
 }
 assert _DYNAMIC_WARP_TARGETS[MT_EMBER_EXTERIOR][WARP_XY] == RUBY_PATH
+# The shipped Cerulean Cave override: Cerulean City cave mouth -> CeruleanCave_1F.
+CERULEAN_CAVE_WARP_XY = (1, 12)
+assert (CERULEAN_CITY, CERULEAN_CAVE_WARP_XY) in {
+    (key, xy) for key, rows in _DYNAMIC_WARP_TARGETS.items() for xy in rows
+}
+assert _DYNAMIC_WARP_TARGETS[CERULEAN_CITY][CERULEAN_CAVE_WARP_XY] == CERULEAN_CAVE_1F
 
 
 class _Provider:
@@ -217,3 +226,32 @@ def test_shipped_mt_ember_override_connects_ruby_path():
     overapprox = graph._map_transition_overapprox()
     assert RUBY_PATH in overapprox[MT_EMBER_EXTERIOR]
     assert graph.map_route(MT_EMBER_EXTERIOR, RUBY_PATH) == (MT_EMBER_EXTERIOR, RUBY_PATH)
+
+
+def test_shipped_cerulean_cave_override_connects_the_cave():
+    # Exercises the real shipped Cerulean Cave override (invented map bodies) end to end:
+    # the dynamic-flagged Cerulean City mouth must surface a reach into CeruleanCave_1F.
+    graph = NavigationGraph(
+        {
+            CERULEAN_CITY: _state(
+                (
+                    _warp(
+                        0,
+                        CERULEAN_CAVE_WARP_XY[0],
+                        CERULEAN_CAVE_WARP_XY[1],
+                        dynamic=True,
+                        dest=CERULEAN_CAVE_1F,
+                    ),
+                ),
+                CERULEAN_CITY,
+            ),
+            CERULEAN_CAVE_1F: _state((_landing_warp(),), CERULEAN_CAVE_1F),
+        },
+        provider=_Provider(),
+    )
+    overapprox = graph._map_transition_overapprox()
+    assert CERULEAN_CAVE_1F in overapprox[CERULEAN_CITY]
+    assert graph.map_route(CERULEAN_CITY, CERULEAN_CAVE_1F) == (
+        CERULEAN_CITY,
+        CERULEAN_CAVE_1F,
+    )
