@@ -109,6 +109,21 @@ STALE_CODES = frozenset(
     }
 )
 
+#: Rejections that mean "this choice can never work as offered" (issue #133): the executor or
+#: postcondition registry does not know the option, its arguments are structurally invalid, or
+#: the actor itself failed. Three repeats on the same (scene, option, code) stop the run with
+#: the real failure code in the stop reason and escalation - not the generic no-progress churn.
+#: Deliberately excludes STALE_CODES (transient by design) and E_POSTCONDITION_NOT_MET (its own
+#: counter) and execution-phase codes that may follow real input.
+PERMANENT_REJECTED_CODES = frozenset(
+    {
+        ErrorCode.E_UNKNOWN_EXECUTOR_REF,
+        ErrorCode.E_BAD_ARGS,
+        ErrorCode.E_UNKNOWN_POSTCONDITION,
+        ErrorCode.E_EMULATOR,
+    }
+)
+
 
 def stop_message(reason: str, details: Mapping[str, Any]) -> str:
     """Render the single operator-facing INFO line emitted at the end of every run."""
@@ -1071,17 +1086,19 @@ class Runner:
         scene_id: str | None,
         code: ErrorCode,
         details: Mapping[str, Any],
+        *,
+        terminal: bool = False,
     ) -> RunStatus | None:
         """Escalate a detector verdict through the bounded hybrid recovery gate."""
         if kind is EscalationKind.NO_PROGRESS:
             reason = str(details.get("reason") or "repeated action without progress")
             option_id = details.get("option_id")
             repeats = details.get("repeats")
-            if option_id is not None:
+            if option_id is not None and f"{option_id} (" not in reason:
                 reason = f"{reason}: {option_id} ({repeats} repeats)"
             self._stop_reason_override = ("no_progress", {"reason": reason, **dict(details)})
             self._verdict = "no_progress"
-        return self._escalate(kind, scene_id, code, details)
+        return self._escalate(kind, scene_id, code, details, terminal=terminal)
 
     # -- scene bookkeeping ------------------------------------------------------------------------
 
@@ -2308,27 +2325,49 @@ class Runner:
             if result.status is ActionStatus.REJECTED and result.error_code in STALE_CODES
             else None
         )
-        if rejected_key is not None:
+        permanent = (
+            result.status is ActionStatus.REJECTED
+            and result.error_code in PERMANENT_REJECTED_CODES
+        )
+        if rejected_key is not None or permanent:
+            if rejected_key is None:
+                rejected_key = (frame.scene_id, option_id, result.error_code)
             repeats = self._rejected_choice_attempts.get(rejected_key, 0) + 1
             self._rejected_choice_attempts[rejected_key] = repeats
             if repeats >= 3:
                 self._rejected_choice_attempts.pop(rejected_key, None)
                 self.counters.stuck += 1
+                details = {"option_id": option_id, "repeats": repeats, **self._objective_ids()}
+                if permanent:
+                    # A permanent registry/emulator rejection is structural: the stop reason
+                    # and the escalation carry the real failure code, not generic
+                    # E_NO_PROGRESS (issue #133). Transient STALE_CODES keep their shape.
+                    details["error_code"] = result.error_code.value
                 self._emit(
                     EventType.PROGRESS_STUCK,
                     scene_id=frame.scene_id,
                     request_id=frame.decision_id,
                     outcome="rejected_choice",
-                    details={"option_id": option_id, "repeats": repeats, **self._objective_ids()},
+                    details=details,
                 )
                 self._publish_observation(
                     frame, stuck_kind="edges_exhausted", details={"option_id": option_id}
                 )
+                stop_code = result.error_code if permanent else ErrorCode.E_NO_PROGRESS
+                if permanent:
+                    details["reason"] = (
+                        f"repeated rejected action {option_id}: "
+                        f"{result.error_code.value} ({repeats} repeats)"
+                    )
                 return self._stop_stuck(
                     EscalationKind.NO_PROGRESS,
                     frame.scene_id,
-                    ErrorCode.E_NO_PROGRESS,
-                    {"option_id": option_id, "repeats": repeats},
+                    stop_code,
+                    details,
+                    # A repeated structural failure is a hard recovery limit: even a
+                    # CONTINUE-answering sink must not churn the run (issue #133). The
+                    # sink still chooses pause vs stop at this point.
+                    terminal=permanent,
                 )
         elif result.status is ActionStatus.APPLIED:
             for key in tuple(self._rejected_choice_attempts):
