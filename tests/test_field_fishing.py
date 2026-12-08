@@ -1,10 +1,4 @@
-"""Fishing (#176): the rod offer is already RAM-gated; the cast is a task-owned, input-free flow.
-
-Source proof: pret/pokefirered @ 037335f4, ``src/item_use.c`` (CanFish/StartFishing) and
-``src/field_player_avatar.c`` (Task_Fishing).  The bite path prints and then calls
-``FishingWildEncounter`` without reading a button; no-bite/got-away return to free field.  These
-tests are synthetic and use invented facts only.
-"""
+"""Synthetic fishing legality and terminal tracking tests."""
 
 from types import SimpleNamespace
 
@@ -162,7 +156,7 @@ def test_unreadable_prevent_step_never_passes_the_cast_gate():
     gen.close()
 
 
-def test_flow_sends_no_input_after_the_bag_use():
+def test_flow_sends_no_input_when_battle_starts_without_a_button_wait():
     from pokegent.actions.field import fishing
 
     steps = []
@@ -372,41 +366,28 @@ def test_real_fishing_spec_pins_the_interrupt_policy_and_boundary_scenes():
     spec = {item.ref: item for item in executor_specs()}["field.fish"]
     # Interrupted handoffs must not be inferred as success; the default stays True elsewhere.
     assert spec.verify_on_interrupt is False
-    # The only pre-terminal boundary is the applied bag handoff: locked controls (unknown) or its
-    # window-0 printer fallback (advance). The fishing flow itself runs inside one WaitUntil.
+    # The bag can hand off to locked field controls. While fishing, advance is the
+    # window-0 printer scene where the macro can acknowledge its own result.
     assert {"scene.unknown", "field.free", "dialog.advance"} <= spec.allowed_scenes
     assert "dialog.printing" not in spec.allowed_scenes
 
 
-def test_kindle_road_no_bite_result_on_a_dialog_resolves_as_no_battle():
-    """A no-bite cast on the Kindle Road water edge returns as a button-wait dialog, not a
-    settled free field; the terminal and the postcondition must both accept that box.
-    """
+def test_waiting_dialog_is_neither_a_terminal_nor_a_verified_outcome():
     from pokegent.actions.field import fishing
 
-    # Terminal receives the no-bite box scene under dialog.* (waiting_for_button True).
-    obs = _obs(scene="dialog.advance", text_waiting=True, frame=3600)
+    obs = _obs(
+        scene="dialog.advance", prevent_step=True, controls_locked=True, text_waiting=True,
+        frame=3600,
+    )
     tracker = fishing.TerminalTracker()
-    assert tracker(obs) is True
-    assert tracker.outcome == "no_battle"
-
-    # resolved() accepts the dialog as a real attempt (no settled-field settle window needed).
-    from types import SimpleNamespace as _NS
-
-    ctx = _NS(
-        scene=SimpleNamespace(scene_id="dialog.advance", busy=False),
+    assert tracker(obs) is False
+    assert tracker.outcome is None
+    ctx = SimpleNamespace(
+        scene=obs.scene,
         before=_obs(scene="field.free", frame=0).snapshot,
-        after=_obs(scene="dialog.advance", text_waiting=True, frame=3600).snapshot,
+        after=obs.snapshot,
     )
-    assert fishing.resolved(ctx) is True
-
-    # A spurious tiny snapshot gap must not satisfy the plain settled-free-field path.
-    settled_ctx = _NS(
-        scene=SimpleNamespace(scene_id="field.free", busy=False),
-        before=_obs(scene="field.free", frame=100).snapshot,
-        after=_obs(scene="field.free", frame=100).snapshot,
-    )
-    assert fishing.resolved(settled_ctx) is False
+    assert fishing.resolved(ctx) is False
 
 
 def test_world_options_enrich_rod_option_with_fishing_species():
@@ -478,42 +459,3 @@ def test_world_options_enrich_rod_option_with_fishing_species():
     )
     out2 = FieldBuilder._world_options([rod], view, land_objective)
     assert out2[0].facts["serves_goal"] is False
-
-
-def test_result_dialog_is_terminal_while_the_rod_task_holds_the_avatar():
-    """Live Route 25: the no-bite result waits for A while the rod task still holds the avatar.
-
-    ``prevent_step`` stays True during that result box, so the old terminal rejected it and the
-    cast timed out instead of resolving as a no-battle.  The button-wait box is a real post-cast
-    handoff (the normal dialog owner advances it).  The mid-reel dots printing box keeps the
-    avatar held too, but it does not wait for a button, so it still cannot settle mid-roll.
-    """
-    from pokegent.actions.field import fishing
-
-    result_dialog = _obs(
-        scene="dialog.advance", prevent_step=True, text_waiting=True, frame=1200
-    )
-    tracker = fishing.TerminalTracker()
-    assert tracker(result_dialog) is True
-    assert tracker.outcome == "no_battle"
-
-    ctx = SimpleNamespace(
-        scene=SimpleNamespace(scene_id="dialog.advance", busy=False),
-        before=_obs(scene="field.free", frame=0).snapshot,
-        after=result_dialog.snapshot,
-    )
-    assert fishing.resolved(ctx) is True
-
-    # The mid-reel dots keep the avatar held too, but they do not wait for a button.
-    ui = SimpleNamespace(
-        valid=True,
-        main=SimpleNamespace(in_battle=False),
-        field=SimpleNamespace(valid=True, prevent_step=True, fade_active=False),
-        text=SimpleNamespace(valid=True, any_active=True, waiting_for_button=False),
-        script=SimpleNamespace(valid=True, controls_locked=False),
-    )
-    dots = SimpleNamespace(
-        scene=SimpleNamespace(scene_id="dialog.printing", busy=False),
-        snapshot=SimpleNamespace(ui=ui, emulator_frame=1100),
-    )
-    assert fishing.TerminalTracker()(dots) is False
