@@ -516,6 +516,21 @@ class PyBoyEmulator(Emulator):
         finally:
             pb.button_release(button)  # type: ignore[attr-defined]
 
+    def press_buttons(self, buttons: ButtonSpec, frames: int = 2, release_frames: int = 1) -> None:
+        """Hold one GB button, then advance the requested release frames.
+
+        Chords remain unsupported. PyBoy queues release for the next tick;
+        with zero release frames this method does not claim an observed key-up.
+        """
+        (button,) = normalize_buttons(buttons, allowed=self.BUTTONS, chords=frozenset())
+        if type(frames) is not int or frames < 1:
+            raise ValueError("frames must be a positive integer")
+        if type(release_frames) is not int or release_frames < 0:
+            raise ValueError("release_frames must be a nonnegative integer")
+        self.press(button, frames)
+        if release_frames:
+            self.tick(release_frames)
+
     def release_all(self) -> None:
         """Release all buttons."""
         pb = self._pyboy
