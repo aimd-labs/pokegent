@@ -3337,6 +3337,31 @@ class FieldMacros:
                     return
             else:  # "step" / "edge": the last move was the final action and did not leave the map
                 walk.phase = "await_map"
+                if final == "step" and plan.approach.face is not None:
+                    # An impassable step-warp door (Lorelei / Ruin Valley cave door): the plan
+                    # reached an adjacent stand facing the door, not the door tile itself
+                    # (the warp tile has no standable node).  The door only fires when the
+                    # avatar steps FROM this stand ONTO the warp tile, so suffix the walk with
+                    # a press towards the door -- otherwise the run stops adjacent, the warp
+                    # never fires and warp_done fails (frame_limit, map_unchanged).
+                    facing = plan.approach.face
+                    if walk.state.player.facing != facing:
+                        walk.obs = yield Tap(
+                            BUTTON[facing], hold_frames=TURN_HOLD, wait_frames=TURN_WAIT
+                        )
+                        outcome = yield from self._adopt(walk, walk.obs, start_map)
+                        if outcome != "ok":
+                            if outcome == "left_map":
+                                return
+                    if walk.state.player.facing == facing:
+                        walk.obs = yield Tap(
+                            BUTTON[facing],
+                            hold_frames=STEP_HOLD,
+                            wait_frames=STEP_WAIT,
+                            until=lambda candidate: _left(candidate, start_map),
+                            max_hold_frames=ARROW_MAX_HOLD,
+                        )
+                        walk.obs = yield from self._adopt(walk, walk.obs, start_map)
                 yield from self._wait_out_unknown(walk)
             if walk.phase == "interact":
                 if not took_over(walk.obs):
