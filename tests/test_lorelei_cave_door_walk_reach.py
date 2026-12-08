@@ -18,8 +18,8 @@ from types import SimpleNamespace
 from test_field_targets_hidden_flags import _state
 from test_probe_primitives import snapshot
 
-from pokegent.actions.field import nav as N
 from pokegent.actions._exec.models import Interrupt
+from pokegent.actions.field import nav as N
 from pokegent.actions.field.builder import FieldBuilder
 from pokegent.actions.field.macros import FieldMacros
 from pokegent.actions.field.targets import plan_target, tile_target
