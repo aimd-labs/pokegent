@@ -1085,6 +1085,8 @@ class Runner:
         scene_id: str | None,
         code: ErrorCode,
         details: Mapping[str, Any],
+        *,
+        terminal: bool = False,
     ) -> RunStatus | None:
         """Escalate a detector verdict through the bounded hybrid recovery gate."""
         if kind is EscalationKind.NO_PROGRESS:
@@ -1095,7 +1097,7 @@ class Runner:
                 reason = f"{reason}: {option_id} ({repeats} repeats)"
             self._stop_reason_override = ("no_progress", {"reason": reason, **dict(details)})
             self._verdict = "no_progress"
-        return self._escalate(kind, scene_id, code, details)
+        return self._escalate(kind, scene_id, code, details, terminal=terminal)
 
     # -- scene bookkeeping ------------------------------------------------------------------------
 
@@ -2349,8 +2351,10 @@ class Runner:
             self.counters.stuck += 1
             self._emit(EventType.PROGRESS_STUCK, scene_id=frame.scene_id,
                        request_id=frame.decision_id, outcome="no_progress", details=details)
+            # Genuinely terminal once the per-warp cap is exhausted: a CONTINUE sink must not
+            # re-offer the same rejected warp and re-escalate every iteration (reviewer P1 #613).
             return self._stop_stuck(EscalationKind.NO_PROGRESS, frame.scene_id,
-                                    ErrorCode.E_NO_PROGRESS, details)
+                                    ErrorCode.E_NO_PROGRESS, details, terminal=True)
 
         if result.progressed is True:
             self._finish_no_progress_recovery(clear_loop=result.non_positional_progress is True)

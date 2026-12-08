@@ -14,7 +14,13 @@ from pokegent.events import EventType, MemoryEventLog
 from pokegent.games.gen3.firered.maps.map_behaviors import MB
 from pokegent.goals.source import ObjectiveSession
 from pokegent.goals.store import ObjectiveStore
-from pokegent.loop import EscalationAction, RecordingEscalationSink, Runner, RunnerConfig
+from pokegent.loop import (
+    EscalationAction,
+    RecordingEscalationSink,
+    Runner,
+    RunnerConfig,
+    RunStatus,
+)
 from pokegent.options.models import ChoiceResult, DecisionFrame, Legality, Option
 from pokegent.options.registry import BuildContext
 from pokegent.pipeline import Observation, Perception, PerceptionKind
@@ -230,6 +236,40 @@ def test_capped_warp_escalates_without_an_explicit_objective_revision(tmp_path):
     assert all(e.details["option_id"] == WARP_ID for e in rejected)
 
 
+def test_capped_warp_reaches_terminal_gate_even_when_sink_continues(tmp_path):
+    """Reviewer P1 (contract gap): once the per-warp battle-interrupt cap is exhausted the loop
+    must reach a genuinely terminal state, not keep escalating the same rejected warp through a
+    CONTINUE sink. A CONTINUE answer on the capped warp's escalation must NOT let the run go on
+    to another iteration and another escalation; it halts with a terminal status."""
+    store = ObjectiveStore(tmp_path / "objective.json")
+    assert store.propose(_hold_objective(1)).accepted
+    session = ObjectiveSession(store)
+    io = _Approach(land_after=None, change_goal=False, session=session)
+    events = MemoryEventLog("synthetic")
+    sink = RecordingEscalationSink(EscalationAction.CONTINUE)
+    runner = _runner(io, events, session=session, escalation=sink, max_steps=20,
+                     hold_idle_frames=0, hold_poll_s=0)
+
+    summary = runner.run()
+
+    assert io.taps == ["up", "a", "up", "a"]  # cap hit, warp blocked, no further input
+    cap_escalations = [
+        r for r in sink.requests
+        if r.kind.value == "no_progress" and r.details["reason"] == "warp_battle_retry_limit"
+    ]
+    cap_stuck = [
+        e for e in events.of_type(EventType.PROGRESS_STUCK)
+        if e.details["reason"] == "warp_battle_retry_limit"
+    ]
+    # Genuinely terminal: exactly one cap escalation from one cap stuck report, and a terminal
+    # status -- not MAX_STEPS from a CONTINUE sink re-escalating the same warp every iteration.
+    assert len(cap_escalations) == 1
+    assert len(cap_stuck) == 1
+    assert summary.status is RunStatus.SAFE_PAUSE
+    assert summary.stop_reason == "no_progress"
+    assert summary.stop_details["reason"] == "warp_battle_retry_limit"
+
+
 def test_capped_warp_rearms_after_an_explicit_objective_revision(tmp_path):
     """The cap is terminal on the same objective revision; the one bounded re-arm is a new
     revision proposed through the real recovery interface (``ObjectiveStore.propose`` ->
@@ -286,9 +326,9 @@ def test_capped_warp_rearms_after_an_explicit_objective_revision(tmp_path):
 
     assert io.taps == ["up", "a", "up", "a"]
     assert session.revisions_seen == [1, 2]
-    # The run ends on the generic detector again (the CONTINUE sink lets the loop go on), but
-    # the revision-2 cap is proven by the bounded rejections, the revision-2 stuck reports and
-    # the revision-2 escalation request.
+    # The run ends at the revision-2 terminal gate (each cap fires once, then halts -- no
+    # CONTINUE-sink re-escalation loop); the re-arm on the explicit new revision is proven by
+    # the revision-2 stuck reports and the revision-2 escalation request.
     assert summary.stop_reason == "no_progress"
     interrupted = [
         e for e in events.of_type(EventType.ACTION_INTERRUPTED)
@@ -304,10 +344,10 @@ def test_capped_warp_rearms_after_an_explicit_objective_revision(tmp_path):
         e for e in events.of_type(EventType.PROGRESS_STUCK)
         if e.details["reason"] == "warp_battle_retry_limit"
     ]
-    assert [e.details["revision"] for e in cap_stuck] == [1, 1, 2, 2]
+    assert [e.details["revision"] for e in cap_stuck] == [1, 2]
     cap_escalations = [
         r for r in sink.requests
         if r.kind.value == "no_progress"
         and r.details["reason"] == "warp_battle_retry_limit"
     ]
-    assert [r.details["revision"] for r in cap_escalations] == [1, 1, 2, 2]
+    assert [r.details["revision"] for r in cap_escalations] == [1, 2]
