@@ -54,8 +54,9 @@ def next_opponent(snapshot: Any, trainer_table: Any, tables: Any) -> dict[str, A
                 return {"unknown": "League rematch roster unverified"}
             if snapshot.flags.is_set(C.FLAG_SYS_GAME_CLEAR):
                 # The Hall of Fame clears the defeat flags, so they no longer mean "next is
-                # Lorelei": the League waits for the post-Champion quest (mechanics.postgame).
-                result = {"none": "League closed until the post-Champion quest is done",
+                # Lorelei". The post-Champion quest is pending (mechanics.postgame); the step is
+                # advisory, not a claim the League entrance is physically closed.
+                result = {"none": "no next opponent while the post-Champion quest is pending",
                           "source": "flags"}
                 step = next_step_text(snapshot)
                 return {**result, "next_step": step} if step else result

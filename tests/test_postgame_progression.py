@@ -80,7 +80,7 @@ def test_unreadable_flags_stay_unknown():
 def test_next_post_champion_step_follows_game_flags(flags, celio, national, next_id):
     result = postgame.postgame_progress(snapshot(flags=flags, celio=celio, national=national))
     assert result["stage"] == "post_champion"
-    assert result["complete"] is False and result["league"] == "closed"
+    assert result["complete"] is False and result["league"] == "quest_pending"
     assert result["next_step"]["id"] == next_id
     assert result["next_step"]["label"] == postgame.STEP_LABELS[next_id]
     assert result["steps"][next_id] == "todo"
@@ -117,7 +117,7 @@ def test_hall_of_fame_cleared_defeat_flags_no_longer_mean_lorelei():
     Lorelei as the next opponent although the post-Champion quest comes first."""
     result = review_module.next_opponent(snapshot(flags=CLEAR, celio=3, national=False),
                                          Trainers(), _tables())
-    assert result == {"none": "League closed until the post-Champion quest is done",
+    assert result == {"none": "no next opponent while the post-Champion quest is pending",
                       "source": "flags", "next_step": postgame.STEP_LABELS["national_dex"]}
 
 
@@ -176,13 +176,12 @@ POST_CHAMPION = dict(flags=CLEAR + DEX + (C.FLAG_GOT_RUBY,), celio=4)
     reach(2, "PewterCity", success_probes=[{"kind": "trainer_defeated", "trainer_id": 410}]),
     reach(2, "PewterCity", success_probes=[{"kind": "flag", "flag": C.FLAG_DEFEATED_CHAMP}]),
 ])
-def test_league_objective_is_rejected_until_the_quest_is_done(tmp_path, objective):
+def test_league_objective_is_admitted_with_quest_pending(tmp_path, objective):
+    """mid-quest RAM (Champion + Ruby in hand) is not a physical-closure proof, so a League
+    objective is ADMITTED (advisory), never hard-refused."""
     store = gated_store(tmp_path, snapshot(**POST_CHAMPION))
-    result = store.propose(objective)
-    assert result.accepted is False
-    assert [reason.code for reason in result.reasons] == ["postgame_quest_first"]
-    assert postgame.STEP_LABELS["ruby_delivered"] in result.reasons[0].detail
-    assert store.current().objective_id == "hold1"
+    assert store.propose(objective).accepted
+    assert store.current().objective_id == "reach2"
 
 
 def test_league_lobby_is_admitted_until_the_quest_is_done(tmp_path):
@@ -210,18 +209,15 @@ def test_mixed_any_of_with_non_league_alternative_is_admitted(tmp_path):
     assert store.propose(objective).accepted
 
 
-def test_all_gated_any_of_is_rejected_until_the_quest_is_done(tmp_path):
-    """an any_of with every satisfiable branch a League target is all-gated and must
-    still be rejected."""
+def test_all_gated_any_of_is_admitted_without_positive_closure(tmp_path):
+    """an any_of with every branch a League target is still admitted: mid-quest RAM is not
+    positive evidence that the guard physically blocks the League door."""
     store = gated_store(tmp_path, snapshot(**POST_CHAMPION))
     objective = reach(2, "PewterCity", success_probes=[any_of(
         trainer_defeated(410),
         trainer_defeated(440),
     )])
-    result = store.propose(objective)
-    assert result.accepted is False
-    assert [reason.code for reason in result.reasons] == ["postgame_quest_first"]
-    assert store.current().objective_id == "hold1"
+    assert store.propose(objective).accepted
 
 
 def test_external_mixed_any_of_is_admitted(tmp_path):
@@ -235,17 +231,15 @@ def test_external_mixed_any_of_is_admitted(tmp_path):
     assert store.current().objective_id == "reach2"
 
 
-def test_external_all_gated_any_of_is_refused_and_the_active_objective_restored(tmp_path):
+def test_external_all_gated_any_of_is_admitted(tmp_path):
     store = gated_store(tmp_path, snapshot(**POST_CHAMPION))
     writer = ObjectiveStore(tmp_path / "objective.json", directory=Directory())
     objective = reach(2, "PewterCity", success_probes=[any_of(
         trainer_defeated(410),
         trainer_defeated(440),
     )])
-    assert writer.propose(objective).accepted  # no snapshot bound on the writer
-    assert store.current().objective_id == "hold1"
-    assert store.last_warning().code == "postgame_quest_first"
-    assert json.loads(store.path.read_text())["objective_id"] == "hold1"
+    assert writer.propose(objective).accepted
+    assert store.current().objective_id == "reach2"
 
 
 def test_quest_objective_is_admitted_after_the_champion(tmp_path):
@@ -253,12 +247,36 @@ def test_quest_objective_is_admitted_after_the_champion(tmp_path):
     assert store.propose(reach(2, "OneIsland_PokemonCenter_1F")).accepted
 
 
+def test_league_admitted_when_no_national_dex_and_no_link(tmp_path):
+    """RED control: post-Champion with the National Dex NOT yet enabled and CAN_LINK unset
+    (the real map script does not move the guard here). The League objective is ADMITTED,
+    not refused - the old gate over-rejected this exact case."""
+    store = gated_store(tmp_path, snapshot(flags=CLEAR, celio=0, national=False))
+    assert store.propose(reach(2, "PokemonLeague_LoreleisRoom")).accepted
+
+
+def test_external_league_file_admitted_when_no_national_dex_and_no_link(tmp_path):
+    """RED control, file-ingest path: post-Champion, no National Dex, no link - the external
+    write is ADMITTED (previously the bound store refused and restored the hold)."""
+    store = gated_store(tmp_path, snapshot(flags=CLEAR, celio=0, national=False))
+    writer = ObjectiveStore(tmp_path / "objective.json", directory=Directory())
+    assert writer.propose(reach(2, "PokemonLeague_LoreleisRoom")).accepted  # no snapshot bound
+    assert store.current().objective_id == "reach2"
+
+
+def test_unknown_evidence_league_objective_is_admitted(tmp_path):
+    """RED control: unreadable/ambiguous RAM is never positive closure evidence, so a League
+    objective is ADMITTED with no hard rejection."""
+    store = gated_store(tmp_path, snapshot(usable=False))
+    assert store.propose(reach(2, "PokemonLeague_LoreleisRoom")).accepted
+
+
 @pytest.mark.parametrize("snap", [
     snapshot(flags=()),  # pre-Champion: unchanged
     snapshot(flags=CLEAR + (C.FLAG_SYS_CAN_LINK_WITH_RS,), celio=7),  # quest done
     snapshot(usable=False),  # unreadable RAM never blocks
 ])
-def test_league_objective_is_admitted_outside_the_gate(tmp_path, snap):
+def test_league_objective_is_admitted_in_other_states(tmp_path, snap):
     store = gated_store(tmp_path, snap)
     assert store.propose(reach(2, "PokemonLeague_LoreleisRoom")).accepted
 
@@ -268,10 +286,8 @@ def test_no_bound_snapshot_admits_as_before(tmp_path):
     assert store.propose(reach(1, "PokemonLeague_LoreleisRoom")).accepted
 
 
-def test_external_league_file_is_refused_and_the_active_objective_restored(tmp_path):
+def test_external_league_file_is_admitted(tmp_path):
     store = gated_store(tmp_path, snapshot(**POST_CHAMPION))
     writer = ObjectiveStore(tmp_path / "objective.json", directory=Directory())
     assert writer.propose(reach(2, "PokemonLeague_LoreleisRoom")).accepted  # no snapshot bound
-    assert store.current().objective_id == "hold1"
-    assert store.last_warning().code == "postgame_quest_first"
-    assert json.loads(store.path.read_text())["objective_id"] == "hold1"
+    assert store.current().objective_id == "reach2"

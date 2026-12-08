@@ -339,13 +339,6 @@ class ObjectiveStore:
                 new.revision,
             )
             return
-        gated = self._postgame_gate(verdict)
-        if gated is not None:
-            self._warn(gated.code, gated.detail[:300], new.revision, (gated,))
-            self._log("warning", new.revision, new.objective_id, (gated,), data)
-            if active is not None:
-                self._restore_active_file(active)
-            return
         self._activate(verdict)
         with self._lock, self._file_lock():
             seen = any(
@@ -491,10 +484,6 @@ class ObjectiveStore:
                 already = self._already_satisfied(verdict)
                 if already is not None:
                     problems.append(already)
-            if not problems:
-                gated = self._postgame_gate(verdict)
-                if gated is not None:
-                    problems.append(gated)
             if problems:
                 self._log("rejected", new.revision, new.objective_id, problems, raw)
                 return Proposal(False, tuple(problems), new)
@@ -556,42 +545,6 @@ class ObjectiveStore:
                 f"{target.species or target.count}"
             )
         return Reason("objective_already_satisfied", "target", detail)
-
-    def _postgame_gate(self, verdict: Validation) -> Reason | None:
-        """Reject a League/Elite Four objective after the Champion while the post-Champion
-        quest (Celio's Network Machine) is unfinished, naming the next quest step.
-
-        The target is recognised by map (Indigo Plateau / Pokemon League maps, also as an
-        arrival probe or navigation target) or by an Elite Four/Champion defeat flag probe,
-        never by objective text. Fresh RAM decides: before the Hall of Fame, without a bound
-        snapshot or with unreadable flags nothing is rejected (pre-Champion behaviour is
-        unchanged; this is strategy admission, not action legality).
-        """
-        resolved = verdict.resolved
-        if resolved is None or self._snapshot is None:
-            return None
-        from pokegent.games.gen3.mechanics import postgame
-
-        what = postgame.league_target(resolved)
-        if what is None:
-            return None
-        try:
-            snapshot = self._snapshot()
-        except Exception:  # optional admission fact: never suppress ordinary validation
-            return None
-        if snapshot is None or not getattr(snapshot, "usable", False):
-            return None
-        if postgame.champion(snapshot) is not True:
-            return None
-        if postgame.quest_complete(snapshot) is not False:
-            return None
-        step = postgame.next_step_text(snapshot) or "finish the Sevii quest for Celio"
-        return Reason(
-            "postgame_quest_first",
-            "target",
-            f"{what} is closed until the post-Champion quest is done "
-            f"(Celio's Network Machine). Next step: {step}",
-        )
 
     @staticmethod
     def _probe_satisfied(probe, snapshot, evaluate_probe) -> bool:
