@@ -1,7 +1,7 @@
 # Local species breeding knowledge
 
 `FireRedKnowledge.species_breeding(species_id)` returns three raw per-species breeding
-parameters over the default-off [local knowledge](local-knowledge.md) seam. It reads only
+parameters over the default-off [local knowledge](README.md) seam. It reads only
 caller `GameTables`, opening no file, cache, network endpoint or emulator.
 
 ## Contract

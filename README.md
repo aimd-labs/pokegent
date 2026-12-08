@@ -108,7 +108,7 @@ See [connect your own agent or model](docs/connect-your-agent.md),
 and [contracts](docs/contracts.md). Copy `pokegent.example.yaml` to ignored `pokegent.yaml`
 for local configuration. Keep credentials in environment variables.
 See [local run ledger commands](docs/run-ledger.md) for explicit ingestion, queries and splits.
-See the [local knowledge guide](docs/local-knowledge.md) for the opt-in, read-only native move
+See the [local knowledge guide](docs/reference/local-data/README.md) for the opt-in, read-only native move
 and species fact seam.
 See the [campaign report CLI guide](docs/benchmarks/campaign-report-cli.md) for a default-off
 caller-named manifest summary.

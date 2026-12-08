@@ -1,7 +1,7 @@
 # Local ability-name knowledge
 
 `FireRedKnowledge.ability(ability_id)` answers native ability display names through the
-default-off seam described in the [local knowledge guide](local-knowledge.md). It reads only
+default-off seam described in the [local knowledge guide](README.md). It reads only
 the caller's decoded `GameTables` through `GameTables.ability_name` and opens no file, cache,
 network endpoint or emulator. It does not register or start a runtime.
 
