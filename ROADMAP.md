@@ -21,7 +21,7 @@ The goal is a complete Pokémon tool for arbitrary agents, not a fixed walkthrou
 
 ## Research delivery status (verified 2026-11-25)
 
-The R01 to R12 research packages are merged as non-normative planning material (PRs #182 to #193, with clarifications in #194). Acceptance means the written findings are usable for planning; it does not mean implementation, exhaustive source audits, native acceptance, benchmark results or a release gate. No support status is promoted. See the [senior review index](docs/research/oss-maintenance.md#senior-review-index) for each package and its limits, and [senior disposition](docs/research/senior-disposition.md) for what stays deferred.
+The R01 to R12 research packages are merged as non-normative planning material (PRs #182 to #193, with clarifications in #194). Acceptance means the written findings are usable for planning; it does not mean implementation, exhaustive source audits, native acceptance, benchmark results or a release gate. No support status is promoted.
 
 ## Current source status (v0.1.1 FireRed stability)
 
@@ -40,14 +40,14 @@ owner-native acceptance wording above stay unchanged.
 
 ## Delivery and release policy
 
-Deliver small independent changes on disjoint files. Small default-off or experimental roadmap work, including ROM-free implementation and tests, may proceed before native FireRed acceptance. Release, compatibility and title-support claims remain evidence-gated, and each change still needs one maintainer review and green exact-head CI before merge; maintainers own merging, and the gameplay/stream agent may open and update PRs but never merges them. Release candidates are batched and need one operator canary approve or reject. Native story and campaign acceptance, actor ownership and fail-closed legality remain requirements. No calendar date, reliability target or support for other titles is promised. Issue #106 remains paused. See [senior disposition](docs/research/senior-disposition.md).
+Deliver small independent changes on disjoint files. Small default-off or experimental roadmap work, including ROM-free implementation and tests, may proceed before native FireRed acceptance. Release, compatibility and title-support claims remain evidence-gated, and each change still needs one maintainer review and green exact-head CI before merge; maintainers own merging, and the gameplay/stream agent may open and update PRs but never merges them. Release candidates are batched and need one operator canary approve or reject. Native story and campaign acceptance, actor ownership and fail-closed legality remain requirements. No calendar date, reliability target or support for other titles is promised. Issue #106 remains paused.
 
 ## Milestones (no calendar promises)
 
 The order below is a proposal, not a delivery gate; feature development is not blocked on owner-native acceptance.
 
 1. **Research foundation:** R01 initial mapping, R02–R07 research notes pinned to source revisions; prioritize current live blockers in parallel with research.
-2. **FireRed evidence:** resolve reproducible P0 blockers, run native scenarios and intro-to-credits campaigns; compare agent, hybrid and pure System One independently. Follow existing issues #132–#138, #165, #168, #176, #178, #180, #181; see gap analysis for links. Record cost, decisions, forced choices, verified progress, handoffs, stuck events, wipes and p50/p95 decision latency with consistent denominators.
+2. **FireRed evidence:** resolve reproducible P0 blockers, run native scenarios and intro-to-credits campaigns; compare agent, hybrid and pure System One independently. Follow existing issues #132–#138, #165, #168, #176, #178, #180, #181. Record cost, decisions, forced choices, verified progress, handoffs, stuck events, wipes and p50/p95 decision latency with consistent denominators.
 3. **Game plugin seam:** address #139 after characterization; choose a second game based on research (LeafGreen or Emerald are candidates, not commitments). Verify common interfaces and variant rules rather than copying FireRed addresses.
 4. **Complete ordinary mechanics:** close capability gaps beyond the Elite Four plan, with version-specific constraints. Main-story completion alone is not full coverage. Work on Gen 1/2 and 4/5 after interface proof; research Gen 6+ and spin-offs without support promises.
 5. **Optional ecosystem:** design policy/integration extension API only after capability and execution seams; prove a shiny hunting policy and one challenge policy without bypassing legality.
@@ -56,4 +56,4 @@ The order below is a proposal, not a delivery gate; feature development is not b
 
 Report support for an exact game, region/revision, backend and host. Maintain capability-level implementation and verification independently. Distinguish boot, readable state, basic actions, complete story, ordinary postgame mechanics and repeated reproducible autonomous play. No title is declared fully supported merely because an emulator starts it. All public checks, maintainer review and source notices remain mandatory. Keep planned features explicitly marked as such.
 
-See [research methodology](docs/research/README.md), [current state](docs/architecture/current-state.md), [capabilities](docs/capabilities/taxonomy.yaml), [gap analysis](docs/research/gap-analysis.md) and [existing issues](https://github.com/aimd-labs/pokegent/issues).
+See [research methodology](docs/research/README.md), [capabilities](docs/capabilities/taxonomy.yaml) and [existing issues](https://github.com/aimd-labs/pokegent/issues).

@@ -1,14 +1,7 @@
-"""System One must take a legal, obviously-forward warp itself instead of
+"""Cover hybrid acceptance of a legal forward warp at low model confidence.
 
-escalating it to the slow agent on low_confidence (the 4.6s-latency blocker).
-
-Live evidence (run r-20261116T223744Z, 2026-12-03T20:01): System One picked legal
-forward warps (warp:7:5:1, warp:3:3:4) at low confidence (0.1696 / 0.1978), and the
-hybrid decider handed each back to the agent with escalation_reason=low_confidence.
-The frame's own route facts already name the one serving warp; the model's low
-self-assessed confidence is not evidence against that route fact. A legal, on-route,
-reversible warp the frame marks as the uniquely-serving forward option must be
-accepted by the fast layer, not double-OR-spiralled to slow Hermes.
+The frame must identify one reversible on-route warp that serves the current goal.
+Irreversible choices still require escalation to the agent.
 """
 
 from types import SimpleNamespace
