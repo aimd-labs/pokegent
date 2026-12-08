@@ -308,10 +308,13 @@ def assert_not_rom_path(path: Union[str, os.PathLike], rom_path: Optional[str]) 
         raise RomWriteForbidden(f"refusing to write a ROM-looking path: {target}")
     if rom_path is not None:
         try:
-            if target.exists() and os.path.samefile(target, rom_path):
-                raise RomWriteForbidden(f"refusing to write over the ROM: {target}")
+            same_file = target.exists() and os.path.samefile(target, rom_path)
         except OSError:
-            pass
+            same_file = False
+        # RomWriteForbidden derives from PermissionError (an OSError); raise
+        # outside the filesystem-probe exception handler.
+        if same_file:
+            raise RomWriteForbidden(f"refusing to write over the ROM: {target}")
         if str(target) == str(Path(rom_path).resolve()):
             raise RomWriteForbidden(f"refusing to write over the ROM: {target}")
     return target
@@ -571,10 +574,20 @@ class PyBoyEmulator(Emulator):
     # -- save / load --------------------------------------------------------
 
     def save_state(self, path: str) -> None:
-        """Save emulator state to a file."""
-        path = str(Path(path).expanduser().resolve())
-        with open(path, "wb") as f:
-            self._pyboy.save_state(f)  # type: ignore[union-attr]
+        """Publish a complete PyBoy state atomically; refuse ROM output paths."""
+        target = assert_not_rom_path(path, self.rom_path)
+        pb = self._pyboy
+        if pb is None:
+            raise EmulatorError("PyBoy backend is not loaded")
+        # Serialize before opening the destination. PyBoy accepts a binary
+        # file-like object, including BytesIO; a failed serialization must
+        # not truncate a previous checkpoint.
+        with io.BytesIO() as buffer:
+            pb.save_state(buffer)  # type: ignore[attr-defined]
+            data = buffer.getvalue()
+        if not data:
+            raise EmulatorError("PyBoy returned an empty savestate")
+        write_file_atomic(target, data)
 
     def load_state(self, path: str) -> None:
         """Load emulator state from a file."""

@@ -1,10 +1,17 @@
 """ROM-free controls for the legacy PyBoy wrapper; not native Gen 1 acceptance."""
 
+import os
 from unittest.mock import MagicMock, call
 
 import pytest
 
-from pokegent.emulator import EmulatorError, InputRejected, MemoryAccessError, PyBoyEmulator
+from pokegent.emulator import (
+    EmulatorError,
+    InputRejected,
+    MemoryAccessError,
+    PyBoyEmulator,
+    RomWriteForbidden,
+)
 
 
 @pytest.fixture
@@ -100,3 +107,75 @@ def test_pyboy_unloaded_backend_refuses_nonempty_operations():
         emu.read_u8(0)
     with pytest.raises(EmulatorError, match="not loaded"):
         emu.press("a")
+
+
+def test_pyboy_save_replaces_checkpoint_with_complete_serialization(backend, tmp_path):
+    emu, core = backend
+    target = tmp_path / "checkpoint.state"
+    target.write_bytes(b"old")
+    core.save_state.side_effect = lambda handle: handle.write(b"synthetic new state")
+    emu.save_state(str(target))
+    assert target.read_bytes() == b"synthetic new state"
+    core.save_state.assert_called_once()
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_pyboy_partial_serialization_failure_preserves_checkpoint(backend, tmp_path):
+    emu, core = backend
+    target = tmp_path / "checkpoint.state"
+    target.write_bytes(b"previous complete state")
+
+    def fail(handle):
+        handle.write(b"partial")
+        raise RuntimeError("synthetic serialization failure")
+
+    core.save_state.side_effect = fail
+    with pytest.raises(RuntimeError, match="synthetic serialization failure"):
+        emu.save_state(str(target))
+    assert target.read_bytes() == b"previous complete state"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_pyboy_empty_serialization_preserves_checkpoint(backend, tmp_path):
+    emu, core = backend
+    target = tmp_path / "checkpoint.state"
+    target.write_bytes(b"old")
+    with pytest.raises(EmulatorError, match="empty savestate"):
+        emu.save_state(str(target))
+    core.save_state.assert_called_once()
+    assert target.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("suffix", [".gb", ".gbc", ".GBA"])
+def test_pyboy_save_refuses_rom_looking_paths(backend, tmp_path, suffix):
+    emu, core = backend
+    target = tmp_path / ("game" + suffix)
+    target.write_bytes(b"invented ROM")
+    with pytest.raises(RomWriteForbidden):
+        emu.save_state(str(target))
+    core.save_state.assert_not_called()
+    assert target.read_bytes() == b"invented ROM"
+
+
+def test_pyboy_save_refuses_actual_rom_and_aliases(backend, tmp_path):
+    emu, core = backend
+    rom = tmp_path / "game.bin"
+    rom.write_bytes(b"invented ROM")
+    emu.rom_path = str(rom)
+    symlink = tmp_path / "linked.state"
+    symlink.symlink_to(rom)
+    hardlink = tmp_path / "hardlink.state"
+    os.link(rom, hardlink)
+    for target in (rom, symlink, hardlink):
+        with pytest.raises(RomWriteForbidden):
+            emu.save_state(str(target))
+    core.save_state.assert_not_called()
+    assert rom.read_bytes() == b"invented ROM"
+
+
+def test_pyboy_unloaded_save_preserves_checkpoint(tmp_path):
+    target = tmp_path / "checkpoint.state"
+    target.write_bytes(b"old")
+    with pytest.raises(EmulatorError, match="not loaded"):
+        PyBoyEmulator().save_state(str(target))
+    assert target.read_bytes() == b"old"
