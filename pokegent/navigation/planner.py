@@ -133,7 +133,18 @@ class NavigationPlanner:
             remaining = work[2] - work[0]
             reserve = max(1, remaining // OBJECTIVE_FRONTIER_RESERVE_DIVISOR)
             if reserve * 2 < remaining:
-                available_limit = max(1, min(limit, remaining - reserve))
+                # The reserve protects a CLOSED corridor gate.  When the corridor crossing into
+                # the target map is an OPEN step-warp door reached by a short last-mile available
+                # walk (#574/#577, live-0642 Elite Four; Seafoam B3F -> Articuno), reserving a
+                # budget slice can truncate the available search just short of the door and drop
+                # BOTH the walk tiles and the door warp.  Probe the corridor cheaply: an OPEN
+                # crossing (no unmet edge) means no gate needs protecting, so give the available
+                # search the full remaining budget instead of the reserve-capped slice.
+                open_door = self._open_corridor_crossing(
+                    start, target, capabilities, live=live, remaining=remaining
+                )
+                if not open_door:
+                    available_limit = max(1, min(limit, remaining - reserve))
         available = self._search(
             start, target, capabilities, live=live, include_unmet=False,
             limit=available_limit,
@@ -614,6 +625,45 @@ class NavigationPlanner:
             unmet=unmet,
             explored=explored,
         )
+
+    def _open_corridor_crossing(
+        self,
+        start: NavigationNode,
+        target: NavigationTarget,
+        capabilities: CapabilityState,
+        *,
+        live: MapState | None = None,
+        remaining: int = 0,
+    ) -> bool:
+        """True iff the corridor crossing into ``target.map_key`` is an OPEN step-warp door.
+
+        The cross-map reserve exists to protect the corridor-frontier fallback for a CLOSED
+        gate (#488/#489).  When the current-map corridor ends in an OPEN step-warp door that the
+        available search can walk onto and step-warp through (#574/#577, live-0642 Elite Four /
+        Seafoam B3F -> Articuno), reserving a budget slice truncates the available search just
+        short of the door and drops BOTH the walk tiles and the door warp.  Probe the corridor
+        cheaply (the frontier fallback skips off-corridor available world, see #488's decoy) and
+        yield: an open crossing means no gate needs protecting, so give the available search the
+        full remaining budget.
+        """
+        corridor = self.graph.map_route(start.map_key, target.map_key)
+        if corridor is None or len(corridor) < 2:
+            return False
+        work = _objective_work.get()
+        saved = (work[0], work[1]) if work is not None else None
+        try:
+            probe = self.plan_to_corridor_frontier(
+                start, target, corridor, capabilities, live=live,
+                limit=max(1, remaining),
+            )
+        finally:
+            # The probe is a budget-free discriminator: it must not consume the available
+            # search's remaining allowance.
+            if saved is not None and work is not None:
+                work[0], work[1] = saved
+        if probe is None or probe.route is None or probe.unmet:
+            return False
+        return probe.route[-1].destination.map_key == target.map_key
 
     def plan_to_boulder_push(
         self,
