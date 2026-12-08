@@ -116,11 +116,15 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
     Non-hybrid modes retain their existing escalation behavior.
     Additive (#133): a REJECTED result whose code is permanent — `E_UNKNOWN_EXECUTOR_REF`,
     `E_BAD_ARGS`, `E_UNKNOWN_POSTCONDITION` or `E_EMULATOR` — repeated 3 times on the same
-    (scene, option, code) is a hard recovery limit: `progress.stuck` (`outcome=rejected_choice`,
-    details carry `error_code`) and an escalation whose `error_code`, `stop_details` and stop
-    reason name the real failure code. A CONTINUE-answering sink cannot churn past it (the run
-    SAFE_PAUSEs); the sink still chooses pause vs stop. Transient `STALE_CODES` (incl.
-    `E_SCENE_BUSY`) and `E_POSTCONDITION_NOT_MET` keep their existing counters and shapes.
+    (scene, option, code, target, arguments) within one objective-revision + map scope is a
+    hard recovery limit: `progress.stuck` (`outcome=rejected_choice`, details carry
+    `error_code`) and an escalation whose `error_code`, `stop_details` and stop reason name
+    the real failure code. The scope retires the evidence on a goal revision or map change,
+    and executor-verified durable progress (`result.progressed is True`) clears it like every
+    other failure counter. The verdict is terminal under the existing terminal safety policy:
+    the run SAFE_PAUSEs regardless of the sink answer, CONTINUE or STOP included (a terminal
+    verdict never becomes `RunStatus.STOPPED`). Transient `STALE_CODES` (incl. `E_SCENE_BUSY`)
+    and `E_POSTCONDITION_NOT_MET` keep their existing counters, keys and shapes.
 11. No randomness, no wall clock in decisions. Event ids and decision ids are sequential. The only
     non-replayable field is `details.measured_ms` of `decision.systemone.completed`.
 12. Secrets are redacted before an event is written; one flush per event; rotation never overwrites.

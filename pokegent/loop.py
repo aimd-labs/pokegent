@@ -111,10 +111,12 @@ STALE_CODES = frozenset(
 
 #: Rejections that mean "this choice can never work as offered" (issue #133): the executor or
 #: postcondition registry does not know the option, its arguments are structurally invalid, or
-#: the actor itself failed. Three repeats on the same (scene, option, code) stop the run with
+#: the actor itself failed. ``PERMANENT_REJECTED_LIMIT`` repeats on the same
+#: (scene, option, code, target, arguments) within one objective/map scope stop the run with
 #: the real failure code in the stop reason and escalation - not the generic no-progress churn.
-#: Deliberately excludes STALE_CODES (transient by design) and E_POSTCONDITION_NOT_MET (its own
-#: counter) and execution-phase codes that may follow real input.
+#: Deliberately excludes STALE_CODES (transient by design, their own counter and semantics)
+#: and E_POSTCONDITION_NOT_MET (its own counter) and execution-phase codes that may follow
+#: real input.
 PERMANENT_REJECTED_CODES = frozenset(
     {
         ErrorCode.E_UNKNOWN_EXECUTOR_REF,
@@ -123,6 +125,21 @@ PERMANENT_REJECTED_CODES = frozenset(
         ErrorCode.E_EMULATOR,
     }
 )
+
+#: How many identical permanent rejections on one scoped key end the run. A repeated structural
+#: failure is a hard recovery limit: even a CONTINUE-answering sink may not churn it (mirrors
+#: the second-exhausted-window rule); the terminal policy is the existing SAFE_PAUSE one.
+PERMANENT_REJECTED_LIMIT = 3
+
+
+def _executor_args_key(option) -> tuple:
+    """Hashable identity of an option's executor arguments for the permanent rejection key.
+
+    ``E_BAD_ARGS`` is about THIS call shape: a different argument set is a different attempt,
+    not a continuation of the previous one. Only plain JSON-ish values reach this key.
+    """
+    args = getattr(option, "executor_args", None) or {}
+    return tuple(sorted((str(k), repr(v)) for k, v in dict(args).items()))
 
 
 def stop_message(reason: str, details: Mapping[str, Any]) -> str:
@@ -563,6 +580,11 @@ class Runner:
         self._busy_streak = 0
         self._invalid_choice_streak = 0
         self._rejected_choice_attempts: dict[tuple[str, str, ErrorCode], int] = {}
+        #: permanent rejection accounting (issue #133): scoped per objective revision + map,
+        #: keyed per (scene, option, code, target, arguments). Distinct from the transient
+        #: ``_rejected_choice_attempts`` above, whose semantics stay unchanged.
+        self._permanent_rejection_attempts: dict[tuple, int] = {}
+        self._permanent_rejection_scope: tuple[tuple[str | None, int | None], object] | None = None
         self._progress = ProgressMonitor(
             self.config.no_progress_limit,
             now=self.clock(),
@@ -1044,6 +1066,7 @@ class Runner:
         self._attempts.clear()
         self._postcondition_attempts.clear()
         self._rejected_choice_attempts.clear()
+        self._permanent_rejection_attempts.clear()
         # A completed recovery (durable progress observed) retires the closed-loop
         # suspicion so the detector re-arms instead of reopening immediately
         # (issue #35 review gap 2).  Loop evidence is retired only when that progress
@@ -2329,20 +2352,35 @@ class Runner:
             result.status is ActionStatus.REJECTED
             and result.error_code in PERMANENT_REJECTED_CODES
         )
-        if rejected_key is not None or permanent:
-            if rejected_key is None:
-                rejected_key = (frame.scene_id, option_id, result.error_code)
-            repeats = self._rejected_choice_attempts.get(rejected_key, 0) + 1
-            self._rejected_choice_attempts[rejected_key] = repeats
-            if repeats >= 3:
-                self._rejected_choice_attempts.pop(rejected_key, None)
+        if permanent:
+            # Permanent rejection accounting is scoped like the postcondition counter: a new
+            # objective revision or map retires the evidence, so a fresh valid goal on a reused
+            # option id cannot inherit stale rejections and terminal-pause on its first one.
+            # The key also carries the option's arguments: E_BAD_ARGS is about THIS call shape.
+            scope = (self._goal_key(frame), frame.context.get("map"))
+            if scope != self._permanent_rejection_scope:
+                self._permanent_rejection_scope = scope
+                self._permanent_rejection_attempts.clear()
+            option = frame.get(option_id)
+            permanent_key = (
+                frame.scene_id, option_id, result.error_code,
+                option_target_key(option) if option is not None else option_id,
+                _executor_args_key(option),
+            )
+            repeats = self._permanent_rejection_attempts.get(permanent_key, 0) + 1
+            self._permanent_rejection_attempts[permanent_key] = repeats
+            if repeats >= PERMANENT_REJECTED_LIMIT:
+                self._permanent_rejection_attempts.pop(permanent_key, None)
                 self.counters.stuck += 1
                 details = {"option_id": option_id, "repeats": repeats, **self._objective_ids()}
-                if permanent:
-                    # A permanent registry/emulator rejection is structural: the stop reason
-                    # and the escalation carry the real failure code, not generic
-                    # E_NO_PROGRESS (issue #133). Transient STALE_CODES keep their shape.
-                    details["error_code"] = result.error_code.value
+                # A permanent registry/emulator rejection is structural: the stop reason and
+                # the escalation carry the real failure code, not generic E_NO_PROGRESS
+                # (issue #133). Transient STALE_CODES keep their shape and their counter.
+                details["error_code"] = result.error_code.value
+                details["reason"] = (
+                    f"repeated rejected action {option_id}: "
+                    f"{result.error_code.value} ({repeats} repeats)"
+                )
                 self._emit(
                     EventType.PROGRESS_STUCK,
                     scene_id=frame.scene_id,
@@ -2353,21 +2391,37 @@ class Runner:
                 self._publish_observation(
                     frame, stuck_kind="edges_exhausted", details={"option_id": option_id}
                 )
-                stop_code = result.error_code if permanent else ErrorCode.E_NO_PROGRESS
-                if permanent:
-                    details["reason"] = (
-                        f"repeated rejected action {option_id}: "
-                        f"{result.error_code.value} ({repeats} repeats)"
-                    )
                 return self._stop_stuck(
                     EscalationKind.NO_PROGRESS,
                     frame.scene_id,
-                    stop_code,
+                    result.error_code,
                     details,
                     # A repeated structural failure is a hard recovery limit: even a
                     # CONTINUE-answering sink must not churn the run (issue #133). The
-                    # sink still chooses pause vs stop at this point.
-                    terminal=permanent,
+                    # terminal policy stays the existing one: SAFE_PAUSE, sink STOP included.
+                    terminal=True,
+                )
+        elif rejected_key is not None:
+            repeats = self._rejected_choice_attempts.get(rejected_key, 0) + 1
+            self._rejected_choice_attempts[rejected_key] = repeats
+            if repeats >= 3:
+                self._rejected_choice_attempts.pop(rejected_key, None)
+                self.counters.stuck += 1
+                self._emit(
+                    EventType.PROGRESS_STUCK,
+                    scene_id=frame.scene_id,
+                    request_id=frame.decision_id,
+                    outcome="rejected_choice",
+                    details={"option_id": option_id, "repeats": repeats, **self._objective_ids()},
+                )
+                self._publish_observation(
+                    frame, stuck_kind="edges_exhausted", details={"option_id": option_id}
+                )
+                return self._stop_stuck(
+                    EscalationKind.NO_PROGRESS,
+                    frame.scene_id,
+                    ErrorCode.E_NO_PROGRESS,
+                    {"option_id": option_id, "repeats": repeats},
                 )
         elif result.status is ActionStatus.APPLIED:
             for key in tuple(self._rejected_choice_attempts):
@@ -2414,6 +2468,10 @@ class Runner:
 
         if result.progressed is True:
             self._attempts.clear()
+            # Executor-proven durable progress retires the permanent rejection evidence too:
+            # a real step forward means the structural suspicion is stale and must re-arm
+            # (issue #133 review), exactly like every other failure counter here.
+            self._permanent_rejection_attempts.clear()
             # Executor-proven durable progress retires loop evidence: a real step forward
             # means the closed-loop suspicion is stale and must re-arm (issue #35 review).
             # Retire ONLY on genuinely non-positional progress: a two-map warp ping changes
@@ -2671,6 +2729,7 @@ class Runner:
                 self._attempts.clear()
                 self._postcondition_attempts.clear()
                 self._rejected_choice_attempts.clear()
+                self._permanent_rejection_attempts.clear()
                 self._progress.reset_window(now=self.clock(), iteration=self.counters.iterations,
                                             clear_loop=True)
                 self._stop_reason_override = None

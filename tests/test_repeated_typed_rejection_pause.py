@@ -9,6 +9,8 @@ never touch a provider, network, emulator or wall clock, and the assertions pin 
 tokens (error codes, option ids) in public output.
 """
 
+from types import SimpleNamespace
+
 import pytest
 from test_probe_primitives import snapshot
 
@@ -72,8 +74,20 @@ class _RejectingExecutor:
 class _Perceiver:
     """Stable, tracked scene with one constant fingerprint: the attempt keys never change."""
 
-    def __init__(self):
+    def __init__(self, *, goal_id=None, map_name="Pallet Town", args=None,
+                 executor_ref="test.action"):
         self.seq = 0
+        self.goal_id = goal_id
+        self.map_name = map_name
+        self.args = dict(args or {})
+        self.executor_ref = executor_ref
+
+    def goal_view(self):
+        # Mirrors the Perceiver goal-view contract the runner's _goal_key reads: the view is
+        # only adopted when its goal_id matches the frame's.
+        if self.goal_id is None:
+            return None
+        return SimpleNamespace(goal_id=self.goal_id, revision=1)
 
     def perceive(self, decision_id, *_args, **_kwargs):
         self.seq += 1
@@ -84,23 +98,27 @@ class _Perceiver:
             snapshot_seq=self.seq,
             scene_id=SCENE,
             scene_confidence=1,
+            goal_id=self.goal_id,
+            goal_revision=1 if self.goal_id is not None else None,
             state_fingerprint=fingerprint(SCENE, seq=snap.snapshot_seq),
+            context={"map": self.map_name},
             options=(Option(id=OPTION, label=OPTION, legality=Legality.LEGAL,
-                            executor_ref="test.action"),),
+                            executor_ref=self.executor_ref,
+                            executor_args=self.args),),
         )
         return Perception(
             PerceptionKind.READY, snap, SceneResult(scene_id=SCENE, confidence=1), frame
         )
 
 
-def _run(code, *, sink=None, max_steps=20, no_progress_limit=8):
+def _run(code, *, sink=None, max_steps=20, no_progress_limit=8, perceiver=None):
     events = MemoryEventLog("synthetic")
     executor = _RejectingExecutor(code)
     runner = Runner(
         decider=_AgentDecider(),
         executor=executor,
         events=events,
-        perceiver=_Perceiver(),
+        perceiver=perceiver if perceiver is not None else _Perceiver(),
         escalation=sink if sink is not None else PauseOnEscalation(),
         config=RunnerConfig(max_steps=max_steps, no_progress_limit=no_progress_limit),
     )
@@ -238,10 +256,9 @@ def test_postcondition_code_keeps_its_own_counter():
 
 def test_applied_action_after_rejections_rearms_the_permanent_counter():
     # Two permanent rejections, then an applied action (progress), then more rejections:
-    # the permanent counter must have been cleared by the APPLIED result, so the run
-    # stays bounded (the generic attempt guard stops it at 8 in-window repeats, the
-    # same bound main shows) - and once the permanent guard exists, its typed 3-repeat
-    # verdict fires first with the real code.
+    # completing a recovery clears the permanent evidence (same policy as the other
+    # counters), so the next rejections start from zero and the typed 3-repeat verdict
+    # fires at the 3rd post-apply rejection.
     events = MemoryEventLog("synthetic")
 
     class FlakyExecutor(_RejectingExecutor):
@@ -263,7 +280,89 @@ def test_applied_action_after_rejections_rearms_the_permanent_counter():
     )
     summary = runner.run()
 
-    # Typed verdict fires at the 3rd post-apply rejection: 2 rejects + apply + 3 rejects.
+    # 2 rejects + apply + 3 rejects: the APPLIED progress retired the permanent evidence
+    # (like every other counter), so the typed verdict re-fires from zero at the 3rd
+    # post-apply rejection instead of inheriting the old pair.
     assert summary.status is RunStatus.SAFE_PAUSE
+    assert summary.verdict == "no_progress"
     assert executor.calls == 6
+    assert summary.stop_details["repeats"] == 3
     assert summary.stop_details["error_code"] == ErrorCode.E_BAD_ARGS.value
+
+
+# -- scope controls: objective revision, map and arguments retire the evidence ---------------------
+
+
+class _ChangingPerceiver(_Perceiver):
+    """Flips one scope component after ``flip_after`` perceptions (goal id, map or args)."""
+
+    def __init__(self, *, flip_after=2, flip="goal"):
+        super().__init__(goal_id="goal-a")
+        self.flip_after = flip_after
+        self.flip = flip
+
+    def perceive(self, decision_id, *_args, **_kwargs):
+        if self.seq >= self.flip_after:
+            if self.flip == "goal":
+                self.goal_id = "goal-b"
+            elif self.flip == "map":
+                self.map_name = "Vault Canyon"
+            elif self.flip == "args":
+                self.args = {"steps": 2}
+        return super().perceive(decision_id, *_args, **_kwargs)
+
+
+@pytest.mark.parametrize("flip", ["goal", "map", "args"])
+def test_changed_scope_retires_permanent_rejection_evidence(flip):
+    # Two E_BAD_ARGS rejections under one scope, then the scope changes (new goal revision /
+    # new map / new arguments): the fresh scope must NOT inherit the old pair and
+    # terminal-pause on its first rejection. The run continues to the generic bound.
+    perceiver = _ChangingPerceiver(flip_after=2, flip=flip)
+    summary, _events, executor = _run(
+        ErrorCode.E_BAD_ARGS, perceiver=perceiver, max_steps=12, no_progress_limit=8
+    )
+
+    assert executor.calls > 3, "the fresh scope must get its own repeats, not the old evidence"
+    assert summary.stop_details.get("repeats") != 3 or executor.calls > 4
+    # Bounded by the generic attempt guard shape (no typed error_code) or max_steps.
+    assert "error_code" not in summary.stop_details or summary.stop_details["repeats"] != 3 or \
+        executor.calls > 4
+
+
+def test_same_scope_repeats_still_fire_the_typed_verdict():
+    # Positive control: identical scope (same goal, map, arguments) throughout - the typed
+    # 3-repeat verdict fires with the real code, unchanged by the scope machinery.
+    perceiver = _Perceiver(goal_id="goal-a")
+    summary, _events, executor = _run(ErrorCode.E_BAD_ARGS, perceiver=perceiver)
+
+    assert summary.status is RunStatus.SAFE_PAUSE
+    assert executor.calls == 3
+    assert summary.stop_details["error_code"] == ErrorCode.E_BAD_ARGS.value
+    assert summary.stop_details["repeats"] == 3
+
+
+# -- terminal safety policy: SAFE_PAUSE even when the sink answers STOP ----------------------------
+
+
+@pytest.mark.parametrize("code", PERMANENT_CODES)
+def test_terminal_verdict_keeps_the_existing_safe_pause_policy_for_stop_sinks(code):
+    # The contract keeps the EXISTING terminal safety policy: a terminal verdict SAFE_PAUSEs
+    # regardless of the sink answer, STOP included (docs/contracts.md rule 10). This pins
+    # that the permanent verdict does not silently widen into RunStatus.STOPPED.
+    class StopSink:
+        def __init__(self):
+            self.requests = []
+
+        def escalate(self, request):
+            self.requests.append(request)
+            return EscalationResponse(EscalationAction.STOP, "stop")
+
+    sink = StopSink()
+    summary, _events, executor = _run(code, sink=sink, max_steps=20)
+
+    assert summary.status is RunStatus.SAFE_PAUSE
+    assert summary.status is not RunStatus.STOPPED
+    assert executor.calls == 3
+    assert len(sink.requests) == 1
+    assert sink.requests[0].error_code is code
+    assert summary.stop_details["error_code"] == code.value
