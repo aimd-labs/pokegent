@@ -571,10 +571,20 @@ class PyBoyEmulator(Emulator):
     # -- save / load --------------------------------------------------------
 
     def save_state(self, path: str) -> None:
-        """Save emulator state to a file."""
-        path = str(Path(path).expanduser().resolve())
-        with open(path, "wb") as f:
-            self._pyboy.save_state(f)  # type: ignore[union-attr]
+        """Publish a complete PyBoy state atomically; refuse ROM output paths."""
+        target = assert_not_rom_path(path, self.rom_path)
+        pb = self._pyboy
+        if pb is None:
+            raise EmulatorError("PyBoy backend is not loaded")
+        # Serialize before opening the destination. PyBoy accepts a binary
+        # file-like object, including BytesIO; a failed serialization must
+        # not truncate a previous checkpoint.
+        with io.BytesIO() as buffer:
+            pb.save_state(buffer)  # type: ignore[attr-defined]
+            data = buffer.getvalue()
+        if not data:
+            raise EmulatorError("PyBoy returned an empty savestate")
+        write_file_atomic(target, data)
 
     def load_state(self, path: str) -> None:
         """Load emulator state from a file."""
