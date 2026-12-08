@@ -22,7 +22,8 @@ The JSON schema `setup-doctor/1` has an overall status and named checks with a
   point-in-time and assumes user-controlled paths; runtime admission still must verify inputs.
 - Native ABI, local data, runtime and gameplay remain pending. A static pass cannot prove them.
 
-The installed console script exits 0 for `static_preflight_passed` and 2 for `blocked`.
+The installed console script and `python -m pokegent.cli doctor` both exit 0 for
+`static_preflight_passed` and 2 for `blocked`.
 No ROM, save, generated local data, config or installation changes are performed; no provider,
 emulator, subprocess or network calls are made by the doctor. Ordinary Python imports may
 produce interpreter caches. The report omits private paths, measured ROM hashes and exception

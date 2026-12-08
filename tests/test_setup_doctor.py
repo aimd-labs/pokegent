@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import subprocess
+import sys
 from importlib import metadata
 
 import pytest
@@ -137,3 +139,24 @@ def test_cli_missing_rom_returns_blocked_json(monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "blocked"
     assert result["checks"]["rom"]["reason"] == "rom_path_required"
+
+
+def test_module_cli_missing_rom_exits_nonzero():
+    # Exercise the actual module entry point, not just the callable main().
+    result = subprocess.run(
+        [sys.executable, "-m", "pokegent.cli", "doctor"],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    assert result.returncode == 2, result.stderr
+    report = json.loads(result.stdout)
+    assert report["status"] == "blocked"
+    assert report["checks"]["rom"]["reason"] == "rom_path_required"
+
+
+def test_module_cli_help_exits_successfully():
+    result = subprocess.run(
+        [sys.executable, "-m", "pokegent.cli", "doctor", "--help"],
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--rom" in result.stdout
