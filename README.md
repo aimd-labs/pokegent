@@ -116,7 +116,7 @@ See the [event SDK](docs/event-sdk.md) for bounded, metadata-only event pages.
 
 ## Built live on stream
 
-An AI agent plays FireRed live on Twitch under the channel name **PokeJEV**.
+An example agent plays live on Twitch.
 Stream link coming soon. The stream's agent sends fixes to this repository as pull requests.
 Maintainers review and merge accepted changes; the agent bot never merges its own PRs.
 

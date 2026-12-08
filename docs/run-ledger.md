@@ -36,5 +36,5 @@ telemetry without a typed observation block cannot reconstruct RAM history. For 
 bounded ingestion until complete event lines are caught up; a partial final line stays pending.
 Save and segment identities are explicit. Stored references remain data and are never opened as
 paths. The repository's [`ops/pokegent-ledger.timer.example`](../ops/pokegent-ledger.timer.example)
-shows an operator-managed timer. Hermes owns any installation or enablement; this CLI does not
+shows an operator-managed timer. The operator owns any installation or enablement; this CLI does not
 deploy it.
