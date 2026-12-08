@@ -639,7 +639,14 @@ class FieldMacros:
                 B.WALK_TO,
                 ExecutionKind.INTENT,
                 self.walk_to,
-                args={"x": coord, "y": coord, "ordinary_land": Arg(bool, required=False)},
+                args={
+                    "x": coord,
+                    "y": coord,
+                    "ordinary_land": Arg(bool, required=False),
+                    "warp_step": Arg(bool, required=False),
+                    "dest_group": Arg(int, required=False, min=0, max=255),
+                    "dest_number": Arg(int, required=False, min=0, max=255),
+                },
                 allowed_scenes=allowed,
                 **walk_budget,
             ),  # fmt: skip
@@ -3124,13 +3131,19 @@ class FieldMacros:
             # warp_step=True so the walk lands ON the door and the step fires the warp; bind
             # expect_map so the resulting map change registers as the reach completing
             # (warp_done), not as field.at_tile failing on an unexpected map switch.
-            def _resolve_step(st, nav):
-                return T.tile_target(st, x, y, warp_step=True)
+            expected = (ctx.args.get("dest_group"), ctx.args.get("dest_number"))
+            if None in expected:
+                return (Interrupt("step warp requires a fixed destination map"),)
 
-            return self._run(
-                ctx, _resolve_step,
-                expect_map=(int(ctx.args["dest_group"]), int(ctx.args["dest_number"])),
-            )
+            def _resolve_step(st, nav):
+                target = T.tile_target(st, x, y, warp_step=True)
+                if target.final != "step" or target.info.get("dest") != expected:
+                    return None
+                return target
+
+            return self._run(ctx, _resolve_step, expect_map=expected)
+        if "dest_group" in ctx.args or "dest_number" in ctx.args:
+            return (Interrupt("destination map requires a step warp"),)
         return self._run(ctx, lambda st, nav: T.tile_target(st, x, y), at_tile=(x, y))
 
     @staticmethod

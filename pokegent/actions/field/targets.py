@@ -774,12 +774,14 @@ def tile_target(
     # walking onto them, so they stay ``"none"`` even as a destination. Only an
     # explicitly known, static step trigger can bind a fixed destination here.
     # Directional, scripted, unknown and dynamic warps retain their typed path.
+    # Same-map warps also need that path: map-key-only verification cannot prove arrival.
     final = "none"
     step_warp = None
     if warp_step:
         step_warp = next((
             w for w in state.warps
             if w.x == x and w.y == y and w.trigger == "step" and not w.dynamic
+            and (w.dest_group, w.dest_number) != (state.identity.group, state.identity.number)
         ), None)
         final = "step" if step_warp is not None else "none"
     info: dict[str, object] = {"x": x, "y": y}
