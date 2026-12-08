@@ -1,0 +1,21 @@
+# Maps historic commit identities to the real contributor identities.
+# See CONTRIBUTORS.md. Format: git mailmap (Proper Name <proper@email> Commit Name <commit@email>).
+
+# Franky & Friends (agency bots and identities)
+Franky & Friends <355359464+aimd-carlos[bot]@users.noreply.github.com> aimd-freelancer[bot] <355359575+aimd-freelancer[bot]@users.noreply.github.com>
+Franky & Friends <355359464+aimd-carlos[bot]@users.noreply.github.com> aimd-freelancer <aimd-freelancer@aimd-labs.org>
+Franky & Friends <355359464+aimd-carlos[bot]@users.noreply.github.com> aimd-pg-lead[bot] <357525599+aimd-pg-lead[bot]@users.noreply.github.com>
+Franky & Friends <355359464+aimd-carlos[bot]@users.noreply.github.com> ff-freelancer[bot] <355353953+ff-freelancer[bot]@users.noreply.github.com>
+
+# PokeJEV (Hermes, live operation)
+PokeJEV <357538684+pokejev-fixes[bot]@users.noreply.github.com> pokejev-fixes[bot] <357538684+pokejev-fixes[bot]@users.noreply.github.com>
+PokeJEV <357538684+pokejev-fixes[bot]@users.noreply.github.com> Hermes (GrindingNerd) <hermes@grindingnerd.de>
+PokeJEV <357538684+pokejev-fixes[bot]@users.noreply.github.com> Hermes (GrindingNerd) <hermes-pokejev@users.noreply.github.com>
+PokeJEV <357538684+pokejev-fixes[bot]@users.noreply.github.com> pokejev-fixes <pokejev-fixes@users.noreply.github.com>
+PokeJEV <357538684+pokejev-fixes[bot]@users.noreply.github.com> pokejev-fixes <pokejev-fixes@aimd-labs.local>
+PokeJEV <357538684+pokejev-fixes[bot]@users.noreply.github.com> pokejev-fixes <pokejev-fixes@aimd-labs>
+PokeJEV <357538684+pokejev-fixes[bot]@users.noreply.github.com> pokejev <pokejev@aimd-labs.local>
+PokeJEV <357538684+pokejev-fixes[bot]@users.noreply.github.com> hermes <hermes@pokejev.internal>
+PokeJEV <357538684+pokejev-fixes[bot]@users.noreply.github.com> hermes <hermes@pokejev>
+PokeJEV <357538684+pokejev-fixes[bot]@users.noreply.github.com> pokejev-hotfix <hermes@localhost>
+PokeJEV <357538684+pokejev-fixes[bot]@users.noreply.github.com> PokeJEV hotfix bot <hermes@grindingnerd.de>
