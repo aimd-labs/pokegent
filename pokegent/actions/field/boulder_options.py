@@ -232,6 +232,8 @@ def boulder_options(
             facts["reason"] = reason
             if waiting and reason in ("no_boulder", "unsolvable"):
                 facts["depends_on"] = waiting
+            if reason == "unsolvable" and _serves(facts, state, by_id, objective, graph, goal):
+                facts["serves_goal"] = True
             out.append(_diagnostic(option_id, label, facts, Legality.UNAVAILABLE, reason))
             continue
         facts.update(_plan_facts(result, state, by_id))
@@ -242,7 +244,9 @@ def boulder_options(
             continue
         facts["steps"] = result.cost
         facts["activations"] = 0 if is_armed else 1
-        serves = _serves(result, facts, state, by_id, objective, graph, goal)
+        serves = _serves(
+            facts, state, by_id, objective, graph, goal, caps=_plan_caps(state, result)
+        )
         if serves is not None:
             facts["serves_goal"] = serves
         out.append(
@@ -335,7 +339,7 @@ def _plan_facts(plan: Plan, state: MapState, by_id: Mapping[str, Option]) -> dic
     return facts
 
 
-def _serves(plan, facts, state, by_id, objective, graph, goal) -> bool | None:
+def _serves(facts, state, by_id, objective, graph, goal, *, caps=()) -> bool | None:
     """The plan serves the objective when it is, or unlocks, an exit that does."""
     if objective is None:
         return None
@@ -350,7 +354,6 @@ def _serves(plan, facts, state, by_id, objective, graph, goal) -> bool | None:
             conn = next((c for c in state.connections if c.direction == goal.key[0]), None)
             if conn is not None:
                 candidates.append(f"edge:{goal.key[0]}:{conn.dest_group}:{conn.dest_number}")
-    caps = _plan_caps(state, plan)
     answers = []
     for oid in candidates:
         base = by_id.get(oid)

@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 
+from pokegent.errors import ErrorCode
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 
 #: gen-3 move ids of the field moves (include/constants/moves.h); used only to detect a change of
@@ -35,6 +36,7 @@ LedgerKey = tuple[str, int, int, str]
 SignReadKey = tuple[str, int, int, str | None]
 FieldMoveDeclineKey = tuple[str, int, int, str | None]
 PendingObstacle = tuple[str, int, int, int, int | None]
+TYPED_FAILURE_LIMIT = 2
 
 
 def capability_signature(snapshot: StateSnapshot) -> str:
@@ -57,6 +59,34 @@ def capability_signature(snapshot: StateSnapshot) -> str:
     return h.hexdigest()[:16]
 
 
+def field_failure_scope(
+    snapshot: StateSnapshot, goal_id: str | None, goal_revision: int | None
+) -> tuple | None:
+    """Field state that can make a failed action worth retrying.
+
+    Facing, animation and the list of offered options are deliberately excluded. A failed
+    interaction can turn the avatar, and suppressing an option cannot itself rearm it.
+    """
+    state = snapshot.map
+    if state is None or state.player is None:
+        return None
+    p = state.player
+    return (
+        (goal_id, goal_revision),
+        (state.identity.group, state.identity.number, state.identity.layout_id),
+        (p.avatar_x, p.avatar_y, p.elevation, p.surfing, p.biking, p.underwater),
+        (state.strength_active, state.flash_level),
+        state.grid.blocks,
+        tuple(sorted(
+            (obj.local_id, obj.x, obj.y, obj.elevation, obj.blocks_tile, obj.hidden_flag_set)
+            for obj in state.objects
+        )),
+        capability_signature(snapshot),
+        tuple((item.item_id, item.quantity) for pocket in snapshot.bag for item in pocket.items),
+        snapshot.vars.nonzero if snapshot.vars is not None else None,
+    )
+
+
 @dataclass
 class Attempt:
     failures: int = 0
@@ -76,6 +106,9 @@ class AttemptLedger:
     #: Scripted blockers whose battle has started but whose durable field state must be checked
     #: after battle cleanup returns control to ``field.free``.
     pending_obstacles: set[PendingObstacle] = field(default_factory=set)
+    #: Typed executor failures live only for the current field state and objective.
+    _field_scope: tuple | None = field(default=None, init=False)
+    _typed_failures: dict[str, dict[ErrorCode, int]] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
         if self.limit < 1:
@@ -98,6 +131,25 @@ class AttemptLedger:
 
     def record_success(self, key: LedgerKey) -> None:
         self.entries.pop(key, None)
+
+    def observe_field_scope(self, scope: tuple) -> None:
+        if scope != self._field_scope:
+            self._field_scope = scope
+            self._typed_failures.clear()
+
+    def record_typed_failure(self, scope: tuple, option_id: str, code: ErrorCode) -> None:
+        if scope != self._field_scope:
+            return
+        failures = self._typed_failures.setdefault(option_id, {})
+        failures[code] = min(failures.get(code, 0) + 1, TYPED_FAILURE_LIMIT)
+        if len(self._typed_failures) > self.max_entries:
+            self._typed_failures.pop(next(iter(self._typed_failures)))
+
+    def repeated_failure(self, option_id: str) -> ErrorCode | None:
+        return next((
+            code for code, count in self._typed_failures.get(option_id, {}).items()
+            if count >= TYPED_FAILURE_LIMIT
+        ), None)
 
     def record_sign_read(
         self, option_id: str, map_key: tuple[int, int], goal_id: str | None
@@ -161,6 +213,7 @@ class AttemptLedger:
         self.entries.clear()
         self.field_move_declines.clear()
         self.pending_obstacles.clear()
+        self._typed_failures.clear()
 
     # -- persistence --------------------------------------------------------------------------
     def to_dict(self) -> dict:

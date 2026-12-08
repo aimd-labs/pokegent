@@ -39,11 +39,12 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from pokegent.actions._exec.contracts import ActionContract, ExpectedState
+from pokegent.actions._exec.models import ActionResult, ActionStatus
 from pokegent.actions.field import bike, cut_door, fieldmenu, fly, thin_ice
 from pokegent.actions.field import evidence as E
 from pokegent.actions.field import nav as N
 from pokegent.actions.field import targets as T
-from pokegent.actions.field.attempts import AttemptLedger, capability_signature
+from pokegent.actions.field.attempts import AttemptLedger, capability_signature, field_failure_scope
 from pokegent.actions.field.boulder_options import BoulderPlans, boulder_options
 from pokegent.actions.field.capabilities import field_capability
 from pokegent.actions.field.league import heal_advice, league_readiness
@@ -61,6 +62,7 @@ from pokegent.games.gen3.firered.maps.map_motion import predict_step
 from pokegent.games.gen3.firered.maps.map_schema import MapState, snapshot_map_identity
 from pokegent.games.gen3.firered.maps.obstacles import kind_for_role
 from pokegent.games.gen3.firered.maps.world import WorldAdapter, WorldView
+from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.games.gen3.firered.rom.constants import FLAG_BADGE01_GET, NUM_BADGES
 from pokegent.goals.models import Objective, probe_leaves
 from pokegent.goals.tracker import evaluate_probe
@@ -71,6 +73,7 @@ from pokegent.navigation.serving import serves_goal
 from pokegent.navigation.trigger_matching import first_planned_gate_at
 from pokegent.options.models import (
     OBJECTIVE_RELATION_NOT_SERVING,
+    DecisionFrame,
     Legality,
     Option,
     Risk,
@@ -259,6 +262,17 @@ def _failure_counts_toward_demotion(failure: Mapping[str, Any]) -> bool:
     return "interrupted" not in reason
 
 
+def _unavailable_action(option: Option, reason: str, explanation: str, **facts: Any) -> Option:
+    return Option(
+        id=option.id,
+        label=option.label,
+        description=f"{option.label}. {explanation}",
+        legality=Legality.UNAVAILABLE,
+        facts={**option.facts, **facts, "reason": reason},
+        verb=option.verb,
+    )
+
+
 USE_FLY = "field.use_fly"
 USE_BIKE = "field.use_bike"
 PC_TOOL = "field.tool_done"
@@ -390,6 +404,22 @@ class FieldBuilder:
             return FrameDraft(options=(), state_fingerprint=fingerprint(scene_id))
         return self._free(ctx)
 
+    def record_action_result(
+        self, snapshot: StateSnapshot, frame: DecisionFrame, option_id: str, result: ActionResult
+    ) -> None:
+        if (
+            frame.scene_id not in (E.FREE, E.DARKNESS)
+            or result.status not in (ActionStatus.TIMED_OUT, ActionStatus.UNCERTAIN)
+            or result.progressed is True
+            or result.interrupted_scene is not None
+            or result.error_code is None
+            or option_id not in frame.all_chooseable_ids()
+        ):
+            return
+        scope = field_failure_scope(snapshot, frame.goal_id, frame.goal_revision)
+        if scope is not None:
+            self.ledger.record_typed_failure(scope, option_id, result.error_code)
+
     def _fly_map(self, ctx: BuildContext) -> FrameDraft:
         """Recover a Fly map left open across restart, using only typed RAM evidence."""
         snap = ctx.snapshot
@@ -510,6 +540,9 @@ class FieldBuilder:
         snap = ctx.snapshot
         state = snap.map
         scene_id = ctx.scene.scene_id
+        scope = field_failure_scope(snap, ctx.goal_id, ctx.goal_revision)
+        if scope is not None:
+            self.ledger.observe_field_scope(scope)
         if state is None or state.player is None:
             diag = self._diagnostic("map_unreadable", "The map could not be read",
                                     Legality.UNKNOWN, "map_unreadable")  # fmt: skip
@@ -884,10 +917,15 @@ class FieldBuilder:
         options += self._coord_trigger_options(
             ctx, state, nav, search, signature, objective, resolved, navigation_plan
         )
-        options += boulder_options(
+        boulder_plans = boulder_options(
             self.plans, snapshot=snap, state=state, options=options,
             objective=resolved or objective, graph=self.graph,
         )  # fmt: skip
+        unsolvable_boulder_route = any(
+            plan.facts.get("reason") == "unsolvable" and plan.facts.get("serves_goal") is True
+            for plan in boulder_plans
+        )
+        options += boulder_plans
         options += self._face_options(state)
         options += surf_options(snap, state, nav, search, ledger=self.ledger, signature=signature,
                                 objective=objective, resolved=resolved, graph=self.graph, tiles=tiles,  # noqa: E501
@@ -970,10 +1008,27 @@ class FieldBuilder:
             options += list(
                 MansionBuilder().build(BuildContext(snapshot=snap, scene=ctx.scene)).options
             )
-        options = self._dedupe_options(
-            options
-        )  # live-0072: two builders emitted 'bike_on' -> invalid frame
-        lineage = {option.id: option for option in options}
+        # Route annotation can add an executor to an ordinary route diagnostic. Hold these
+        # diagnostics out of that pass so no route can reoffer a blocked action.
+        blocked: list[Option] = []
+        built = self._dedupe_options(options)
+        options = []
+        for option in built:
+            code = self.ledger.repeated_failure(option.id)
+            if code is not None:
+                hint = f"The action failed twice in the same field state ({code.value})."
+                blocked.append(_unavailable_action(
+                    option, "repeated_failure", hint, history_hint=hint, error_code=code.value
+                ))
+            elif (option.chooseable and unsolvable_boulder_route
+                  and option.facts.get("obstacle") == "boulder"):
+                blocked.append(_unavailable_action(
+                    option, "unsolvable_boulder_route",
+                    "The boulder planner found no solution for this route toward the objective.",
+                ))
+            else:
+                options.append(option)
+        lineage = {option.id: option for option in (*options, *blocked)}
         if self.navigation is not None:
             options, navigation_plan = self.navigation.annotate(
                 options, snap, resolved, plan=navigation_plan
@@ -1034,6 +1089,7 @@ class FieldBuilder:
                     navigation_result.unknown_reason,
                 )
             )
+        options += blocked
         chooseable = [o for o in options if o.chooseable]
         chooseable.sort(key=lambda option: _objective_order_key(option, objective))
         diagnostics = [o for o in options if not o.chooseable]
