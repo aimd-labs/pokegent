@@ -59,16 +59,15 @@ def free_field_settled(obs: Any) -> bool:
 
 
 def _fishing_result_dialog(obs: Any) -> bool:
-    """A post-cast no-bite result arrives as a dialog box (not a battle).
+    """A post-cast no-bite/got-away result dialog is a terminal handoff.
 
-    ``Task_Fishing`` holds the avatar for the whole roll and delivers the no-bite/got-away result
-    as a message box (scene under ``dialog.*``), it does not return to a flat settled field.  Treat
-    that box as the no-battle terminal so the cast resolves instead of timing out at
-    ``TERMINAL_FRAMES``.  The box can be a button-wait (``waiting_for_button`` True) or an
-    auto-dismiss (``waiting_for_button`` False, ``any_active`` True); both are the no-bite result.
-    The mid-reel "dots" dialog also prints with ``waiting_for_button`` False, but the rod task still
-    holds the avatar (``prevent_step`` True) -- requiring ``prevent_step`` False keeps that box out
-    of the terminal, so a naive ``waiting_for_button``-only check cannot settle mid-roll.
+    ``Task_Fishing`` can deliver the result as a message box (scene under ``dialog.*``) while it
+    still holds the avatar, so the cast never reaches a flat settled field and times out at
+    ``TERMINAL_FRAMES``.  A button-wait box (``dialog.advance``) is therefore terminal even while
+    ``prevent_step`` stays True; the normal dialog owner advances the result.  An auto-dismiss
+    result only counts after the avatar is released (``prevent_step`` False): the mid-reel "dots"
+    box is a printing dialog that also appears while the avatar is held, so it cannot settle the
+    cast mid-roll.
     """
     scene = getattr(obs, "scene", None)
     if scene is None or getattr(scene, "scene_id", "").startswith(BATTLE_PREFIX):
@@ -81,9 +80,11 @@ def _fishing_result_dialog(obs: Any) -> bool:
     if not (ui.field.valid is True and ui.text.valid is True):
         return False
     return bool(
-        ui.field.prevent_step is False
-        and ui.field.fade_active is False
-        and (ui.text.waiting_for_button is True or ui.text.any_active is True)
+        ui.field.fade_active is False
+        and (
+            ui.text.waiting_for_button is True
+            or (ui.field.prevent_step is False and ui.text.any_active is True)
+        )
     )
 
 

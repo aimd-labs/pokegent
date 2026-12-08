@@ -478,3 +478,42 @@ def test_world_options_enrich_rod_option_with_fishing_species():
     )
     out2 = FieldBuilder._world_options([rod], view, land_objective)
     assert out2[0].facts["serves_goal"] is False
+
+
+def test_result_dialog_is_terminal_while_the_rod_task_holds_the_avatar():
+    """Live Route 25: the no-bite result waits for A while the rod task still holds the avatar.
+
+    ``prevent_step`` stays True during that result box, so the old terminal rejected it and the
+    cast timed out instead of resolving as a no-battle.  The button-wait box is a real post-cast
+    handoff (the normal dialog owner advances it).  The mid-reel dots printing box keeps the
+    avatar held too, but it does not wait for a button, so it still cannot settle mid-roll.
+    """
+    from pokegent.actions.field import fishing
+
+    result_dialog = _obs(
+        scene="dialog.advance", prevent_step=True, text_waiting=True, frame=1200
+    )
+    tracker = fishing.TerminalTracker()
+    assert tracker(result_dialog) is True
+    assert tracker.outcome == "no_battle"
+
+    ctx = SimpleNamespace(
+        scene=SimpleNamespace(scene_id="dialog.advance", busy=False),
+        before=_obs(scene="field.free", frame=0).snapshot,
+        after=result_dialog.snapshot,
+    )
+    assert fishing.resolved(ctx) is True
+
+    # The mid-reel dots keep the avatar held too, but they do not wait for a button.
+    ui = SimpleNamespace(
+        valid=True,
+        main=SimpleNamespace(in_battle=False),
+        field=SimpleNamespace(valid=True, prevent_step=True, fade_active=False),
+        text=SimpleNamespace(valid=True, any_active=True, waiting_for_button=False),
+        script=SimpleNamespace(valid=True, controls_locked=False),
+    )
+    dots = SimpleNamespace(
+        scene=SimpleNamespace(scene_id="dialog.printing", busy=False),
+        snapshot=SimpleNamespace(ui=ui, emulator_frame=1100),
+    )
+    assert fishing.TerminalTracker()(dots) is False
