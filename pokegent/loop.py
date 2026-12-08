@@ -572,6 +572,11 @@ class Runner:
         # Keep budgets across animated fingerprint changes and scene alternation until an
         # action reaches the normal progress/rejection/recovery accounting.
         self._decision_stales: dict[tuple, int] = {}
+        # Scene-independent consecutive guard-stale count for the realtime frozen fallback.
+        # The scene_churn seen at cave/battle text transitions must NOT reset the budget
+        # (issue 609), so the freeze gate uses this streak rather than the per-(scene,goal)
+        # dict. It is cleared on an applied action and on any successful decision.
+        self._decision_stale_streak = 0
         self.counters.realtime_idle_while_deciding = int(bool(getattr(
             getattr(self.executor, "actor", None), "realtime_idle_while_deciding", False
         )))
@@ -1625,14 +1630,16 @@ class Runner:
         actor = getattr(self.executor, "actor", None)
         if not getattr(actor, "realtime_idle_while_deciding", False):
             return self.decider.decide(frame)
-        key = (frame.scene_id, self._goal_key(frame))
-        if self._decision_stales.get(key, 0) >= self.config.decision_idle_stale_limit:
+        # Freeze once the scene-independent consecutive guard-stale streak reaches the
+        # limit. The per-(scene,goal) dict still feeds reporting/metrics, but scene churn at
+        # cave/battle transitions must not reset the budget (issue 609).
+        if self._decision_stale_streak >= self.config.decision_idle_stale_limit:
             self.counters.frozen_decisions += 1
             self._emit(
                 EventType.DECISION_SYSTEMONE_REQUESTED,
                 scene_id=frame.scene_id, request_id=frame.decision_id,
                 details={"idle_fallback": "frozen", "consecutive_stales":
-                         self._decision_stales[key]},
+                         self._decision_stale_streak},
             )
             return self.decider.decide(frame)
         guard = self.perceiver.source.decision_guard(
@@ -1709,10 +1716,17 @@ class Runner:
                             frame = adopted
                             self.history.observe(frame, self._goal_key(frame))
                         shown = adopted
+                # A successful (non-stale) decision ends any stale streak; the next
+                # decision starts from a clear budget.
+                self._decision_stale_streak = 0
                 break
             except StaleDecision as exc:
                 key = (frame.scene_id, self._goal_key(frame))
                 self._decision_stales[key] = self._decision_stales.get(key, 0) + 1
+                # Consecutive guard-stale streak survives scene churn so the frozen fallback
+                # still arms at a cave/battle text transition (issue 609) instead of the
+                # per-(scene,goal) count always resetting to zero.
+                self._decision_stale_streak += 1
                 self.counters.stale_decisions += 1
                 self.coverage.stale(frame.scene_id)
                 last_decision = getattr(self.decider, "last_decision", None)
@@ -2191,6 +2205,7 @@ class Runner:
             return RunStatus.INTERRUPTED
         decision_action = source in {"decider", "route"}
         self._decision_stales.clear()
+        self._decision_stale_streak = 0
         if option_id == "bike_on":
             self._last_bike_on_position = (
                 self._player_position(self._last_snapshot) if self._last_snapshot else None
