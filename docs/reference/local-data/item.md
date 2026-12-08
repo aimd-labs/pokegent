@@ -1,7 +1,7 @@
 # Local item knowledge
 
 `pokegent/games/gen3/firered/knowledge.py` answers `item(id)` over the same default-off
-seam as the [local knowledge guide](local-knowledge.md), using only the caller's
+seam as the [local knowledge guide](README.md), using only the caller's
 decoded `GameTables`; it opens no file, cache, network endpoint or emulator, and starts
 no transport, fetch or installed-game-data runtime.
 

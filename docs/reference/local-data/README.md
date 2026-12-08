@@ -4,23 +4,36 @@
 `GameTables` already decoded from one FireRed ROM. Nothing imports it from the default
 runtime; it opens no file, cache, network endpoint or emulator.
 
-`move`/`species` are covered here; `item` facts have their own page: [local item knowledge](local-item-knowledge.md), and evolution facts have [their own page](local-evolution-knowledge.md).
+Pages in this folder:
 
-TM/HM compatibility has [its own page](local-tmhm-knowledge.md).
+- [item.md](item.md): the `item(id)` lookup on the same default-off read-only seam.
+- [evolution.md](evolution.md): evolution-row facts from `gEvolutionTable` rows plus the species table.
+- [tmhm.md](tmhm.md): native TM/HM compatibility per species from the bag-item-to-move mapping and learnsets.
+- [ability.md](ability.md): native ability display names via `GameTables.ability_name`.
+- [national-dex.md](national-dex.md): one National Dex number for an existing native species row.
+- [item-restoration.md](item-restoration.md): the decoded `gItemEffectTable` restoration subset.
+- [item-training.md](item-training.md): the decoded `gItemEffectTable` training subset.
+- [species-training.md](species-training.md): four per-species training parameters from the species row.
+- [species-breeding.md](species-breeding.md): three raw per-species breeding parameters.
+- [species-encounter.md](species-encounter.md): four per-species encounter parameters from the species row.
 
-Ability names have [their own page](local-ability-knowledge.md).
+`move`/`species` are covered here; `item` facts have their own page: [local item knowledge](item.md), and evolution facts have [their own page](evolution.md).
 
-National Dex mapping has [its own page](local-national-dex-knowledge.md).
+TM/HM compatibility has [its own page](tmhm.md).
 
-Item restoration facts have [their own page](local-item-restoration-knowledge.md).
+Ability names have [their own page](ability.md).
 
-Per-species training parameters have [their own page](local-species-training-knowledge.md).
+National Dex mapping has [its own page](national-dex.md).
 
-Per-species breeding parameters have [their own page](local-species-breeding-knowledge.md).
+Item restoration facts have [their own page](item-restoration.md).
 
-Item training facts have [their own page](local-item-training-knowledge.md).
+Per-species training parameters have [their own page](species-training.md).
 
-Per-species encounter parameters have [their own page](local-species-encounter-knowledge.md).
+Per-species breeding parameters have [their own page](species-breeding.md).
+
+Item training facts have [their own page](item-training.md).
+
+Per-species encounter parameters have [their own page](species-encounter.md).
 
 ## Contract
 

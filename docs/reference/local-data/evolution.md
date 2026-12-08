@@ -1,11 +1,11 @@
 # Local evolution knowledge
 
 `FireRedKnowledge.evolutions(species_id)` answers native evolution-row facts over the
-same default-off seam as the [local knowledge guide](local-knowledge.md). It reads only
+same default-off seam as the [local knowledge guide](README.md). It reads only
 the caller's decoded `GameTables` (`gEvolutionTable` rows plus the species table); it
 opens no file, cache, network endpoint or emulator, and registers no runtime. Item and
-TM/HM facts have [their own page](local-item-knowledge.md) and
-[a separate page](local-tmhm-knowledge.md).
+TM/HM facts have [their own page](item.md) and
+[a separate page](tmhm.md).
 
 ## Contract
 

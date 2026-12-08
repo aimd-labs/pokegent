@@ -2,9 +2,9 @@
 
 `FireRedKnowledge.item_restoration(item_id)` exposes the decoded `gItemEffectTable`
 restoration subset over the same default-off seam as the
-[local knowledge guide](local-knowledge.md). It reads only the caller's immutable
+[local knowledge guide](README.md). It reads only the caller's immutable
 `GameTables`; it opens no file, cache, network endpoint or emulator. General item
-facts have [their own page](local-item-knowledge.md).
+facts have [their own page](item.md).
 
 ## Contract
 
