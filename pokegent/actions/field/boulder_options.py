@@ -187,6 +187,56 @@ def depends_on(state: MapState) -> str | None:
     return None
 
 
+def _recovery_option(
+    base_id: str, map_name: str, state: MapState, options: list[Option]
+) -> Option | None:
+    """A typed recovery for an unsolvable plan on a map with displaced boulders.
+
+    Gen 3 resets displaced boulders to their start tiles when the map reloads, so the recovery is
+    to leave the map (nearest warp/edge) and return.  ``base_id`` is the unsolvable ``boulder_plan``
+    id; the recovery reuses the nearest exit so the decider has exactly one escape hatch instead of
+    looping on the unsolvable plan.
+    """
+    exits = [
+        o
+        for o in options
+        if isinstance(o.facts.get("target"), dict)
+        and o.facts["target"].get("kind") in ("warp", "edge")
+        and o.executor_ref not in (None, "")
+    ]
+    if not exits:
+        return None
+    p = state.player
+    px, py = (p.x, p.y) if p is not None else (0, 0)
+    exit_ = min(
+        exits,
+        key=lambda o: abs(o.facts["target"].get("x", px) - px)
+        + abs(o.facts["target"].get("y", py) - py),
+    )
+    kind = exit_.facts["target"]["kind"]
+    return Option(
+        id=f"{base_id}:reload",
+        label="Reset the pushed boulders: leave this map and come back",
+        description=(
+            "The boulders were pushed out of place and this puzzle cannot be finished from here. "
+            "Leave the map through the nearest exit and return: Gen 3 resets displaced boulders to "
+            f"their start tiles, so the puzzle becomes solvable again. ({kind})"
+        ),
+        legality=Legality.LEGAL,
+        facts={
+            "target": {"kind": "boulder_plan", "map": [state.identity.group, state.identity.number],
+                       "goal": ":reload"},
+            "recovery": "reload_map",
+            "reason": "boulders_displaced_unsolvable",
+            "exit": kind,
+            "reset_on_reload": True,
+        },
+        executor_ref=exit_.executor_ref,
+        executor_args=dict(exit_.executor_args or {}),
+        risk=Risk.NORMAL,
+    )
+
+
 def boulder_options(
     plans: BoulderPlans,
     *,
@@ -233,6 +283,15 @@ def boulder_options(
             if waiting and reason in ("no_boulder", "unsolvable"):
                 facts["depends_on"] = waiting
             out.append(_diagnostic(option_id, label, facts, Legality.UNAVAILABLE, reason))
+            # Issue #624: an unsolvable plan with displaced boulders is a dead end the player can
+            # only escape by reloading the map (Gen 3 resets displaced boulders on map load).
+            # Offer ONE typed recovery option: leave via the nearest exit (resets the boulders to
+            # their start tiles) then return.  Without this the decider loops on the unsolvable
+            # plan forever.
+            if reason == "unsolvable" and any(b.displaced for b in boulders(state)):
+                recovery = _recovery_option(option_id, ident.name, state, options)
+                if recovery is not None:
+                    out.append(recovery)
             continue
         facts.update(_plan_facts(result, state, by_id))
         if not capability.available:

@@ -2892,6 +2892,22 @@ class FieldBuilder:
             and failure.get("option_id") == target.option_id
             and _failure_counts_toward_demotion(failure)
         )
+        # Issue #624: a field obstacle that failed TWICE with the SAME error code on an UNCHANGED
+        # state fingerprint is genuinely stuck, not temporarily obstructed.  Group this option's
+        # demotion-eligible recent failures by (error code, state fingerprint); a group of >= 2
+        # means the identical interaction failed twice at the same world state, so the push can
+        # never succeed until the map or state changes.  That is bounded recovery, not a legality
+        # loosening: the option stops being chooseable instead of looping for an hour.
+        from collections import Counter
+
+        identical_groups = Counter(
+            (failure.get("error_code"), failure.get("state_fingerprint"))
+            for failure in ctx.recent_failed
+            if failure.get("scene_id") == "field.free"
+            and failure.get("option_id") == target.option_id
+            and _failure_counts_toward_demotion(failure)
+        )
+        repeated_identical = max(identical_groups.values(), default=0)
         # Special-family field interactions do not share the field macro's ledger.  The runner's
         # bounded recent-failure window is the common demotion source for those options and for
         # field macros whose generator was stopped before its finally block recorded a ledger row.
@@ -2902,7 +2918,7 @@ class FieldBuilder:
             )
             if attempt.last_reason:
                 facts["history_hint"] += f"; last result {attempt.last_reason}"
-        if repeated_failure:
+        if repeated_failure or repeated_identical >= 2:
             failed_attempts = attempt.total if attempt is not None else recent_failures
             facts["history_hint"] = (
                 f"history: tried this target {failed_attempts} time(s) without a verified completion"  # noqa: E501
@@ -2914,6 +2930,11 @@ class FieldBuilder:
         # annotation treat it as a demoted candidate.  This preserves manual recovery while
         # preventing a failed field macro from becoming the planner's next step forever.
         legality = Legality.LEGAL
+        # The identical-repeat group is the one case #624 wants demoted outright: the same push
+        # failed twice at the same world state, so it is not a manual-recovery candidate.
+        if repeated_identical >= 2 and target.kind in ("obstacle", "boulder", "grass"):
+            legality = Legality.UNAVAILABLE
+            facts["reason"] = "repeated_failure"
         if plan is None:
             # Forced movement is executable in the current world, so test it before diagnostic
             # relaxations remove static NPCs or obstacles and describe a counterfactual route.
