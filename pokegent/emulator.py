@@ -308,10 +308,13 @@ def assert_not_rom_path(path: Union[str, os.PathLike], rom_path: Optional[str]) 
         raise RomWriteForbidden(f"refusing to write a ROM-looking path: {target}")
     if rom_path is not None:
         try:
-            if target.exists() and os.path.samefile(target, rom_path):
-                raise RomWriteForbidden(f"refusing to write over the ROM: {target}")
+            same_file = target.exists() and os.path.samefile(target, rom_path)
         except OSError:
-            pass
+            same_file = False
+        # RomWriteForbidden derives from PermissionError (an OSError); raise
+        # outside the filesystem-probe exception handler.
+        if same_file:
+            raise RomWriteForbidden(f"refusing to write over the ROM: {target}")
         if str(target) == str(Path(rom_path).resolve()):
             raise RomWriteForbidden(f"refusing to write over the ROM: {target}")
     return target
