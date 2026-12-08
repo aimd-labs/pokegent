@@ -480,6 +480,48 @@ def test_stale_budget_freezes_next_fresh_decision(actor, monkeypatch, limit):
     assert not backend.read_u32(0x02000004)
 
 
+def test_external_budget_freeze_survives_scene_churn(actor, monkeypatch):
+    """Issue 609: a cave/battle text scroll alternates the scene_id on every re-perceive,
+    so the per-(scene,goal) stale count resets each time and never arms the realtime frozen
+    fallback - the external controller is rejected forever. The freeze must survive scene
+    churn once ``decision_idle_stale_limit`` consecutive guard-stale decisions pile up."""
+    actor, backend = actor
+    source = synthetic_source(actor, monkeypatch, transition="menu_cursor")
+    # Always-latched realtime decision-idle guard: observable state flapped while deciding.
+    source.decision_guard = lambda *args, **kwargs: lambda sample: False
+    limit = 3
+    calls = []
+
+    def decide(frame):
+        calls.append(frame.scene_id)
+        if len(calls) <= limit:
+            wait_frames(actor)
+        return ChoiceResult(option_id="confirm")
+
+    runner = Runner(decider=SimpleNamespace(decide=decide),
+                    executor=SimpleNamespace(actor=actor, perceiver=True),
+                    events=MemoryEventLog("synthetic"),
+                    perceiver=SimpleNamespace(source=source),
+                    config=RunnerConfig(decision_idle_stale_limit=limit))
+    # Alternate scenes on every stale decision, exactly like cave/battle text pages turn.
+    scenes = ("dialog.end", "menu.start", "dialog.end", "menu.start")
+    for n in range(limit):
+        source._last_atomic = actor.read_atomic_snapshot()
+        assert runner._decide(decision(source._last_atomic.frame,
+                                       scene=scenes[n])) is None
+    # The ``limit`` consecutive stale decisions (across three scene changes) must arm the
+    # freeze on the next FROZEN decision even though its scene matches none of the drained
+    # per-(scene,goal) buckets yet.
+    source._last_atomic = actor.read_atomic_snapshot()
+    before = actor.frames_run
+    frame = decision(before, scene=scenes[limit])
+    assert runner._decide(frame) == (frame, "confirm")
+    assert actor.frames_run == before
+    assert runner.counters.stale_decisions == limit
+    assert runner.counters.frozen_decisions == 1
+    assert not backend.read_u32(0x02000004)
+
+
 @pytest.mark.parametrize("value", [0, -1, True, 1.5, "3"])
 def test_stale_limit_is_a_positive_integer(value):
     with pytest.raises(ValueError, match="decision_idle_stale_limit"):
