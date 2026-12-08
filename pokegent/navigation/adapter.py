@@ -327,6 +327,18 @@ class NavigationAdapter:
             (index for index, edge in enumerate(frontier.route) if edge.unmet), None
         )
         if blocked_index is None:
+            # The frontier named an OPEN banner-corridor crossing (issue #590 Dotted Hole on
+            # Ruin Valley): it may be a cheaper water-path exit while a door/step warp toward the
+            # objective is what the player must approach. Walk the current map and prefer a
+            # reachable door/step warp whose landing map is on the corridor to the objective, so
+            # the frame keeps surfacing the door instead of only the truncated/dropped fact.
+            door = self.planner.plan_to_door_step(
+                plan.start, target, capabilities, live=live
+            )
+            if objective_frame_budget_exhausted():
+                return frontier
+            if door is not None:
+                return door
             return frontier
         blocked_route_fact = self._blocked_route(frontier, blocked_index)
         route = frontier.route[:blocked_index]

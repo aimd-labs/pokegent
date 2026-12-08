@@ -785,6 +785,85 @@ class NavigationPlanner:
                 heapq.heappush(heap, (new_cost, next(sequence), 0, next_state))
         return None
 
+    def plan_to_door_step(
+        self,
+        start: NavigationNode,
+        target: NavigationTarget,
+        capabilities: CapabilityState = CapabilityState(),
+        *,
+        live: MapState | None = None,
+        limit: int = 250_000,
+    ) -> NavigationPlan | None:
+        """Prove the in-map walk prefix to a door/step warp toward ``target``.
+
+        The available search prunes edges whose capability requirement is unmet but keeps a
+        plain door/step warp traversal when its destination is on (or toward) the objective
+        map path.  In a normal plan() a reserve-capped available search can still be truncated
+        before it reaches that door (live Dotted Hole on Six Island Ruin Valley -> Dotted Hole
+        1F, issue #590): a tall-grass wild snaps the player back and the corridor-frontier
+        fallback names a cheaper banner-corridor exit instead, dropping the door warp.  Walk the
+        current map and return the prefix up to the first reachable door/step warp whose landing
+        map is on the map corridor to the objective, so the frame keeps surfacing the door
+        approach instead of only the truncated fact (mirrors #577 keeping the walk prefix to a
+        gated door).
+        """
+        work = _objective_work.get()
+        if work is not None:
+            remaining = work[2] - work[0]
+            limit = max(1, min(limit, remaining))
+        corridor = self.graph.map_route(start.map_key, target.map_key)
+        rank = {map_key: index for index, map_key in enumerate(corridor)}
+        start_rank = rank.get(start.map_key)
+        tracked_flags = self.graph.stateful_flags_toward(start.map_key, target.map_key)
+        initial_flags = frozenset(flag for flag in tracked_flags if flag in capabilities.flags)
+        start_state = (start, initial_flags)
+        distance: dict[tuple[NavigationNode, frozenset[int]], int] = {start_state: 0}
+        parent: dict[
+            tuple[NavigationNode, frozenset[int]],
+            tuple[tuple[NavigationNode, frozenset[int]], NavigationEdge],
+        ] = {}
+        sequence = count()
+        heap: list[tuple[int, int, int, tuple[NavigationNode, frozenset[int]]]] = [
+            (0, 0, next(sequence), start_state)
+        ]
+        explored = 0
+        while heap:
+            cost, _order, _index, search_state = heapq.heappop(heap)
+            node, stateful_flags = search_state
+            if cost != distance.get(search_state):
+                continue
+            if explored >= limit or not _take_objective_expansion(self.events, "blocked"):
+                return None
+            explored += 1
+            effective = self._capabilities_for_state(capabilities, stateful_flags, tracked_flags)
+            for edge in self.graph.edges_from(
+                node,
+                effective,
+                live=live if node.map_key == start.map_key else None,
+                include_unmet=False,
+            ):
+                if edge.kind == "warp" and not edge.unmet:
+                    dest_rank = rank.get(edge.destination.map_key)
+                    if dest_rank is not None and (start_rank is None or dest_rank > start_rank):
+                        route = self._route_stateful(parent, search_state) + (edge,)
+                        return NavigationPlan(
+                            start,
+                            target,
+                            sum(row.cost for row in route),
+                            route,
+                            unmet=(),
+                            explored=explored,
+                        )
+                new_cost = cost + edge.cost
+                next_flags = self._next_stateful_flags(stateful_flags, edge, tracked_flags)
+                next_state = edge.destination, next_flags
+                if new_cost >= distance.get(next_state, 1 << 60):
+                    continue
+                distance[next_state] = new_cost
+                parent[next_state] = search_state, edge
+                heapq.heappush(heap, (new_cost, next(sequence), 0, next_state))
+        return None
+
     def _search(
         self,
         start: NavigationNode,
