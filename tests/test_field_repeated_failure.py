@@ -3,23 +3,25 @@
 from types import SimpleNamespace
 
 import pytest
-from test_boulder_plan_cache_geometry import H, _object, _state
+from test_boulder_plan_cache_geometry import H, W, _object, _state
 from test_planner_fossil_step import _FakeGraph
 from test_summit_strength_boulder import _armed_snapshot
 
 from pokegent.actions._exec.executor import Executor
-from pokegent.actions._exec.models import ActionResult, ActionStatus
-from pokegent.actions._exec.registry import VerifierRegistry
-from pokegent.actions.field.builder import FieldBuilder
+from pokegent.actions._exec.models import ActionResult, ActionStatus, ExecutionKind, Tap, WaitUntil
+from pokegent.actions._exec.registry import Arg, ExecutorRegistry, ExecutorSpec, VerifierRegistry
+from pokegent.actions.field.builder import TALK_TO, FieldBuilder
 from pokegent.actions.field.verify import verifier_specs
 from pokegent.errors import ErrorCode
-from pokegent.events import MemoryEventLog
+from pokegent.events import EventType, MemoryEventLog
+from pokegent.games.gen3.firered.maps import boulders as solver
 from pokegent.games.gen3.firered.maps.map_behaviors import MB
 from pokegent.games.gen3.firered.maps.map_schema import WarpInfo
+from pokegent.games.gen3.firered.reader.schemas import VarTable
 from pokegent.goals.models import Objective, Target
 from pokegent.goals.source import GoalView
 from pokegent.goals.validate import ResolvedObjective, ResolvedTarget
-from pokegent.loop import Runner
+from pokegent.loop import Runner, RunnerConfig
 from pokegent.navigation.adapter import NavigationAdapter
 from pokegent.navigation.models import (
     NavigationEdge,
@@ -37,7 +39,7 @@ FIELD = SceneResult(scene_id="field.free", confidence=1)
 PUSH = "strength:1"
 
 
-def _runner():
+def _runner(*, actor=None, interaction=None, no_progress_window=64):
     snap = _armed_snapshot()
     state = snap.map.model_copy(update={"warps": (_warp(0, 1, 10),)})
     source = SimpleNamespace(snapshot=snap.model_copy(update={"map": state}), scene=FIELD)
@@ -54,11 +56,23 @@ def _runner():
         FunctionDetector("synthetic", PriorityClass.FIELD, lambda _: source.scene),
     ])
     perceiver = Perceiver(source, detectors, builders, goal=goals)
+    if actor is None:
+        executor = SimpleNamespace(perceiver=perceiver)
+    else:
+        executors = ExecutorRegistry()
+        timeout = WaitUntil(lambda _: False, max_frames=2, check_every=1)
+        executors.register(ExecutorSpec(
+            TALK_TO, ExecutionKind.MACRO, interaction or (lambda _: (Tap("a"), timeout)),
+            args={"local_id": Arg(int)},
+            verify_on_interrupt=False,
+        ))
+        executor = Executor(actor, executors, verifiers, perceiver=perceiver)
     runner = Runner(
         perceiver=perceiver,
-        executor=SimpleNamespace(perceiver=perceiver),
+        executor=executor,
         decider=SimpleNamespace(),
         events=MemoryEventLog("synthetic"),
+        config=RunnerConfig(no_progress_window=no_progress_window),
     )
     return runner, source, goals
 
@@ -121,6 +135,139 @@ def test_mixed_errors_progress_and_battle_interruptions_do_not_count_as_identica
     assert runner._perceive().frame.get(PUSH).chooseable
 
 
+def _place(source, xy, **map_updates):
+    source.snapshot = source.snapshot.model_copy(update={
+        "map": source.snapshot.map.model_copy(update={
+            "player": _state(player=xy).player,
+            **map_updates,
+        }),
+    })
+
+
+def test_alternating_strength_failures_survive_the_grass_battle_cycle():
+    taps = []
+
+    def interaction(ctx):
+        local_id = ctx.args["local_id"]
+        if local_id == 2:
+            return (Tap("a"),)  # The actual field verifier sees that the boulder stayed put.
+        if local_id == 3:
+            return Tap("down"), WaitUntil(lambda _: True, max_frames=1)
+        return Tap("a"), WaitUntil(lambda _: False, max_frames=2, check_every=1)
+
+    def tap(buttons, *_):
+        taps.append(buttons)
+        if buttons == "down":
+            _place(source, (2, 11))
+            source.scene = SceneResult(scene_id="battle.message", confidence=1)
+
+    actor = SimpleNamespace(tap=tap, advance_frames=lambda _: None, release_all=lambda: None)
+    runner, source, _ = _runner(actor=actor, interaction=interaction)
+    state = _state(
+        walls=((1, 11), (3, 11), (1, 12), (3, 12), (1, 13), (3, 13), (2, 14)),
+        extra_objects=(_object(2, 6, 9), _object(3, 2, 13)),
+    )
+    blocks = list(state.grid.blocks)
+    blocks[(11 + 7) * (W + 14) + 2 + 7] = 3 | (3 << 12)
+    grid = state.grid.model_copy(update={
+        "blocks": tuple(blocks), "attributes": (*state.grid.attributes, (3, MB["MB_TALL_GRASS"])),
+    })
+    _place(source, (2, 10), grid=grid, objects=state.objects)
+    strength_2, strength_3 = "strength:2", "strength:3"
+    initial = runner._perceive().frame
+    assert initial.get(strength_3).facts["grass_tiles"] > 0
+
+    for cycle in range(2):
+        for action in (PUSH, strength_2, strength_3):
+            frame = runner._perceive().frame
+            assert frame.get(action).chooseable
+            runner._act(frame, action, source="decider")
+        assert runner._perceive().scene.scene_id == "battle.message"
+        source.scene = FIELD  # The game returns control after the wild battle.
+        source.snapshot = source.snapshot.model_copy(update={
+            "vars": VarTable(nonzero=((0x4000, cycle + 1),)),
+        })
+        runner._perceive()
+        _place(source, (2, 10))
+
+    assert taps == ["a", "a", "down"] * 2
+    assert [
+        event.details["error_code"] for event in runner.events.of_type(EventType.ACTION_FAILED)
+    ] == [ErrorCode.E_WAIT_TIMEOUT_FRAMES.value, ErrorCode.E_POSTCONDITION_NOT_MET.value] * 2
+    assert [
+        event.details["option_id"] for event in runner.events.of_type(EventType.ACTION_INTERRUPTED)
+    ] == [strength_3] * 2
+    fresh = runner._perceive().frame
+    for action in (PUSH, strength_2):
+        assert fresh.get(action).facts["reason"] == "repeated_failure"
+        assert action not in fresh.all_chooseable_ids()
+    assert fresh.get(strength_3).chooseable
+
+
+def test_strength_failures_follow_the_approach_past_a_walking_npc():
+    runner, source, _ = _runner()
+    code = ErrorCode.E_WAIT_TIMEOUT_FRAMES
+    boulder = source.snapshot.map.objects[0]
+    npc = _object(2, 2, 6, role="other").model_copy(update={"range_y": 2})
+    _place(source, (2, 10), objects=(boulder, npc))
+    _fail(runner, code)
+    _place(source, (3, 10), objects=(boulder, npc.model_copy(update={"y": 7})))
+    _fail(runner, code)
+    assert runner._perceive().frame.get(PUSH).facts["reason"] == "repeated_failure"
+
+    _place(source, (4, 9))  # North side is a different approach.
+    assert runner._perceive().frame.get(PUSH).chooseable
+    _place(source, (3, 10))
+    assert runner._perceive().frame.get(PUSH).facts["reason"] == "repeated_failure"
+
+
+def test_failed_strength_approach_counts_when_only_the_avatar_moved_closer():
+    def tap(*_):
+        _place(source, (3, 10))
+
+    actor = SimpleNamespace(tap=tap, advance_frames=lambda _: None, release_all=lambda: None)
+    runner, source, _ = _runner(actor=actor)
+    for _ in range(2):
+        frame = runner._perceive().frame
+        assert frame.get(PUSH).chooseable
+        runner._act(frame, PUSH, source="decider")
+
+    failures = runner.events.of_type(EventType.ACTION_FAILED)
+    assert [event.details["error_code"] for event in failures] == [
+        ErrorCode.E_WAIT_TIMEOUT_FRAMES.value,
+    ] * 2
+    assert runner._perceive().frame.get(PUSH).facts["reason"] == "repeated_failure"
+
+
+def test_repeated_failure_expires_after_the_recovery_window():
+    runner, _, _ = _runner(no_progress_window=3)
+    code = ErrorCode.E_WAIT_TIMEOUT_FRAMES
+    _fail(runner, code)
+    _fail(runner, code)
+    assert runner._perceive().frame.get(PUSH).facts["reason"] == "repeated_failure"
+
+    alternative = "warp:91:7:0"
+    for _ in range(3):
+        frame = runner._perceive().frame
+        runner._record_result(frame, alternative, ActionResult(status=ActionStatus.APPLIED))
+    assert runner._perceive().frame.get(PUSH).chooseable
+
+
+@pytest.mark.parametrize("outcome", ["applied", "progressed"])
+def test_same_action_success_or_progress_clears_previous_failure(outcome):
+    runner, _, _ = _runner()
+    code = ErrorCode.E_WAIT_TIMEOUT_FRAMES
+    frame = _fail(runner, code)
+    result = (
+        ActionResult(status=ActionStatus.APPLIED, verified_outcome=True)
+        if outcome == "applied"
+        else ActionResult(status=ActionStatus.TIMED_OUT, error_code=code, progressed=True)
+    )
+    runner._record_result(frame, PUSH, result)
+    _fail(runner, code)
+    assert runner._perceive().frame.get(PUSH).chooseable
+
+
 def test_story_route_cannot_reoffer_a_blocked_option(monkeypatch):
     runner, _, _ = _runner()
     warp = "warp:91:7:0"
@@ -160,30 +307,52 @@ def _warp(index, x, dest):
     )
 
 
-@pytest.mark.parametrize("destination", [9, 10])
-def test_unsolvable_boulder_route_blocks_loose_strength_pushes_for_that_goal(destination):
+@pytest.mark.parametrize("limit", [None, "EXIT_STATES", "MAX_EXIT_PUSHES"])
+def test_unavailable_boulder_route_preserves_independent_pushes_and_serving_exit(
+    monkeypatch, limit,
+):
+    if limit is not None:
+        monkeypatch.setattr(solver, limit, 0)
     snap = _armed_snapshot()
-    state = _state(walls=[(8, y) for y in range(H)]).model_copy(update={
-        "warps": (_warp(0, 10, 9), _warp(1, 1, 10)),
+    walls = [(8, y) for y in range(H)] + [(x, y) for x in range(8) for y in (4, 6, 9, 11)]
+    walls.remove((2, 9))
+    walls.remove((2, 6))
+    state = _state(walls=walls, extra_objects=(_object(2, 4, 5),)).model_copy(update={
+        "warps": (_warp(0, 10, 9), _warp(1, 1, 9)),
         "strength_active": True,
     })
     snap = snap.model_copy(update={"map": state})
-    target = f"InventedRoom{destination}"
+    target = "InventedRoom9"
     objective = Objective(objective_id="invented_goal", revision=1, kind="reach",
                           target=Target(map=target))
     resolved = ResolvedObjective(
-        objective=objective, target=ResolvedTarget(group=91, number=destination, map_name=target),
+        objective=objective, target=ResolvedTarget(group=91, number=9, map_name=target),
         probes=(),
     )
-    builder = FieldBuilder(field_menu=False, objectives=lambda _: resolved)
+    start = NavigationNode(91, 7, 2, 10)
+    trigger = NavigationNode(91, 7, 1, 10)
+    arrival = NavigationNode(91, 9, 3, 3)
+    crossing = NavigationEdge("warp:91:7:1", trigger, arrival, "warp", 1)
+    plan = NavigationPlan(start, NavigationTarget(91, 9), 2, (crossing,), ())
+    graph = _FakeGraph(names={(91, 7): "InventedBoulder2F", (91, 9): target})
+    graph.scripted_warp_arrival = lambda *args: None
+    adapter = NavigationAdapter(graph)
+    monkeypatch.setattr(adapter, "plan_result", lambda *a, **k: SimpleNamespace(
+        plan=plan, unknown_reason=None,
+    ))
+    builder = FieldBuilder(field_menu=False, objectives=lambda _: resolved, navigation=adapter)
     draft = builder.build(BuildContext(snapshot=snap, scene=FIELD, goal_id=objective.objective_id))
     options = {option.id: option for option in draft.options}
-    assert options["boulder_plan:InventedBoulder2F:warp:0"].facts["reason"] == "unsolvable"
+    diagnostic_id = "boulder_plan:InventedBoulder2F:warp:0"
+    diagnostic = options[diagnostic_id]
+    assert diagnostic.facts["reason"] == ("search_bound" if limit else "unsolvable")
+    assert diagnostic.facts["serves_goal"] is False
+    assert diagnostic.facts.get("route_step") is not True
+    assert diagnostic.legality is Legality.UNAVAILABLE
+    assert diagnostic.executor_ref is None
+    assert all(option.id != diagnostic_id for option in draft.all_options)
     assert options["warp:91:7:1"].chooseable
+    assert options["warp:91:7:1"].facts["serves_goal"] is True
     assert options["boulder_plan:InventedBoulder2F:switch:6:10"].chooseable
-    if destination == 9:
-        assert options[PUSH].legality is Legality.UNAVAILABLE
-        assert options[PUSH].facts["reason"] == "unsolvable_boulder_route"
-        assert all(option.id != PUSH for option in draft.all_options)
-    else:
-        assert options[PUSH].legality is Legality.LEGAL
+    assert options[PUSH].chooseable
+    assert options["strength:2"].chooseable

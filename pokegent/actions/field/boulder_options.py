@@ -40,7 +40,7 @@ from pokegent.games.gen3.firered.maps.map_boulders import armed, boulders, puzzl
 from pokegent.games.gen3.firered.maps.map_schema import MapState
 from pokegent.navigation.routing import MapGraph
 from pokegent.navigation.serving import serves_goal
-from pokegent.options.models import Legality, Option, Risk
+from pokegent.options.models import OBJECTIVE_RELATION_NOT_SERVING, Legality, Option, Risk
 from pokegent.options.render import register_fact_renderer, render_facts
 
 PUSH_BOULDERS = "field.push_boulders"
@@ -232,8 +232,13 @@ def boulder_options(
             facts["reason"] = reason
             if waiting and reason in ("no_boulder", "unsolvable"):
                 facts["depends_on"] = waiting
-            if reason == "unsolvable" and _serves(facts, state, by_id, objective, graph, goal):
-                facts["serves_goal"] = True
+            if reason in ("unsolvable", "search_bound") and _serves(
+                facts, state, by_id, objective, graph, goal
+            ):
+                facts.update(
+                    serves_goal=False,
+                    objective_relation=OBJECTIVE_RELATION_NOT_SERVING,
+                )
             out.append(_diagnostic(option_id, label, facts, Legality.UNAVAILABLE, reason))
             continue
         facts.update(_plan_facts(result, state, by_id))
@@ -243,6 +248,8 @@ def boulder_options(
             out.append(_diagnostic(option_id, label, facts, Legality.UNAVAILABLE, reason))
             continue
         facts["steps"] = result.cost
+        if result.pushes:
+            facts["approach_tile"] = result.pushes[0].stand
         facts["activations"] = 0 if is_armed else 1
         serves = _serves(
             facts, state, by_id, objective, graph, goal, caps=_plan_caps(state, result)
@@ -413,7 +420,11 @@ def _expected(goal: Goal) -> str:
 def _diagnostic(
     option_id: str, label: str, facts: dict[str, Any], legality: Legality, reason: str
 ) -> Option:
-    parts = [f"{label}. Not possible now: {reason.replace('_', ' ')}."]
+    message = {
+        "unsolvable": "The planner exhausted the available push sequences.",
+        "search_bound": "No solution was found within the search limit.",
+    }.get(reason, f"Not possible now: {reason.replace('_', ' ')}.")
+    parts = [f"{label}. {message}"]
     rendered = render_facts({k: facts[k] for k in ("pushes", "walk", "depends_on") if k in facts})
     if rendered:
         parts.append(rendered.rstrip(".") + ".")

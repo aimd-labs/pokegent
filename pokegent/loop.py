@@ -2665,7 +2665,10 @@ class Runner:
         if self._last_snapshot is not None and isinstance(self.perceiver, Perceiver):
             builder = self.perceiver.builders.for_scene(frame.scene_id)
             if isinstance(builder, FieldBuilder):
-                builder.record_action_result(self._last_snapshot, frame, option_id, result)
+                builder.record_action_result(
+                    self._last_snapshot, frame, option_id, result,
+                    window=self.config.no_progress_window,
+                )
         for index, step in enumerate(result.input_trace):
             if step.kind == "tap":
                 self._emit(

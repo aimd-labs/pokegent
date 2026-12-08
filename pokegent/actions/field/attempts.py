@@ -14,10 +14,15 @@ supervisor can persist it across restarts.
 from __future__ import annotations
 
 import hashlib
+from collections import Counter, deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from pokegent.errors import ErrorCode
+from pokegent.games.gen3.firered.maps.obstacles import ROLES
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
+from pokegent.options.models import Option
+from pokegent.options.registry import option_target_key
 
 #: gen-3 move ids of the field moves (include/constants/moves.h); used only to detect a change of
 #: what the party can do on the map
@@ -36,6 +41,7 @@ LedgerKey = tuple[str, int, int, str]
 SignReadKey = tuple[str, int, int, str | None]
 FieldMoveDeclineKey = tuple[str, int, int, str | None]
 PendingObstacle = tuple[str, int, int, int, int | None]
+TypedActionKey = tuple[str, str, tuple[int, int], tuple[int, int, int] | None, tuple[int, ...]]
 TYPED_FAILURE_LIMIT = 2
 
 
@@ -62,11 +68,7 @@ def capability_signature(snapshot: StateSnapshot) -> str:
 def field_failure_scope(
     snapshot: StateSnapshot, goal_id: str | None, goal_revision: int | None
 ) -> tuple | None:
-    """Field state that can make a failed action worth retrying.
-
-    Facing, animation and the list of offered options are deliberately excluded. A failed
-    interaction can turn the avatar, and suppressing an option cannot itself rearm it.
-    """
+    """Map evidence shared by field actions; walking alone leaves this scope intact."""
     state = snapshot.map
     if state is None or state.player is None:
         return None
@@ -74,16 +76,39 @@ def field_failure_scope(
     return (
         (goal_id, goal_revision),
         (state.identity.group, state.identity.number, state.identity.layout_id),
-        (p.avatar_x, p.avatar_y, p.elevation, p.surfing, p.biking, p.underwater),
+        (p.elevation, p.surfing, p.biking, p.underwater),
         (state.strength_active, state.flash_level),
         state.grid.blocks,
         tuple(sorted(
-            (obj.local_id, obj.x, obj.y, obj.elevation, obj.blocks_tile, obj.hidden_flag_set)
+            (obj.local_id, obj.x, obj.y, obj.elevation, obj.blocks_navigation)
             for obj in state.objects
+            if obj.role in ROLES
         )),
+        tuple((event.index, event.active) for event in state.coord_events),
         capability_signature(snapshot),
-        tuple((item.item_id, item.quantity) for pocket in snapshot.bag for item in pocket.items),
-        snapshot.vars.nonzero if snapshot.vars is not None else None,
+    )
+
+
+def typed_action_key(snapshot: StateSnapshot, option: Option) -> TypedActionKey:
+    """Distinguish a changed target or approach from a shorter walk to the same stand tile."""
+    state = snapshot.map
+    assert state is not None and state.player is not None
+    target = option.facts.get("target", {})
+    local_id = target.get("local_id") if isinstance(target, Mapping) else None
+    obj = state.object_by_local_id(local_id) if local_id is not None else None
+    p = state.player
+    approach = tuple(option.facts.get("approach_tile", (p.avatar_x, p.avatar_y)))
+    requirement = option.facts.get("requirement", {})
+    item_id = option.executor_args.get("item_id")
+    if isinstance(requirement, Mapping):
+        item_id = requirement.get("item_id", item_id)
+    quantities = tuple(
+        item.quantity for pocket in snapshot.bag for item in pocket.items if item.item_id == item_id
+    ) if item_id is not None else ()
+    return (
+        option.id, option_target_key(option), approach,
+        (obj.x, obj.y, obj.elevation) if obj is not None else None,
+        quantities,
     )
 
 
@@ -106,9 +131,11 @@ class AttemptLedger:
     #: Scripted blockers whose battle has started but whose durable field state must be checked
     #: after battle cleanup returns control to ``field.free``.
     pending_obstacles: set[PendingObstacle] = field(default_factory=set)
-    #: Typed executor failures live only for the current field state and objective.
+    #: Recent field-action outcomes in the current durable scope. None advances the window.
     _field_scope: tuple | None = field(default=None, init=False)
-    _typed_failures: dict[str, dict[ErrorCode, int]] = field(default_factory=dict, init=False)
+    _typed_failures: deque[tuple[TypedActionKey, ErrorCode] | None] = field(
+        default_factory=deque, init=False,
+    )
 
     def __post_init__(self) -> None:
         if self.limit < 1:
@@ -137,19 +164,26 @@ class AttemptLedger:
             self._field_scope = scope
             self._typed_failures.clear()
 
-    def record_typed_failure(self, scope: tuple, option_id: str, code: ErrorCode) -> None:
+    def record_typed_outcome(
+        self, scope: tuple, key: TypedActionKey, code: ErrorCode | None, *,
+        clear: bool, window: int,
+    ) -> None:
         if scope != self._field_scope:
             return
-        failures = self._typed_failures.setdefault(option_id, {})
-        failures[code] = min(failures.get(code, 0) + 1, TYPED_FAILURE_LIMIT)
-        if len(self._typed_failures) > self.max_entries:
-            self._typed_failures.pop(next(iter(self._typed_failures)))
+        if clear:
+            self._typed_failures = deque(
+                None if entry is not None and entry[0] == key else entry
+                for entry in self._typed_failures
+            )
+        self._typed_failures.append((key, code) if code is not None else None)
+        while len(self._typed_failures) > min(self.max_entries, window):
+            self._typed_failures.popleft()
 
-    def repeated_failure(self, option_id: str) -> ErrorCode | None:
-        return next((
-            code for code, count in self._typed_failures.get(option_id, {}).items()
-            if count >= TYPED_FAILURE_LIMIT
-        ), None)
+    def repeated_failure(self, key: TypedActionKey) -> ErrorCode | None:
+        counts = Counter(
+            entry[1] for entry in self._typed_failures if entry is not None and entry[0] == key
+        )
+        return next((code for code, count in counts.items() if count >= TYPED_FAILURE_LIMIT), None)
 
     def record_sign_read(
         self, option_id: str, map_key: tuple[int, int], goal_id: str | None

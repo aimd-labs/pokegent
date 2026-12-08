@@ -44,8 +44,13 @@ from pokegent.actions.field import bike, cut_door, fieldmenu, fly, thin_ice
 from pokegent.actions.field import evidence as E
 from pokegent.actions.field import nav as N
 from pokegent.actions.field import targets as T
-from pokegent.actions.field.attempts import AttemptLedger, capability_signature, field_failure_scope
-from pokegent.actions.field.boulder_options import BoulderPlans, boulder_options
+from pokegent.actions.field.attempts import (
+    AttemptLedger,
+    capability_signature,
+    field_failure_scope,
+    typed_action_key,
+)
+from pokegent.actions.field.boulder_options import PUSH_BOULDERS, BoulderPlans, boulder_options
 from pokegent.actions.field.capabilities import field_capability
 from pokegent.actions.field.league import heal_advice, league_readiness
 from pokegent.actions.field.surf.options import surf_options
@@ -405,20 +410,36 @@ class FieldBuilder:
         return self._free(ctx)
 
     def record_action_result(
-        self, snapshot: StateSnapshot, frame: DecisionFrame, option_id: str, result: ActionResult
+        self, snapshot: StateSnapshot, frame: DecisionFrame, option_id: str, result: ActionResult,
+        *, window: int,
     ) -> None:
-        if (
-            frame.scene_id not in (E.FREE, E.DARKNESS)
-            or result.status not in (ActionStatus.TIMED_OUT, ActionStatus.UNCERTAIN)
-            or result.progressed is True
-            or result.interrupted_scene is not None
-            or result.error_code is None
-            or option_id not in frame.all_chooseable_ids()
-        ):
+        if frame.scene_id not in (E.FREE, E.DARKNESS):
+            return
+        option = frame.get(option_id)
+        if option is None or not option.chooseable:
             return
         scope = field_failure_scope(snapshot, frame.goal_id, frame.goal_revision)
-        if scope is not None:
-            self.ledger.record_typed_failure(scope, option_id, result.error_code)
+        if scope is None:
+            return
+        interrupted = result.interrupted_scene is not None or (
+            result.status is ActionStatus.INTERRUPTED
+        )
+        # A partial walk toward a boulder can report positional progress without moving it.
+        # An eventual boulder move changes the observed geometry and retires the evidence.
+        approach_only = (
+            result.non_positional_progress is False
+            and (option.facts.get("obstacle") == "boulder" or option.executor_ref == PUSH_BOULDERS)
+        )
+        clear = not interrupted and (
+            result.status is ActionStatus.APPLIED
+            or (result.progressed is True and not approach_only)
+        )
+        failed = result.status in (ActionStatus.TIMED_OUT, ActionStatus.UNCERTAIN)
+        self.ledger.record_typed_outcome(
+            scope, typed_action_key(snapshot, option),
+            result.error_code if failed and not interrupted and not clear else None,
+            clear=clear, window=window,
+        )
 
     def _fly_map(self, ctx: BuildContext) -> FrameDraft:
         """Recover a Fly map left open across restart, using only typed RAM evidence."""
@@ -917,15 +938,10 @@ class FieldBuilder:
         options += self._coord_trigger_options(
             ctx, state, nav, search, signature, objective, resolved, navigation_plan
         )
-        boulder_plans = boulder_options(
+        options += boulder_options(
             self.plans, snapshot=snap, state=state, options=options,
             objective=resolved or objective, graph=self.graph,
         )  # fmt: skip
-        unsolvable_boulder_route = any(
-            plan.facts.get("reason") == "unsolvable" and plan.facts.get("serves_goal") is True
-            for plan in boulder_plans
-        )
-        options += boulder_plans
         options += self._face_options(state)
         options += surf_options(snap, state, nav, search, ledger=self.ledger, signature=signature,
                                 objective=objective, resolved=resolved, graph=self.graph, tiles=tiles,  # noqa: E501
@@ -1014,18 +1030,17 @@ class FieldBuilder:
         built = self._dedupe_options(options)
         options = []
         for option in built:
-            code = self.ledger.repeated_failure(option.id)
+            code = self.ledger.repeated_failure(typed_action_key(snap, option))
             if code is not None:
-                hint = f"The action failed twice in the same field state ({code.value})."
+                hint = f"The action failed twice for the same target and approach ({code.value})."
                 blocked.append(_unavailable_action(
                     option, "repeated_failure", hint, history_hint=hint, error_code=code.value
                 ))
-            elif (option.chooseable and unsolvable_boulder_route
-                  and option.facts.get("obstacle") == "boulder"):
-                blocked.append(_unavailable_action(
-                    option, "unsolvable_boulder_route",
-                    "The boulder planner found no solution for this route toward the objective.",
-                ))
+            elif (
+                option.facts.get("reason") in ("unsolvable", "search_bound")
+                and option.id.startswith("boulder_plan:")
+            ):
+                blocked.append(option)
             else:
                 options.append(option)
         lineage = {option.id: option for option in (*options, *blocked)}
@@ -2999,6 +3014,7 @@ class FieldBuilder:
             facts["trigger_untested"] = True
             legality = Legality.CONDITIONAL
         facts["steps"] = plan.length
+        facts["approach_tile"] = plan.approach.stand
         facts["grass_tiles"] = plan.grass_tiles
         facts["encounter_tiles"] = plan.encounter_tiles
         facts["ledges"] = plan.ledges
