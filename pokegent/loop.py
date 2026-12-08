@@ -50,6 +50,7 @@ from pokegent.actions._exec.observation import (
     write_observation,
 )
 from pokegent.actions.field import bike
+from pokegent.actions.field.builder import ENTER_WARP
 from pokegent.actions.menu.system_flow.evidence_endgame import null_save_reset
 from pokegent.errors import ErrorCode
 from pokegent.events import EventSink, EventType, battle_raw_details
@@ -536,6 +537,10 @@ class Runner:
         # map-unchanged result outside the scene-family failure deque so transitions cannot erase
         # the evidence before the route returns to this door.
         self._warp_blocks: deque[dict[str, Any]] = deque(maxlen=20)
+        # A battle can change the fingerprint and produce verified progress while the same
+        # warp approach keeps failing. Keep this count across battle scenes on the source map.
+        self._warp_battle_interrupts: dict[tuple[str | None, int | None, str], int] = {}
+        self._warp_battle_map: tuple[int, int] | None = None
         self._alternating_hold: tuple[str | None, int] = (None, 0)
         # Dialog-block repetitions survive the field -> dialog -> field handoff. Ordinary execution
         # failures deliberately retain their existing reset policy.
@@ -845,11 +850,16 @@ class Runner:
             self._last_perception = perception
 
         observed_at = self.clock()
+        map_key = self._snapshot_map_key(perception.snapshot)
+        if (perception.scene.scene_id.startswith("field.")
+                and map_key is not None and map_key != self._warp_battle_map):
+            self._warp_battle_map = map_key
+            self._warp_battle_interrupts.clear()
         progressed = self._progress.observe(
             semantic_progress_signature(perception.snapshot, perception.frame),
             now=observed_at,
             iteration=self.counters.iterations,
-            map_key=self._snapshot_map_key(perception.snapshot),
+            map_key=map_key,
         )
         # The objective refresh above may have adopted a new id/revision. Retire loop evidence
         # from the previous objective BEFORE the loop check so a genuine new objective is never
@@ -857,6 +867,7 @@ class Runner:
         loop_goal_key = self._objective_ids()
         if loop_goal_key != self._loop_goal_key:
             self._loop_goal_key = loop_goal_key
+            self._warp_battle_interrupts.clear()
             self._alternating_hold = (None, 0)
             self._progress.reset_window(
                 now=observed_at, iteration=self.counters.iterations, clear_loop=True
@@ -2215,6 +2226,13 @@ class Runner:
             semantic_progress_signature(self._last_snapshot, frame)
             if self._last_snapshot is not None and self._last_snapshot.usable else None
         )
+        warp_key = (
+            (frame.goal_id, frame.goal_revision, option_id)
+            if decision_action and option is not None and option.executor_ref == ENTER_WARP
+            else None
+        )
+        warp_repeats = self._warp_battle_interrupts.get(warp_key, 0) if warp_key is not None else 0
+        warp_retry_blocked = False
         try:
             # A pending external frame may have been rebuilt by the HTTP thread.  Keep the
             # objective session at that frame's revision while executor revalidation performs
@@ -2224,7 +2242,19 @@ class Runner:
                 if self.objectives is not None:
                     refreshed = self.objectives.refresh()
                     self._report_objective_warnings(refreshed)
-                result = self.executor.execute(frame, option_id)
+                if warp_repeats >= self.config.no_progress_limit:
+                    goal = self.objectives.objective if self.objectives is not None else None
+                    current_goal = (goal.objective_id, goal.revision) if goal else (None, None)
+                    warp_retry_blocked = self.objectives is None or current_goal == (
+                        frame.goal_id, frame.goal_revision
+                    )
+                if warp_retry_blocked:
+                    result = ActionResult.rejected(
+                        ErrorCode.E_NO_PROGRESS, "warp_battle_retry_limit",
+                        decision_id=frame.decision_id, option_id=option_id, executor_ref=ENTER_WARP,
+                    )
+                else:
+                    result = self.executor.execute(frame, option_id)
         except Exception as exc:  # an executor bug must not become an input or a crash loop
             result = ActionResult.rejected(
                 ErrorCode.E_EMULATOR,
@@ -2234,6 +2264,11 @@ class Runner:
             )
         if self.executor.last_emulator_frame is not None:
             self._frame_no = self.executor.last_emulator_frame
+        if warp_key is not None:
+            if self._interrupted_by_battle(result) and result.inputs_applied:
+                self._warp_battle_interrupts[warp_key] = warp_repeats + 1
+            elif result.status is ActionStatus.APPLIED and result.verified_outcome is True:
+                self._warp_battle_interrupts.pop(warp_key, None)
         option = frame.get(option_id)
         if (result.status is ActionStatus.APPLIED and option_signature is not None
                 and ineffective_eligible(frame.scene_id)):
@@ -2297,6 +2332,19 @@ class Runner:
                 }
             },
         )
+
+        if warp_retry_blocked:
+            details = {
+                "reason": result.reason,
+                "option_id": option_id,
+                "repeats": warp_repeats,
+                **self._objective_ids(),
+            }
+            self.counters.stuck += 1
+            self._emit(EventType.PROGRESS_STUCK, scene_id=frame.scene_id,
+                       request_id=frame.decision_id, outcome="no_progress", details=details)
+            return self._stop_stuck(EscalationKind.NO_PROGRESS, frame.scene_id,
+                                    ErrorCode.E_NO_PROGRESS, details)
 
         if result.progressed is True:
             self._finish_no_progress_recovery(clear_loop=result.non_positional_progress is True)

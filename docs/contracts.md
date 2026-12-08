@@ -108,6 +108,8 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
    (`decision.route`, action source `route`); residual cases keep the post-provider veto.
 10. The same (scene, option, fingerprint) attempted `no_progress_limit` times inside
     `no_progress_window` iterations: `progress.stuck` + escalation.
+    For a typed warp, `no_progress_limit` input-bearing interruptions by battle on the same
+    source map and objective revision block the next retry with `warp_battle_retry_limit`.
     Hybrid may route the first no-progress verdict to its agent for one bounded recovery window
     (`hybrid.escalate_on_no_progress`, default true). All action-bearing decisions in this window
     bypass System One with `escalation_reason=no_progress`. Another exhausted window or earlier
