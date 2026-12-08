@@ -140,6 +140,7 @@ def test_cli_missing_rom_returns_blocked_json(monkeypatch, capsys):
     assert result["status"] == "blocked"
     assert result["checks"]["rom"]["reason"] == "rom_path_required"
 
+
 def test_module_cli_missing_rom_exits_nonzero():
     # Exercise the actual module entry point, not just the callable main().
     result = subprocess.run(
