@@ -13,11 +13,15 @@ must be realised as a WARP (``field.warp_done`` + warp dest args), and the ``fie
 executor must reconstruct the target with ``warp_step=True`` so the runtime plan actually
 lands ON the door tile (else the step trigger still never fires).
 """
+from types import SimpleNamespace
+
 from test_field_targets_hidden_flags import _state
 from test_probe_primitives import snapshot
 
 from pokegent.actions.field import nav as N
+from pokegent.actions._exec.models import Interrupt
 from pokegent.actions.field.builder import FieldBuilder
+from pokegent.actions.field.macros import FieldMacros
 from pokegent.actions.field.targets import plan_target, tile_target
 from pokegent.games.gen3.firered.maps.map_schema import WarpInfo
 from pokegent.goals.models import Objective
@@ -218,3 +222,62 @@ def test_static_step_reach_preserves_destination():
     target = tile_target(state, warp.x, warp.y, warp_step=True)
     assert target.final == "step"
     assert target.info["dest"] == (warp.dest_group, warp.dest_number)
+
+
+def test_builder_step_warp_passes_actual_executor_argument_declaration():
+    """Before the fix Executor.execute rejected the builder's option before any input."""
+    option = _tile_option(_builder_state())
+    specs = {spec.ref: spec for spec in FieldMacros().specs()}
+    assert option.chooseable
+    spec = specs[option.executor_ref]
+    args = dict(option.executor_args)
+    assert spec.check_args(args) is None
+    assert spec.check_args({"x": 1, "y": 2}) is None
+    assert spec.check_args({"x": 1, "y": 2, "ordinary_land": True}) is None
+    for name, value in (("warp_step", "yes"), ("dest_group", -1), ("dest_number", 256)):
+        assert spec.check_args({**args, name: value}) is not None
+    assert spec.check_args({**args, "arbitrary": 1}) is not None
+
+
+def test_step_warp_requires_both_destination_fields():
+    macros = FieldMacros()
+    for args in (
+        {"x": 4, "y": 1, "warp_step": True, "dest_group": 1},
+        {"x": 4, "y": 1, "warp_step": True, "dest_number": 75},
+        {"x": 4, "y": 1, "dest_group": 1, "dest_number": 75},
+    ):
+        steps = list(macros.walk_to(SimpleNamespace(args=args)))
+        assert len(steps) == 1 and isinstance(steps[0], Interrupt)
+
+
+def test_step_warp_resolver_rechecks_bound_destination(monkeypatch):
+    state = _builder_state()
+    option = _tile_option(state)
+    macros = FieldMacros()
+    observed = []
+
+    def inspect_resolver(ctx, resolve, *, expect_map):
+        assert expect_map == (1, 75)
+        observed.append(resolve(state, N.Navigator(state)))
+        changed = state.model_copy(update={"warps": (state.warps[0].model_copy(
+            update={"dest_number": 76}),)})
+        observed.append(resolve(changed, N.Navigator(changed)))
+        absent = state.model_copy(update={"warps": ()})
+        observed.append(resolve(absent, N.Navigator(absent)))
+        return ()
+
+    monkeypatch.setattr(macros, "_run", inspect_resolver)
+    list(macros.walk_to(SimpleNamespace(args=dict(option.executor_args))))
+    assert observed[0].final == "step"
+    assert observed[1:] == [None, None]
+
+
+def test_same_map_step_warp_does_not_use_map_only_coordinate_proof():
+    state = _builder_state()
+    warp = state.warps[0].model_copy(update={
+        "dest_group": state.identity.group, "dest_number": state.identity.number,
+    })
+    state = state.model_copy(update={"warps": (warp,)})
+    target = tile_target(state, warp.x, warp.y, warp_step=True)
+    assert target.final == "none"
+    assert "dest" not in target.info
