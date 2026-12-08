@@ -18,15 +18,22 @@ from types import SimpleNamespace
 from test_field_targets_hidden_flags import _state
 from test_probe_primitives import snapshot
 
-from pokegent.actions._exec.models import Interrupt
+from pokegent.actions._exec.executor import Executor
+from pokegent.actions._exec.models import ActionStatus, Interrupt
+from pokegent.actions._exec.registry import ExecutorRegistry, VerifierRegistry
 from pokegent.actions.field import nav as N
+from pokegent.actions.field import verify as FV
 from pokegent.actions.field.builder import FieldBuilder
 from pokegent.actions.field.macros import FieldMacros
 from pokegent.actions.field.targets import plan_target, tile_target
+from pokegent.errors import ErrorCode
 from pokegent.games.gen3.firered.maps.map_schema import WarpInfo
+from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.goals.models import Objective
 from pokegent.goals.validate import ResolvedObjective, ResolvedTarget
+from pokegent.options.models import DecisionFrame
 from pokegent.options.registry import BuildContext
+from pokegent.pipeline import Observation, Perception, PerceptionKind
 from pokegent.state.scenes import SceneResult
 
 FLOOR = 0x3000  # normal floor, elev 3 -> walkable
@@ -281,3 +288,112 @@ def test_same_map_step_warp_does_not_use_map_only_coordinate_proof():
     target = tile_target(state, warp.x, warp.y, warp_step=True)
     assert target.final == "none"
     assert "dest" not in target.info
+
+
+def _execution_frame(state, *, sequence=1):
+    # The fingerprint is held constant to exercise the separate argument revalidation guard.
+    # Both original and fresh options are built by the production FieldBuilder.
+    return DecisionFrame(
+        decision_id=f"step-warp-{sequence}", run_id="synthetic", snapshot_seq=sequence,
+        scene_id="field.free", scene_confidence=1, state_fingerprint="sha256:" + "0" * 64,
+        options=(_tile_option(state),),
+    )
+
+
+def _execution_snapshot(state, *, sequence, frames):
+    base = snapshot()
+    player = base.player.model_copy(update={
+        "map_group": state.identity.group, "map_num": state.identity.number,
+        "x": state.player.x, "y": state.player.y,
+    })
+    return StateSnapshot.create(
+        rom_profile=base.rom_profile, snapshot_seq=sequence, emulator_frame=frames,
+        health=base.health, player=player, flags=base.flags, vars=base.vars, map=state,
+    )
+
+
+class _StepWarpIO:
+    """Invented input/observation port: one east step yields a readable destination."""
+
+    def __init__(self, fresh_state, landing):
+        self.fresh_state = fresh_state
+        self.landing = landing
+        self.state = fresh_state
+        self.frames = 0
+        self.taps = []
+        self.revalidations = 0
+        self.scene = SceneResult(scene_id="field.free", confidence=1, detector="synthetic")
+
+    def bind_settle(self, settle):
+        pass
+
+    def perceive(self, *, decision_id, confirm):
+        assert not confirm
+        self.revalidations += 1
+        obs = self.observe()
+        return Perception(
+            PerceptionKind.READY, obs.snapshot, obs.scene,
+            _execution_frame(self.fresh_state, sequence=2),
+        )
+
+    def observe(self):
+        return Observation(
+            _execution_snapshot(self.state, sequence=2 + self.frames, frames=self.frames),
+            self.scene,
+        )
+
+    def tap(self, buttons, hold, wait):
+        self.taps.append(buttons)
+        assert buttons == "right"
+        self.frames += hold + wait
+        self.state = self.landing
+
+    def advance_frames(self, frames):
+        self.frames += frames
+
+    def release_all(self):
+        pass
+
+
+def _execute_step_warp(*, changed=False):
+    state = _builder_state(player_xy=(3, 1))
+    state = state.model_copy(update={
+        "player": state.player.model_copy(update={"facing": "E"}),
+    })
+    landing = _builder_state(player_xy=(4, 1)).model_copy(update={
+        "identity": state.identity.model_copy(update={"group": 1, "number": 75}),
+        "warps": (),
+    })
+    fresh = state
+    if changed:
+        fresh = state.model_copy(update={
+            "warps": (state.warps[0].model_copy(update={"dest_number": 76}),),
+        })
+    io = _StepWarpIO(fresh, landing)
+    executors, verifiers = ExecutorRegistry(), VerifierRegistry()
+    for spec in FieldMacros().specs():
+        executors.register(spec)
+    for spec in FV.verifier_specs():
+        verifiers.register(spec)
+    executor = Executor(io, executors, verifiers, perceiver=io)
+    frame = _execution_frame(state)
+    result = executor.execute(frame, frame.options[0].id)
+    assert io.revalidations == 1, result
+    return result, io
+
+
+def test_builder_step_warp_executes_and_verifies_arrival():
+    result, io = _execute_step_warp()
+    assert result.status == ActionStatus.APPLIED, result
+    assert result.verified_outcome is True
+    assert result.inputs_applied
+    assert io.taps == ["right"]
+    assert io.frames > 0
+
+
+def test_builder_step_warp_changed_destination_rejected_without_input():
+    result, io = _execute_step_warp(changed=True)
+    assert result.status == ActionStatus.REJECTED, result
+    assert result.error_code == ErrorCode.E_OPTION_CHANGED
+    assert not result.inputs_applied and result.elapsed_frames == 0
+    assert io.taps == [] and io.frames == 0
