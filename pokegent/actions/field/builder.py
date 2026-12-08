@@ -325,6 +325,26 @@ class VisitedMaps:
         return key in self.maps
 
 
+def _can_battle(member: Any) -> bool:
+    """Whether a party member could be sent out: not an egg and with known HP above zero."""
+    hp = getattr(member, "hp", None)
+    return getattr(member, "is_egg", False) is not True and isinstance(hp, int) and hp > 0
+
+
+def _training_lead_facts(member: Any, below_goal: set[int]) -> dict[str, bool]:
+    """Swap facts for a level objective.
+
+    A below-goal member stays a training target even when it cannot battle (the planner still has
+    to heal it), but it is only described as a lead worth bringing forward when it can battle.
+    """
+    target = member.slot in below_goal
+    able = _can_battle(member)
+    facts = {"brings_training_target_to_lead": target and 0 not in below_goal and able}
+    if target and not able:
+        facts["training_target_cannot_battle"] = True
+    return facts
+
+
 class FieldBuilder:
     def __init__(
         self,
@@ -755,10 +775,7 @@ class FieldBuilder:
                             "party_slot": member.slot,
                             "personality": member.personality,
                             **(
-                                {
-                                    "brings_training_target_to_lead": member.slot in below_goal
-                                    and 0 not in below_goal
-                                }
+                                _training_lead_facts(member, below_goal)
                                 if ctx.objective_levels
                                 else {}
                             ),
