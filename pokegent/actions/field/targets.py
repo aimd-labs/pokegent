@@ -794,12 +794,21 @@ def tile_target(
             dest=(step_warp.dest_group, step_warp.dest_number),
             dest_warp=step_warp.dest_warp_id,
         )
+    approaches: tuple[Approach, ...] = (Approach((x, y), None),)
+    if step_warp is not None:
+        # A coordinate reach onto an impassable cave/door step-warp tile (collision set, so no
+        # search node AT the tile) cannot plan a stand on (x, y); the step warp only fires when
+        # the avatar steps FROM an adjacent walkable stand ONTO the door.  Reuse exactly the
+        # validated adjacent approach ``warp_target`` already returns (``_step_warp_approaches``)
+        # so a ``reach``/WALK_TO objective enters the cave/door the same way the typed warp option
+        # does, instead of surfacing only the unplannable stand that produced ``map_unchanged``.
+        approaches = _step_warp_approaches(state, N.Navigator(state), (x, y))
     return Target(
         f"tile:{x}:{y}",
         "tile",
         final,
         f"Walk to a specific spot of this area ({x}, {y})",
-        (Approach((x, y), None),),
+        approaches,
         at=(x, y),
         info=info,
     )
