@@ -10,9 +10,8 @@
   and objectives in [docs/objective-file.md](docs/objective-file.md).
 
 Use synthetic tests, preserve fail-closed legality, and keep private inputs and generated game data
-outside the repository. Every PR requires maintainer review. Maintainers, including the owner
-maintainer apps aimd-pg-lead and aimd-carlos, merge after an independent exact-head review and
-green CI. Contributor or third-party bots never merge.
+outside the repository. Every PR requires maintainer review. Maintainers merge after an
+independent exact-head review and green CI. Contributor or third-party bots never merge.
 
 For contributors: search existing issues and PRs, use a separate branch/fork, keep changes focused,
 add a meaningful regression test for behavior changes, and record actual checks and limitations.

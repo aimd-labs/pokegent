@@ -108,7 +108,7 @@ Owner-review/blocked stops atomically publish `incident.json` and journal
 runner-accepted nonempty `final.state` (or null), and ordered owner recovery steps.
 Invalid `current.state` pointers include a byte count and a suggested pointer line; saves
 and pointers are never repaired automatically. Checkpoints are excluded from incident hints.
-Hermes owns review, restart and resume; the supervisor retains its existing stop/exit policy.
+The operator owns review, restart and resume; the supervisor retains its existing stop/exit policy.
 The next successful segment start removes the incident. Delivery uses the file and journal;
 the review observer's existing typed queue does not forward incident details.
 
