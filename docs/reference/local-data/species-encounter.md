@@ -1,7 +1,7 @@
 # Local species encounter knowledge
 
 `FireRedKnowledge.species_encounter(species_id)` reports four per-species encounter
-parameters over the default-off seam in the [local knowledge guide](local-knowledge.md).
+parameters over the default-off seam in the [local knowledge guide](README.md).
 It reads only the caller's decoded `GameTables` species row and opens no file, cache,
 network endpoint or emulator.
 

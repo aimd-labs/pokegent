@@ -1,9 +1,9 @@
 # Local item training knowledge
 
 `FireRedKnowledge.item_training(item_id)` exposes the decoded `gItemEffectTable`
-training subset over the default-off [local knowledge guide](local-knowledge.md) seam.
+training subset over the default-off [local knowledge guide](README.md) seam.
 It reads only caller `GameTables`, opening no file, cache, network or emulator.
-Item and restoration facts have [item](local-item-knowledge.md) and [restoration](local-item-restoration-knowledge.md) pages.
+Item and restoration facts have [item](item.md) and [restoration](item-restoration.md) pages.
 ## Contract
 Construct `FireRedKnowledge(selection, tables, *, enabled=False)` as for moves and
 species. `enabled` must be exactly `bool`; any other value such as `1` or `"yes"`

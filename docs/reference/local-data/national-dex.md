@@ -2,7 +2,7 @@
 
 `FireRedKnowledge.national_dex(species_id)` answers one National Dex number for
 an existing native species row over the same default-off seam as the
-[local knowledge guide](local-knowledge.md). It reads only the caller's decoded
+[local knowledge guide](README.md). It reads only the caller's decoded
 `GameTables` (the `sSpeciesToNationalPokedexNum` values included); it opens no
 file, cache, network endpoint or emulator, and starts no installed-data or
 transport runtime.

@@ -1,7 +1,7 @@
 # Local species training knowledge
 
 `FireRedKnowledge.species_training(species_id)` reports four per-species training
-parameters over the same default-off seam as the [local knowledge guide](local-knowledge.md).
+parameters over the same default-off seam as the [local knowledge guide](README.md).
 It reads only the caller's decoded `GameTables` species row; it opens no file, cache,
 network endpoint or emulator, and registers no runtime.
 

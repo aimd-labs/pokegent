@@ -1,7 +1,7 @@
 # Local TM/HM knowledge
 
 `FireRedKnowledge.tmhm(species_id, item_id)` answers native TM/HM compatibility through the
-same default-off seam as the [local knowledge guide](local-knowledge.md). It reads only the
+same default-off seam as the [local knowledge guide](README.md). It reads only the
 caller's decoded `GameTables` -- the bag-item-to-move mapping, per-species learnset rows, and
 the existing move and species tables -- and opens no file, cache, network endpoint or
 emulator. Nothing registers or starts a runtime.
