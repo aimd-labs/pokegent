@@ -30,7 +30,7 @@ GREEN (after fix):
 from test_field_warp_trigger_seam import _source_state
 
 from pokegent.actions.field import nav as N
-from pokegent.actions.field.targets import plan_target, warp_target
+from pokegent.actions.field.targets import plan_target, tile_target, warp_target
 
 
 def _impassable_door_state():
@@ -87,3 +87,37 @@ def test_interrupted_approach_reserves_the_door() -> None:
     assert first is not None and replan is not None
     assert replan.approach.stand == first.approach.stand
     assert replan.approach.face == first.approach.face
+
+
+def test_reach_walk_to_impassable_door_plans_an_adjacent_approach() -> None:
+    """A coordinate ``reach`` objective (a WALK_TO onto the cave-door tile) must enter an
+    impassable step-warp door the same way the typed warp does (#599): the reach resolves to
+    an adjacent stand facing the door, so the warp actually fires instead of map_unchanged."""
+    state = _impassable_door_state()
+    nav = N.Navigator(state)
+    assert not nav.search().nodes_at(2, 3)  # the door tile is not standable
+
+    target = tile_target(state, 2, 3, warp_step=True)
+    assert target.final == "step"
+    assert target.at == (2, 3)
+    assert target.info.get("dest") is not None  # builder binds warp_done to the destination
+
+    adjacent = [a for a in target.approaches if a.stand != (2, 3)]
+    assert adjacent, "an impassable cave-door reach must offer an adjacent stand facing the door"
+    assert all(a.face is not None for a in adjacent)
+    door_face = next(iter((a for a in adjacent if a.face == "S")), None)
+    assert door_face is not None and door_face.stand == (2, 2)  # (2,2) faces S onto the door
+
+    plan = plan_target(nav, nav.search(), target)
+    assert plan is not None, "the coordinate reach to an impassable cave door must be planable"
+    assert plan.approach.face is not None  # the runner presses INTO the door, firing the warp
+
+
+def test_plain_walk_to_impassable_tile_stays_unplannable() -> None:
+    """Without ``warp_step`` the reach is an ordinary standing target, so an impassable tile
+    (no search node) must keep returning no plan -- the fix is scoped to the step-warp reach."""
+    state = _impassable_door_state()
+    nav = N.Navigator(state)
+    plain = tile_target(state, 2, 3, warp_step=False)
+    assert plain.final == "none"
+    assert plan_target(nav, nav.search(), plain) is None
