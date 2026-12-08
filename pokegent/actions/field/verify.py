@@ -43,7 +43,7 @@ def warp_failure_reason(ctx: VerifyContext) -> str | None:
             return "map_unchanged" if _key(after) == _key(before) else "map_destination_mismatch"
     elif _key(after) == _key(before):
         return _blocked_obstacle_reason(ctx)
-    dest_warp = ctx.args["dest_warp"]
+    dest_warp = ctx.args.get("dest_warp", -1)
     if group >= 0 and 0 <= dest_warp < len(after.warps):
         w = after.warps[dest_warp]
         p = after.player
@@ -451,8 +451,13 @@ def verifier_specs(*, item_catalog: ItemCatalog | None = None) -> list[VerifierS
         VerifierSpec(
             B.PC_WARP,
             warp_done,
-            max_frames=90,
-            max_wall_s=10.0,
+            # A building door (E4/Pokemon Center -> Lorelei) white-fades and loads the next map
+            # well after the avatar lands on the tile; 90 frames ends the wait while the source
+            # map is still readable (map_unchanged).  Match the other long field transitions
+            # (flash_done / obstacle_cleared) so a genuine door step-warp verifies.  A truly
+            # stuck warp still bounds the wait at max_wall_s.
+            max_frames=600,
+            max_wall_s=30.0,
             failure_reason=warp_failure_reason,
         ),
         VerifierSpec(B.PC_EDGE, edge_done, max_frames=90, max_wall_s=10.0),
