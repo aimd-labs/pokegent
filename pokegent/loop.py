@@ -539,6 +539,9 @@ class Runner:
         self._warp_blocks: deque[dict[str, Any]] = deque(maxlen=20)
         # A battle can change the fingerprint and produce verified progress while the same
         # warp approach keeps failing. Keep this count across battle scenes on the source map.
+        # Keyed by (goal id, goal revision, warp option): at the cap the warp stays blocked
+        # until an explicit new objective revision (the recovery interface) or a verified
+        # success of the same warp; ordinary battle/menu progress never re-arms it.
         self._warp_battle_interrupts: dict[tuple[str | None, int | None, str], int] = {}
         self._warp_battle_map: tuple[int, int] | None = None
         self._alternating_hold: tuple[str | None, int] = (None, 0)
@@ -2243,6 +2246,9 @@ class Runner:
                     refreshed = self.objectives.refresh()
                     self._report_objective_warnings(refreshed)
                 if warp_repeats >= self.config.no_progress_limit:
+                    # Terminal escalation for this (map, objective revision): the only ways
+                    # back are an explicit new objective revision adopted through the goal
+                    # store or a verified success of this same warp (docs/contracts.md).
                     goal = self.objectives.objective if self.objectives is not None else None
                     current_goal = (goal.objective_id, goal.revision) if goal else (None, None)
                     warp_retry_blocked = self.objectives is None or current_goal == (
