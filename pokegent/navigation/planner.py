@@ -29,30 +29,22 @@ OBJECTIVE_FRONTIER_RESERVE_DIVISOR = 15
 # The penalised blocked search may use at most this share of the objective budget; live
 # (Kindle Road -> Ruby Path, 2026-12-01) a 1/15 reserve was too small for the frontier search.
 OBJECTIVE_BLOCKED_SHARE_DIVISOR = 3
-BLOCKED_SEARCH_TRUNCATED_FACT = "blocked route search truncated to keep the frontier reserve"
-AVAILABLE_SEARCH_TRUNCATED_FACT = (
-    "available route search truncated to keep the frontier reserve"
-)
+# The optional door proof (plan_to_door_step + its landing-continuation probes) may use at most
+# this share of the OBJECTIVE frame allowance, shared across the door walk AND every candidate
+# landing probe.  A reservation from the total (not the near-spent remaining) lets the door run
+# even after the available/corridor-frontier searches have consumed the shared counter, while
+# still bounding total graph work by the advertised frame allowance instead of an unbounded
+# per-warp sublimit.
+DOOR_RESERVE_DIVISOR = 3
 # A cross-map step-warp door reached through a SHORT Strength boulder maze is still an open
 # crossing: bound the number of pushable boulders accepted before a corridor is left to the
 # frontier reserve (live-0644 Six Island Ruin Valley -> Dotted Hole, #591 extended).
 _BOULDER_GATE_MAX_PUSHES = 8
+BLOCKED_SEARCH_TRUNCATED_FACT = "blocked route search truncated to keep the frontier reserve"
+AVAILABLE_SEARCH_TRUNCATED_FACT = (
+    "available route search truncated to keep the frontier reserve"
+)
 _objective_work: ContextVar[list[int] | None] = ContextVar("objective_work", default=None)
-
-
-def _pushable_strength_gate(edge: NavigationEdge) -> bool:
-    """True for a last-mile obstacle the player clears by pushing Strength boulders.
-
-    A Strength ``boulder_push`` whose unmet requirements are all ``strength`` is a routing
-    capability (#579), not a corridor gate: the agent can push it once in position, so the
-    corridor-frontier reserve owes it nothing.  A closed gate (unmet banner/warp/var/story
-    flag to the next map) is never pushable.
-    """
-    if edge.kind not in ("boulder_push", "field_move"):
-        return False
-    if not edge.unmet:
-        return False
-    return all(req.key == "strength" for req in edge.requirements if not req.met)
 
 
 @contextmanager
@@ -110,6 +102,21 @@ def _choice_edge(edge: NavigationEdge) -> bool:
     """Whether every unmet requirement of this edge is a decision requirement."""
     unmet = [row for row in edge.requirements if not row.met]
     return bool(unmet) and all(row.key in CHOICE_REQUIREMENTS for row in unmet)
+
+
+def _pushable_strength_gate(edge: NavigationEdge) -> bool:
+    """True for a last-mile obstacle the player clears by pushing Strength boulders.
+
+    A Strength ``boulder_push`` whose unmet requirements are all ``strength`` is a routing
+    capability (#579), not a corridor gate: the agent can push it once in position, so the
+    corridor-frontier reserve owes it nothing.  A closed gate (unmet banner/warp/var/story
+    flag to the next map) is never pushable.
+    """
+    if edge.kind not in ("boulder_push", "field_move"):
+        return False
+    if not edge.unmet:
+        return False
+    return all(req.key == "strength" for req in edge.requirements if not req.met)
 
 
 @dataclass(frozen=True)
@@ -691,6 +698,22 @@ class NavigationPlanner:
             return False
         if probe.route[-1].destination.map_key != target.map_key:
             return False
+        # The no-reserve fast path is only for a door/step-warp that carries the player the
+        # LAST mile directly into the target map: once the walk ends on the door, the warp is
+        # the final crossing (E4 PC 1F -> Lorelie's Room, Seafoam B3F -> Articuno, #574/#577).
+        # A target deeper than one corridor hop (Dotted Hole B1F, three maps past Ruin Valley)
+        # is not a last-mile step-warp: the available walk onto the distant door would still
+        # need onward corridor progress the reserve is there to protect, so keep the reserve and
+        # let plan_to_door_step name the advancing door instead.
+        start_rank = None
+        for idx, map_key in enumerate(corridor):
+            if map_key == start.map_key:
+                start_rank = idx
+                break
+        if start_rank is None or start_rank + 1 >= len(corridor):
+            return False
+        if target.map_key != corridor[start_rank + 1]:
+            return False
         if not probe.unmet:
             return True
         # An OPEN step-warp door reached through a SHORT Strength boulder maze is still an
@@ -784,6 +807,180 @@ class NavigationPlanner:
                 parent[next_state] = search_state, edge
                 heapq.heappush(heap, (new_cost, next(sequence), 0, next_state))
         return None
+
+    def _take_door_expansion(self, charged: list[int]) -> bool:
+        """Spend one expansion of the shared door-search budget, if any remains."""
+        if charged[0] <= 0:
+            return False
+        charged[0] -= 1
+        return True
+
+    def plan_to_door_step(
+        self,
+        start: NavigationNode,
+        target: NavigationTarget,
+        capabilities: CapabilityState = CapabilityState(),
+        *,
+        live: MapState | None = None,
+        sublimit: int = 8_000,
+    ) -> NavigationPlan | None:
+        """Prefer an in-map door/step warp toward ``target`` over an OPEN corridor crossing.
+
+        The available search prunes edges whose capability requirement is unmet but keeps a
+        plain door/step warp traversal when its destination is on (or toward) the objective map
+        path.  In a normal plan() a reserve-capped available search can still be truncated before
+        it reaches that door (live Dotted Hole on Six Island Ruin Valley -> Dotted Hole 1F, issue
+        #590): a tall-grass wild snaps the player back and the corridor-frontier fallback names a
+        cheaper banner-corridor exit instead, dropping the door warp.  Walk the current map and
+        return the prefix up to the first door/step warp whose landing is a *verified* advance on
+        the map corridor toward the objective, so the frame keeps surfacing the door approach
+        instead of only the truncated fact (mirrors #577 keeping the walk prefix to a gated door).
+
+        This optional search is deliberately bounded and harmless to the already-proven advancing
+        frontier the adapter holds:
+          * exploration is restricted to ``start``'s own map -- only the selected terminal warp
+            may cross a map boundary, so a cheap off-corridor decoy can never run away with the
+            frame;
+          * it draws from its own charged ``sublimit`` and never touches the shared objective-frame
+            budget, so a long in-map walk returns ``None`` without exhausting (and thereby
+            discarding via ``_abandon``) the usable frontier;
+          * a forward map rank alone is not accepted as a continuation -- a warp can land in an
+            isolated component of the destination map with no way onward.  ``_landing_continuation``
+            boundedly re-walks the landing map and confirms a corridor-forward edge before the door
+            is preferred, preserving the known advancing frontier as the negative control.
+        """
+        # Reserve one bounded, shared charged budget for ALL of this optional search -- the door
+        # walk AND every landing-continuation probe charge the same counter, computed as a share
+        # of the frame's total allowance (not its near-spent remainder) so the proof still runs
+        # after the available/corridor-frontier searches exhausted the shared counter, while the
+        # optional work stays bounded by the advertised frame allowance.  The shared counter never
+        # mutates the frame's own work[0]/work[1], so a drowned door cannot discard the frontier.
+        work = _objective_work.get()
+        shared_budget = (
+            min(sublimit, max(1, work[2] // DOOR_RESERVE_DIVISOR))
+            if work is not None
+            else sublimit
+        )
+        charged: list[int] = [shared_budget]
+        corridor = self.graph.map_route(start.map_key, target.map_key)
+        rank = {map_key: index for index, map_key in enumerate(corridor)}
+        start_rank = rank.get(start.map_key)
+        if start_rank is None:
+            return None
+        tracked_flags = self.graph.stateful_flags_toward(start.map_key, target.map_key)
+        initial_flags = frozenset(flag for flag in tracked_flags if flag in capabilities.flags)
+        start_state = (start, initial_flags)
+        distance: dict[tuple[NavigationNode, frozenset[int]], int] = {start_state: 0}
+        parent: dict[
+            tuple[NavigationNode, frozenset[int]],
+            tuple[tuple[NavigationNode, frozenset[int]], NavigationEdge],
+        ] = {}
+        sequence = count()
+        heap: list[tuple[int, int, int, tuple[NavigationNode, frozenset[int]]]] = [
+            (0, 0, next(sequence), start_state)
+        ]
+        explored = 0
+        while heap:
+            cost, _order, _index, search_state = heapq.heappop(heap)
+            node, stateful_flags = search_state
+            if cost != distance.get(search_state):
+                continue
+            if not self._take_door_expansion(charged):
+                return None
+            explored += 1
+            effective = self._capabilities_for_state(capabilities, stateful_flags, tracked_flags)
+            for edge in self.graph.edges_from(
+                node,
+                effective,
+                live=live if node.map_key == start.map_key else None,
+                include_unmet=False,
+            ):
+                dest_rank = rank.get(edge.destination.map_key)
+                if (
+                    edge.kind == "warp"
+                    and not edge.unmet
+                    and dest_rank is not None
+                    and dest_rank > start_rank
+                    and self._landing_continuation(
+                        edge.destination, corridor, rank, capabilities, charged
+                    )
+                ):
+                    route = self._route_stateful(parent, search_state) + (edge,)
+                    return NavigationPlan(
+                        start,
+                        target,
+                        sum(row.cost for row in route),
+                        route,
+                        unmet=(),
+                        explored=explored,
+                    )
+                # Current-map only: never expand through an edge that leaves ``start``'s map. The
+                # terminal warp handled above is the only transition allowed across a boundary.
+                if edge.destination.map_key != start.map_key:
+                    continue
+                new_cost = cost + edge.cost
+                next_flags = self._next_stateful_flags(stateful_flags, edge, tracked_flags)
+                next_state = edge.destination, next_flags
+                if new_cost >= distance.get(next_state, 1 << 60):
+                    continue
+                distance[next_state] = new_cost
+                parent[next_state] = search_state, edge
+                heapq.heappush(heap, (new_cost, next(sequence), 0, next_state))
+        return None
+
+    def _landing_continuation(
+        self,
+        landing: NavigationNode,
+        corridor: tuple[tuple[int, int], ...],
+        rank: dict[tuple[int, int], int],
+        capabilities: CapabilityState,
+        charged: list[int],
+    ) -> bool:
+        """Whether the warp landing is a *verified* advance along the corridor toward the target.
+
+        A warp to a later corridor map is not by itself a usable step: the entry tile can sit in
+        an isolated component of the destination map with no way onward (issue #590 negative
+        control), while NavigationPlan.reachable is derived from cost and unmet alone.  Boundedly
+        re-walk the landing map from the entry tile and confirm a corridor-forward edge (a map
+        strictly deeper on the corridor) is reachable, so only target-directed evidence prefers the
+        door; otherwise the adapter keeps the known advancing frontier.  Landing on the final
+        corridor map is arrival and needs no onward proof.  Charges the SAME shared ``charged``
+        counter as the door walk, so every candidate landing probe consumes the one reserved
+        budget instead of each starting fresh; a spent probe just returns False and leaves the
+        known frontier intact.
+        """
+        landing_rank = rank.get(landing.map_key)
+        if landing_rank is None:
+            return False
+        if landing_rank >= len(corridor) - 1:
+            return True
+        tracked = self.graph.stateful_flags_toward(landing.map_key, corridor[landing_rank + 1])
+        initial_flags = frozenset(flag for flag in tracked if flag in capabilities.flags)
+        start_state = (landing, initial_flags)
+        seen = {start_state}
+        queue: list[tuple[NavigationNode, frozenset[int]]] = [start_state]
+        explored = 0
+        head = 0
+        while head < len(queue):
+            node, flags = queue[head]
+            head += 1
+            if not self._take_door_expansion(charged):
+                return False
+            explored += 1
+            effective = self._capabilities_for_state(capabilities, flags, tracked)
+            for edge in self.graph.edges_from(node, effective, live=None, include_unmet=False):
+                onward_rank = rank.get(edge.destination.map_key)
+                if onward_rank is not None and onward_rank > landing_rank:
+                    return True
+                if edge.destination.map_key != landing.map_key:
+                    continue
+                next_flags = self._next_stateful_flags(flags, edge, tracked)
+                next_state = edge.destination, next_flags
+                if next_state in seen:
+                    continue
+                seen.add(next_state)
+                queue.append(next_state)
+        return False
 
     def _search(
         self,
