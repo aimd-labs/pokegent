@@ -1769,6 +1769,67 @@ class FieldBuilder:
                         objective.target.species is None
                         or objective.target.species in facts["encounter_species"]
                     )
+            elif option.executor_ref == "field.fish":
+                # The rod cast is a field-action option with no target tile, so the generic
+                # item branch loop never enriches it.  Surface the map's fishing wild table so
+                # a fish-only dex entry (Qwilfish, Gyarados, Seadra, ...) is exposed as the
+                # encounter and the option serves a dex/collect objective that names one of
+                # them.  Without this the legal rod offer reads only as a generic "Use Good
+                # Rod" (no species, no serves_goal, no outcome), so the agent never connects
+                # fishing to an unseen fish-only goal and the player stalls on it.
+                fishing_encounters = [
+                    row for row in view.dex.encounters if row.method == "fishing"
+                ]
+                facts["encounter_method"] = "fishing"
+                facts["encounter_species"] = [
+                    row.species for row in fishing_encounters
+                ]
+                facts["unseen_species"] = [
+                    row.name for row in fishing_encounters if row.seen is False
+                ]
+                facts["encounters"] = [
+                    {
+                        "species": row.species,
+                        "name": row.name,
+                        "chance": row.probability,
+                        "levels": [row.min_level, row.max_level],
+                        "seen": row.seen,
+                        "caught": row.caught,
+                        "owned": row.caught,
+                        "new": None if row.caught is None else row.caught is False,
+                        "unseen": row.seen is False,
+                    }
+                    for row in fishing_encounters
+                ]
+                if objective is not None and (
+                    objective.kind == "dex"
+                    or (objective.kind == "collect" and objective.target.species is not None)
+                ):
+                    serves = (
+                        objective.target.species is None
+                        or objective.target.species in facts["encounter_species"]
+                    )
+                    facts["serves_goal"] = serves
+                    if serves:
+                        facts["satisfies_objective"] = True
+                if fishing_encounters:
+                    additions.append(
+                        "Fishing here can reel in "
+                        + ", ".join(
+                            dict.fromkeys(
+                                f"{row.name} L{row.min_level}-{row.max_level}"
+                                for row in fishing_encounters
+                            )
+                        )
+                        + "."
+                    )
+                    unseen = ", ".join(
+                        dict.fromkeys(
+                            row.name for row in fishing_encounters if row.seen is False
+                        )
+                    )
+                    if unseen:
+                        additions.append(f"Sightings here: fishing only \u2014 {unseen}.")
             elif target.get("kind") in ("surf", "landing"):
                 method = "water" if target.get("kind") == "surf" else "water"
                 encounters = [row for row in view.dex.encounters if row.method == method]
