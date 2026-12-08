@@ -171,7 +171,6 @@ POST_CHAMPION = dict(flags=CLEAR + DEX + (C.FLAG_GOT_RUBY,), celio=4)
 
 @pytest.mark.parametrize("objective", [
     reach(2, "PokemonLeague_LoreleisRoom"),
-    reach(2, "IndigoPlateau_PokemonCenter_1F"),
     reach(2, "PewterCity", success_probes=[{"kind": "map_arrival",
                                             "map": "PokemonLeague_LoreleisRoom"}]),
     reach(2, "PewterCity", success_probes=[{"kind": "trainer_defeated", "trainer_id": 410}]),
@@ -184,6 +183,69 @@ def test_league_objective_is_rejected_until_the_quest_is_done(tmp_path, objectiv
     assert [reason.code for reason in result.reasons] == ["postgame_quest_first"]
     assert postgame.STEP_LABELS["ruby_delivered"] in result.reasons[0].detail
     assert store.current().objective_id == "hold1"
+
+
+def test_league_lobby_is_admitted_until_the_quest_is_done(tmp_path):
+    """The Indigo Plateau PC lobby is not behind the guard door: it stays accessible."""
+    store = gated_store(tmp_path, snapshot(**POST_CHAMPION))
+    assert store.propose(reach(2, "IndigoPlateau_PokemonCenter_1F")).accepted
+
+
+def any_of(*children):
+    return {"kind": "any_of", "children": list(children)}
+
+
+def trainer_defeated(probe_id):
+    return {"kind": "trainer_defeated", "trainer_id": probe_id}
+
+
+def test_mixed_any_of_with_non_league_alternative_is_admitted(tmp_path):
+    """a mixed-OR target: the reachable non-League branch alone satisfies it, so the
+    League branch is not mandatory."""
+    store = gated_store(tmp_path, snapshot(**POST_CHAMPION))
+    objective = reach(2, "PewterCity", success_probes=[any_of(
+        {"kind": "map_arrival", "map": "OneIsland_PokemonCenter_1F"},
+        trainer_defeated(410),  # League, but not mandatory alongside the One Island branch
+    )])
+    assert store.propose(objective).accepted
+
+
+def test_all_gated_any_of_is_rejected_until_the_quest_is_done(tmp_path):
+    """an any_of with every satisfiable branch a League target is all-gated and must
+    still be rejected."""
+    store = gated_store(tmp_path, snapshot(**POST_CHAMPION))
+    objective = reach(2, "PewterCity", success_probes=[any_of(
+        trainer_defeated(410),
+        trainer_defeated(440),
+    )])
+    result = store.propose(objective)
+    assert result.accepted is False
+    assert [reason.code for reason in result.reasons] == ["postgame_quest_first"]
+    assert store.current().objective_id == "hold1"
+
+
+def test_external_mixed_any_of_is_admitted(tmp_path):
+    store = gated_store(tmp_path, snapshot(**POST_CHAMPION))
+    writer = ObjectiveStore(tmp_path / "objective.json", directory=Directory())
+    objective = reach(2, "PewterCity", success_probes=[any_of(
+        {"kind": "map_arrival", "map": "OneIsland_PokemonCenter_1F"},
+        trainer_defeated(410),
+    )])
+    assert writer.propose(objective).accepted  # writer has no snapshot bound
+    assert store.current().objective_id == "reach2"
+
+
+def test_external_all_gated_any_of_is_refused_and_the_active_objective_restored(tmp_path):
+    store = gated_store(tmp_path, snapshot(**POST_CHAMPION))
+    writer = ObjectiveStore(tmp_path / "objective.json", directory=Directory())
+    objective = reach(2, "PewterCity", success_probes=[any_of(
+        trainer_defeated(410),
+        trainer_defeated(440),
+    )])
+    assert writer.propose(objective).accepted  # no snapshot bound on the writer
+    assert store.current().objective_id == "hold1"
+    assert store.last_warning().code == "postgame_quest_first"
+    assert json.loads(store.path.read_text())["objective_id"] == "hold1"
 
 
 def test_quest_objective_is_admitted_after_the_champion(tmp_path):

@@ -146,8 +146,10 @@ def next_step_text(snapshot: Any) -> str | None:
 
 # -- League objective recognition (admission) --------------------------------------------------
 
-#: Map-name prefixes of the League building (as ``actions.field.league.PREFIXES``), normalized.
-LEAGUE_MAP_PREFIXES = ("indigoplateau", "pokemonleague")
+#: Map-name prefixes genuinely behind the League guard door (Elite Four/Champion rooms and the
+#: corridor). ``IndigoPlateau`` maps (the PC lobby ``IndigoPlateau_PokemonCenter_1F``, the
+#: building and exterior) stay accessible even mid-quest: the guard only blocks the door.
+LEAGUE_MAP_PREFIXES = ("pokemonleague",)
 #: include/constants/opponents.h: Elite Four 410..413, first Champion 438..440, rematches 735..741.
 LEAGUE_TRAINERS = frozenset((*range(410, 414), *range(438, 441), *range(735, 742)))
 _DEFEAT_FLAGS = frozenset(range(C.FLAG_DEFEATED_LORELEI, C.FLAG_DEFEATED_CHAMP + 1))
@@ -163,7 +165,14 @@ def _league_map(name: str | None) -> bool:
 
 def _probe_target(probe: Any) -> str | None:
     if probe.kind == "any_of":
-        return next(filter(None, (_probe_target(child) for child in probe.children)), None)
+        # any_of is OR: the objective is satisfied by the first reachable branch, so a League
+        # member is only mandatory when EVERY satisfiable branch is a League target. A mixed
+        # OR with a reachable non-League alternative is admitted, mirroring
+        # ObjectiveStore._probe_satisfied.
+        matches = [_probe_target(child) for child in probe.children]
+        if matches and all(match is not None for match in matches):
+            return matches[0]
+        return None
     if probe.kind == "map_arrival" and probe.map_key is not None:
         from pokegent.games.gen3.firered.maps import map_names
 
