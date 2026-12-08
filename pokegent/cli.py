@@ -724,6 +724,9 @@ def main(argv=None):
     info_p = sub.add_parser("info", help="Show ROM information")
     info_p.add_argument("--rom", required=True, help="Path to Pokemon ROM file")
 
+    doctor_p = sub.add_parser("doctor", help="Check static setup prerequisites (JSON)")
+    doctor_p.add_argument("--rom", help="Explicit local ROM path; no implicit search")
+
     # --- run (offline router loop, M2.5) ---
     run_p = sub.add_parser(
         "run",
@@ -1022,6 +1025,10 @@ def main(argv=None):
         cmd_provider(args)
     elif args.command == "info":
         cmd_info(args)
+    elif args.command == "doctor":
+        from pokegent.doctor import run as run_doctor
+
+        return run_doctor(args)
     elif args.command == "run":
         cmd_run(args)
     elif args.command == "step":
