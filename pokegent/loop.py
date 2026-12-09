@@ -50,7 +50,7 @@ from pokegent.actions._exec.observation import (
     write_observation,
 )
 from pokegent.actions.field import bike
-from pokegent.actions.field.builder import ENTER_WARP
+from pokegent.actions.field.builder import ENTER_WARP, FieldBuilder
 from pokegent.actions.menu.system_flow.evidence_endgame import null_save_reset
 from pokegent.errors import ErrorCode
 from pokegent.events import EventSink, EventType, battle_raw_details
@@ -2662,6 +2662,13 @@ class Runner:
         self._dialog_blocks.append(record)
 
     def _record_result(self, frame: DecisionFrame, option_id: str, result: ActionResult) -> None:
+        if self._last_snapshot is not None and isinstance(self.perceiver, Perceiver):
+            builder = self.perceiver.builders.for_scene(frame.scene_id)
+            if isinstance(builder, FieldBuilder):
+                builder.record_action_result(
+                    self._last_snapshot, frame, option_id, result,
+                    window=self.config.no_progress_window,
+                )
         for index, step in enumerate(result.input_trace):
             if step.kind == "tap":
                 self._emit(

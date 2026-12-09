@@ -108,6 +108,17 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
    (`decision.route`, action source `route`); residual cases keep the post-provider veto.
 10. The same (scene, option, fingerprint) attempted `no_progress_limit` times inside
     `no_progress_window` iterations: `progress.stuck` + escalation.
+    In `field.free` and `field.darkness`, two timeouts or unverified outcomes with the same
+    error code, target and approach within `no_progress_window` field actions make that option
+    `UNAVAILABLE` with reason `repeated_failure`. Walking and battle interruptions can leave
+    this evidence intact. Map, geometry, prerequisite or objective changes can rearm the
+    action. A successful outcome or progress for that action clears its count. A partial
+    walk toward a boulder can still count as a failed push when the board stays the same.
+    A boulder route without an executable plan reports `unsolvable` if the modeled search is
+    exhausted or `search_bound` if it reaches a search limit. Individual pushes and alternate
+    routes keep their own legality checks. An unsolvable plan does not turn an outbound exit
+    into a reload action. A reload requires a verified return route and checks of the boulder
+    positions after returning.
     For a typed warp, `no_progress_limit` input-bearing interruptions by battle on the same
     source map and objective revision block the next retry with `warp_battle_retry_limit`.
     That block is terminal for the same (map, objective revision): it is re-armed only by an

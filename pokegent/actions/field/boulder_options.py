@@ -40,7 +40,7 @@ from pokegent.games.gen3.firered.maps.map_boulders import armed, boulders, puzzl
 from pokegent.games.gen3.firered.maps.map_schema import MapState
 from pokegent.navigation.routing import MapGraph
 from pokegent.navigation.serving import serves_goal
-from pokegent.options.models import Legality, Option, Risk
+from pokegent.options.models import OBJECTIVE_RELATION_NOT_SERVING, Legality, Option, Risk
 from pokegent.options.render import register_fact_renderer, render_facts
 
 PUSH_BOULDERS = "field.push_boulders"
@@ -187,56 +187,6 @@ def depends_on(state: MapState) -> str | None:
     return None
 
 
-def _recovery_option(
-    base_id: str, map_name: str, state: MapState, options: list[Option]
-) -> Option | None:
-    """A typed recovery for an unsolvable plan on a map with displaced boulders.
-
-    Gen 3 resets displaced boulders to their start tiles when the map reloads, so the recovery is
-    to leave the map (nearest warp/edge) and return.  ``base_id`` is the unsolvable ``boulder_plan``
-    id; the recovery reuses the nearest exit so the decider has exactly one escape hatch instead of
-    looping on the unsolvable plan.
-    """
-    exits = [
-        o
-        for o in options
-        if isinstance(o.facts.get("target"), dict)
-        and o.facts["target"].get("kind") in ("warp", "edge")
-        and o.executor_ref not in (None, "")
-    ]
-    if not exits:
-        return None
-    p = state.player
-    px, py = (p.x, p.y) if p is not None else (0, 0)
-    exit_ = min(
-        exits,
-        key=lambda o: abs(o.facts["target"].get("x", px) - px)
-        + abs(o.facts["target"].get("y", py) - py),
-    )
-    kind = exit_.facts["target"]["kind"]
-    return Option(
-        id=f"{base_id}:reload",
-        label="Reset the pushed boulders: leave this map and come back",
-        description=(
-            "The boulders were pushed out of place and this puzzle cannot be finished from here. "
-            "Leave the map through the nearest exit and return: Gen 3 resets displaced boulders to "
-            f"their start tiles, so the puzzle becomes solvable again. ({kind})"
-        ),
-        legality=Legality.LEGAL,
-        facts={
-            "target": {"kind": "boulder_plan", "map": [state.identity.group, state.identity.number],
-                       "goal": ":reload"},
-            "recovery": "reload_map",
-            "reason": "boulders_displaced_unsolvable",
-            "exit": kind,
-            "reset_on_reload": True,
-        },
-        executor_ref=exit_.executor_ref,
-        executor_args=dict(exit_.executor_args or {}),
-        risk=Risk.NORMAL,
-    )
-
-
 def boulder_options(
     plans: BoulderPlans,
     *,
@@ -282,16 +232,14 @@ def boulder_options(
             facts["reason"] = reason
             if waiting and reason in ("no_boulder", "unsolvable"):
                 facts["depends_on"] = waiting
+            if reason in ("unsolvable", "search_bound") and _serves(
+                facts, state, by_id, objective, graph, goal
+            ):
+                facts.update(
+                    serves_goal=False,
+                    objective_relation=OBJECTIVE_RELATION_NOT_SERVING,
+                )
             out.append(_diagnostic(option_id, label, facts, Legality.UNAVAILABLE, reason))
-            # Issue #624: an unsolvable plan with displaced boulders is a dead end the player can
-            # only escape by reloading the map (Gen 3 resets displaced boulders on map load).
-            # Offer ONE typed recovery option: leave via the nearest exit (resets the boulders to
-            # their start tiles) then return.  Without this the decider loops on the unsolvable
-            # plan forever.
-            if reason == "unsolvable" and any(b.displaced for b in boulders(state)):
-                recovery = _recovery_option(option_id, ident.name, state, options)
-                if recovery is not None:
-                    out.append(recovery)
             continue
         facts.update(_plan_facts(result, state, by_id))
         if not capability.available:
@@ -300,8 +248,12 @@ def boulder_options(
             out.append(_diagnostic(option_id, label, facts, Legality.UNAVAILABLE, reason))
             continue
         facts["steps"] = result.cost
+        if result.pushes:
+            facts["approach_tile"] = result.pushes[0].stand
         facts["activations"] = 0 if is_armed else 1
-        serves = _serves(result, facts, state, by_id, objective, graph, goal)
+        serves = _serves(
+            facts, state, by_id, objective, graph, goal, caps=_plan_caps(state, result)
+        )
         if serves is not None:
             facts["serves_goal"] = serves
         out.append(
@@ -394,7 +346,7 @@ def _plan_facts(plan: Plan, state: MapState, by_id: Mapping[str, Option]) -> dic
     return facts
 
 
-def _serves(plan, facts, state, by_id, objective, graph, goal) -> bool | None:
+def _serves(facts, state, by_id, objective, graph, goal, *, caps=()) -> bool | None:
     """The plan serves the objective when it is, or unlocks, an exit that does."""
     if objective is None:
         return None
@@ -409,7 +361,6 @@ def _serves(plan, facts, state, by_id, objective, graph, goal) -> bool | None:
             conn = next((c for c in state.connections if c.direction == goal.key[0]), None)
             if conn is not None:
                 candidates.append(f"edge:{goal.key[0]}:{conn.dest_group}:{conn.dest_number}")
-    caps = _plan_caps(state, plan)
     answers = []
     for oid in candidates:
         base = by_id.get(oid)
@@ -469,7 +420,11 @@ def _expected(goal: Goal) -> str:
 def _diagnostic(
     option_id: str, label: str, facts: dict[str, Any], legality: Legality, reason: str
 ) -> Option:
-    parts = [f"{label}. Not possible now: {reason.replace('_', ' ')}."]
+    message = {
+        "unsolvable": "The planner exhausted the available push sequences.",
+        "search_bound": "No solution was found within the search limit.",
+    }.get(reason, f"Not possible now: {reason.replace('_', ' ')}.")
+    parts = [f"{label}. {message}"]
     rendered = render_facts({k: facts[k] for k in ("pushes", "walk", "depends_on") if k in facts})
     if rendered:
         parts.append(rendered.rstrip(".") + ".")
