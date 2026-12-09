@@ -5,8 +5,13 @@ from types import SimpleNamespace as NS
 import pytest
 
 from pokegent.games.gen3.firered.rom.rom_tables import EvolutionData
-from pokegent.games.gen3.firered.rom.wild import Encounter
-from pokegent.goals.dex_fallback import MAX_RANK_EXPANSIONS, DexFallback, FallbackUnavailable
+from pokegent.games.gen3.firered.rom.wild import ROD_ITEMS, Encounter
+from pokegent.goals.dex_fallback import (
+    MAX_FIELD_ROLLS,
+    MAX_RANK_EXPANSIONS,
+    DexFallback,
+    FallbackUnavailable,
+)
 from pokegent.goals.source import ObjectiveSession
 from pokegent.goals.store import ObjectiveStore
 from pokegent.navigation.adapter import NavigationAdapter
@@ -482,3 +487,118 @@ def test_rank_no_candidate_hits_its_own_bound_and_requires_replan(state):
 
     assert graph.calls == MAX_RANK_EXPANSIONS
     assert elapsed < 10
+
+
+# -- retirement scope (review: the skip ledger was global per species) -------------------------
+
+
+def _rod_session(tmp_path, snapshot, navigation, table):
+    """A session holding a rod target, with its field rolls not yet spent."""
+    fallback = DexFallback(table)
+    fallback.navigation = navigation
+    store = ObjectiveStore(tmp_path / "objective.json")
+    session = ObjectiveSession(store, fallback=fallback)
+    session.observe(snapshot, safe_boundary=True, clear_completed=True)
+    assert store.current().objective_id == "dex_1"
+    assert fallback.skipped == set()
+    return fallback, store, session
+
+
+def _spend_the_rolls(session, snapshot, rolls=MAX_FIELD_ROLLS):
+    """Cast the rod until the target hits its attempt bound."""
+    from pokegent.actions._exec.models import ActionResult, ActionStatus, InputStep
+    from pokegent.options.models import Legality, Option
+
+    objective = session.objective
+    frame = NS(goal_id=objective.objective_id, goal_revision=objective.revision)
+    option = Option(id="cast", label="Cast", description="Cast the rod", legality=Legality.LEGAL,
+                    executor_ref="field.fish", executor_args={"item_id": ROD_ITEMS["good_rod"]})
+    cast = ActionResult(status=ActionStatus.APPLIED, verified_outcome=True,
+                        input_trace=(InputStep(kind="tap", buttons=("A",)),))
+    for _ in range(rolls):
+        session.record_dex_action(frame, option, cast)
+        session.observe(snapshot, safe_boundary=True, clear_completed=True)
+    assert objective.objective_id == "dex_1"
+
+
+def test_retired_rod_pair_leaves_the_same_species_behind_another_method(state, tmp_path):
+    """The ledger names one acquisition, so an exhausted rod leaves the species land-reachable.
+
+    Before the ledger was scoped to ``(species, method)`` this retired the species for the whole
+    session, so the land candidate below could never be proposed.
+    """
+    snapshot, navigation = state
+    fallback, store, session = _rod_session(
+        tmp_path, snapshot, navigation,
+        (Encounter("Home", "good_rod", 1, .6, 2, 3),
+         Encounter("Home", "land", 2, .05, 2, 3)))
+    _spend_the_rolls(session, snapshot)
+
+    session.observe(snapshot, safe_boundary=True, clear_completed=True)
+
+    assert fallback.skipped == {(1, "good_rod")}
+    rotated = store.current()
+    assert rotated.objective_id == "dex_2"
+    assert rotated.target.encounter_method == "land"
+    assert rotated.revision == 2
+
+
+def test_retirement_still_stops_the_same_acquisition_from_returning(state, tmp_path):
+    """Scoping the ledger does not make a rotation loop: the retired pair stays retired."""
+    snapshot, navigation = state
+    fallback, store, session = _rod_session(
+        tmp_path, snapshot, navigation, (Encounter("Home", "good_rod", 1, .6, 2, 3),))
+    _spend_the_rolls(session, snapshot)
+
+    session.observe(snapshot, safe_boundary=True, clear_completed=True)
+
+    assert store.current().objective_id == "dex_1"
+    assert fallback.skipped == {(1, "good_rod")}
+    # With nothing left but the retirement, the session names it instead of an empty dex.
+    assert "no alternative left" in session.fallback_error
+    assert "retired" in session.fallback_error
+
+
+def test_retirement_is_given_back_when_the_replacement_is_refused(state, tmp_path,
+                                                                monkeypatch):
+    """A rotation whose proposal never reached the file must not keep narrowing the ranking.
+
+    The refusal is the compare-and-set the store performs on the fallback proposal: another
+    writer commits while the ranking runs, so the objective the fallback ranked is stale and is
+    never the one on file.
+    """
+    snapshot, navigation = state
+    fallback, store, session = _rod_session(
+        tmp_path, snapshot, navigation,
+        (Encounter("Home", "good_rod", 1, .6, 2, 3),
+         Encounter("Home", "land", 2, .05, 2, 3)))
+    # Five of the six rolls: the last one, below, drives the rotation this test refuses.
+    _spend_the_rolls(session, snapshot, rolls=MAX_FIELD_ROLLS - 1)
+    select = fallback.from_snapshot
+    ranked: list[dict] = []
+
+    def concurrently(snapshot_arg):
+        proposal = select(snapshot_arg)
+        ranked.append(proposal)
+        # Another writer commits while the ranking runs, so this proposal is stale when offered.
+        concurrent = _concurrent_objective()
+        concurrent["revision"] = store.revision() + 1
+        assert store.propose(concurrent, expected_revision=store.revision()).accepted
+        return proposal
+
+    monkeypatch.setattr(fallback, "from_snapshot", concurrently)
+    # The sixth roll exhausts the rod target; the rotation it drives is refused by the store.
+    _spend_the_rolls(session, snapshot, rolls=1)
+
+    assert [proposal["objective_id"] for proposal in ranked] == ["dex_2"]
+    assert ranked[0]["target"]["encounter_method"] == "land"
+    assert store.current().objective_id == "dex_9"
+    # The retirement the ranking ran against is handed back: the rod is a candidate again.
+    assert fallback.skipped == set()
+    assert fallback.from_snapshot(snapshot)["objective_id"] == "dex_1"
+
+
+def _concurrent_objective():
+    """A hold objective another writer commits, taking the revision away from the fallback."""
+    return dict(objective_id="dex_9", revision=9, kind="hold", set_by="agent",
+                success_probes=[dict(kind="money_at_least", amount=1)], forbid=["sell"])

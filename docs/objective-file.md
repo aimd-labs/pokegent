@@ -367,12 +367,15 @@ and pending/rejected queues take precedence. Expiry does not prove completion or
 `hold` and `pause` retain their completed-objective behavior; fallback can also fill an initially
 empty store from a fresh usable safe frame. With fallback off, empty files remain goal-less.
 
-The fallback uses the private ROM cache. It ranks reachable acquisitions by estimated time,
-combining route cost and encounter frequency with the expected number of rolls for a species.
+The fallback uses the private ROM cache. It ranks reachable acquisitions by a deterministic cost
+heuristic, combining route steps, encounter frequency and a per-method roll allowance. That score
+is a ranking heuristic, not a measured expected capture time: RNG outcomes stay unknown.
 Land, Surf, Rock Smash and each owned rod have separate encounter tables. Active Fly destinations,
 ferries and other route requirements come from the navigation graph and current RAM. National
 species enter the ranking when the National Dex flag and variable agree and the ROM maps the
-species to a National Dex number. Tables with unresolved live variants are skipped.
+species to a National Dex number. A map whose header table has an unresolved live variant
+(such as an alternate encounter table selected from RAM) contributes no rows and is never
+guessed at.
 
 A specific encounter produces a `dex` target with a map, tile, species and `encounter_method`.
 Supported methods are `land`, `water`, `rock_smash`, `old_rod`, `good_rod` and `super_rod`. The
@@ -385,9 +388,18 @@ evolutions complete on the `dex_owned` probe.
 
 Capture candidates require a full-HP non-egg party and at least ten capture balls (item IDs 2, 3
 or 4). The HP and ball thresholds apply to captures. At a safe field boundary in continue mode,
-the fallback skips a target after twelve wild encounters, six targeted walking or casting
-attempts, one verified Rock Smash attempt, or 120 input actions. It recomputes the ranking and
-keeps skipped targets out of it for the rest of the session. A newer objective revision still wins.
+the fallback retires a target after twelve wild encounters, six targeted walking or casting
+attempts, one verified Rock Smash attempt, or 120 input actions, recomputes the ranking and keeps
+the retired target out of it. Retirement is scoped to the one acquisition that was exhausted:
+the `(species, encounter_method)` pair the target named, held by this session's fallback only.
+An exhausted land target therefore leaves the same species reachable by Surf, Rock Smash or a rod,
+and an evolution candidate is never hidden by a retired encounter. A retirement whose replacement
+did not reach the objective file (rejected, or superseded by another writer) is given back, so a
+failed rotation cannot silently narrow the ranking. A newer objective revision still wins.
+
+When nothing is left but retired pairs, the session reports that explicitly
+(`no alternative left: every unowned species is a target this session retired`) instead of the
+generic no-candidate message: the run needs a replan, not more of the same ranking.
 
 Unresolved prerequisites, unknown facts, exhausted candidates and rejected proposals can lead to
 SAFE_PAUSE (`fallback_unavailable`, exit 1). Missing or invalid private encounter data is a setup

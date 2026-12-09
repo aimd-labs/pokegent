@@ -152,6 +152,24 @@ class _DexAttempts:
         )
 
 
+def _retired_target(fallback, objective: Objective | None):
+    """Retire the exhausted ``dex_<species>`` target and return ``(fallback, pair)`` to undo it.
+
+    The exclusion belongs to the objective it replaces, not to the whole species: retiring only
+    the ``(species, encounter_method)`` pair leaves the same species reachable through another
+    method (a rod on water, Surf, Rock Smash). ``None`` means this session's fallback does not own
+    such a ledger, or the objective is not a dex target it can name.
+    """
+    if objective is None or not hasattr(fallback, "retire"):
+        return None
+    species = objective.objective_id.removeprefix("dex_")
+    if not species.isascii() or not species.isdecimal():
+        return None
+    method = objective.target.encounter_method
+    fallback.retire(int(species), method)
+    return fallback, (int(species), method)
+
+
 class ObjectiveSession:
     """Store + tracker + script behind one per-iteration goal. Never raises, never blocks."""
 
@@ -441,16 +459,18 @@ class ObjectiveSession:
         if self._rejection or self.store.expired():
             self.fallback_error = "objective rejected or expired; supply an explicit objective"
             return ()
-        if replace_exhausted is not None:
-            species = replace_exhausted.objective_id.removeprefix("dex_")
-            if not species.isascii() or not species.isdecimal():
-                return ()
-            self.fallback.skipped.add(int(species))
+        retired = _retired_target(self.fallback, replace_exhausted)
+        if replace_exhausted is not None and retired is None:
+            return ()
         try:
             proposal = self.fallback.from_snapshot(snapshot)
             result = self.store.propose({**proposal, "revision": revision + 1},
                                         expected_revision=revision)
             if not result.accepted:
+                if retired is not None:
+                    # The ranking was run against a retirement that never reached the file: a
+                    # rejected or superseded proposal must not keep hiding that target.
+                    retired[0].release(*retired[1])
                 if self.store.revision() == revision:
                     self.fallback_error = "fallback proposal rejected; supply an explicit objective"
                 return ()

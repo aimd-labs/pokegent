@@ -49,11 +49,27 @@ class _Candidate:
 
 @dataclass
 class DexFallback:
+    """One session's ranking inputs: the table, the live sources, and the retirement ledger.
+
+    :attr:`skipped` holds ``(species, encounter method)`` pairs this session already tried and gave
+    up on, so an exhausted land target does not also hide the same species behind Surf or a rod.
+    The ranking never mutates it; the objective session retires a pair only once the replacement
+    actually reached the objective file, and gives it back when the file took another writer.
+    """
+
     table: tuple[Encounter, ...]
     navigation: NavigationAdapter | None = None
     tables: GameTables | None = None
     directory: RomMapDirectory | None = None
-    skipped: set[int] = field(default_factory=set, init=False)
+    skipped: set[tuple[int, str | None]] = field(default_factory=set, init=False)
+
+    def retire(self, species: int, method: str | None) -> None:
+        """Exclude this one ``(species, method)`` acquisition for the rest of the session."""
+        self.skipped.add((species, method))
+
+    def release(self, species: int, method: str | None) -> None:
+        """Undo :meth:`retire` when the retirement never reached the objective file."""
+        self.skipped.discard((species, method))
 
     def from_snapshot(self, snapshot: StateSnapshot) -> dict[str, Any]:
         if not snapshot.usable or snapshot.pokedex is None or not snapshot.party:
@@ -95,15 +111,36 @@ class DexFallback:
             return best.proposal
         if self._encounter_rates(owned, national=national):
             self._check_capture(healthy, balls)
-        raise FallbackUnavailable("no unowned species with a reachable supported acquisition")
+        elif self._retired_only(owned, national=national):
+            # Nothing but this session's own retirements is left, so a replan (a new objective
+            # revision, a fresh session or a cleared file) is what can unstick the run.
+            raise FallbackUnavailable(
+                "no alternative left: every unowned species is a target this session retired; "
+                "supply an explicit objective"
+            )
+        else:
+            raise FallbackUnavailable(
+                "no unowned species with a reachable supported acquisition")
+
+    def _retired_only(self, owned, *, national) -> bool:
+        """Whether unowned candidates remain that only this session's retirements excluded."""
+        return bool(self.skipped) and bool(
+            self._encounter_rates(owned, national=national, ignoring_retired=True)
+        )
 
     def _dex_number(self, species: int, national: bool) -> int | None:
         if 1 <= species <= 151:
             return species
         return self.tables.national_dex(species) if national and self.tables is not None else None
 
-    def _available(self, species: int | None, owned: set[int]) -> bool:
-        return species is not None and species not in owned and species not in self.skipped
+    def _available(self, species: int | None, owned: set[int], method: str | None = None) -> bool:
+        """Whether ``species`` is a live candidate for ``method``, not retired by this session.
+
+        Only the pair is excluded: exhausting one acquisition path of a species leaves the others
+        (another rod, Surf, Rock Smash, an evolution) open to the ranking.
+        """
+        return (species is not None and species not in owned
+                and (species, method) not in self.skipped)
 
     @staticmethod
     def _check_capture(healthy: bool, balls: int) -> None:
@@ -131,12 +168,22 @@ class DexFallback:
         return _proposal(species, "train", {"map": map_name},
                          f"Catch species {species} at {map_name} (land).")
 
-    def _encounter_rates(self, owned, *, national=False):
+    def _encounter_rates(self, owned, *, national=False, ignoring_retired=False):
+        """Aggregate slot chances per ``(map, method, species)``.
+
+        ``ignoring_retired`` is the diagnostics-only view :meth:`_retired_only` uses: it lists the
+        candidates that exist but only this session's retirements hide, and changes no ranking.
+        """
         rates = {}
         for row in self.table:
             species = self._dex_number(row.species, national)
-            if (not self._available(species, owned) or row.method not in _METHOD_TIME
-                    or not 0 < row.probability <= 1 or not row.map):
+            if row.method not in _METHOD_TIME or not 0 < row.probability <= 1 or not row.map:
+                continue
+            if species is None or species in owned:
+                continue
+            # The candidate view drops what this session retired; the diagnostics view keeps only
+            # it, which is what tells "nothing left to try" apart from "nothing unowned".
+            if ((species, row.method) in self.skipped) != ignoring_retired:
                 continue
             key = row.map, row.method, species
             chance, _rate = rates.get(key, (0.0, None))
