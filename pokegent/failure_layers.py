@@ -8,11 +8,16 @@ already-observed decision/result signals; ``None`` means "not established", neve
 A missing prerequisite or an off-route model pick is only named when the producer supplied that
 fact.  In particular, an absent ``offered`` flag cannot prove an option was filtered, and an
 absent selected option cannot blame a model.
+
+Model blame is a positive claim, never the remainder of a failed episode: it additionally needs a
+fresh valid observation/scene, an admitted frame option membership and an independent fact that the
+selected option does not serve the objective.  Two equally legal routes stay
+:attr:`FailureLayer.UNKNOWN`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -119,6 +124,90 @@ _STATUSES = {"applied", "rejected", "interrupted", "timed_out", "uncertain"}
 _GROUP_KEYS = ("signals", "observed", "expected", "selection", "result")
 _MISSING = object()
 
+#: Option-fact spellings that already prove the selected option does not serve the active
+#: objective.  They are the producer's own vocabulary (``OBJECTIVE_RELATION_NOT_SERVING`` and the
+#: navigation adapter's ``route_relation``), so the classifier only has to recognize them.  Any
+#: other spelling is unknown, never proof of a wrong choice.
+_NOT_SERVING_RELATIONS = {
+    "does_not_serve_current_objective",
+    "does not serve current objective",
+    "not_serving",
+    "not serving",
+}
+_OFF_ROUTE_RELATIONS = {
+    "off_route",
+    "off route",
+    "unreachable",
+    "not_next_route_step",
+    "not next route step",
+}
+
+#: Aliases that name one and the same producer fact.  A restatement inside two groups must agree;
+#: two different spellings that disagree are a contradiction, not an overwrite.
+_SAME_FACT = {
+    "observation_valid": "observation_valid",
+    "snapshot_valid": "observation_valid",
+    "valid_observation": "observation_valid",
+    "scene_recognized": "scene_recognized",
+    "scene_known": "scene_recognized",
+    "recognized_scene": "scene_recognized",
+    "expected_legal": "expected_legal",
+    "legal_expected": "expected_legal",
+    "offered": "offered",
+    "option_offered": "offered",
+    "expected_option_offered": "offered",
+    "expected_option_id": "expected_option_id",
+    "expected_option": "expected_option_id",
+    "selected_option_id": "selected_option_id",
+    "selected_option": "selected_option_id",
+    "chosen_option_id": "selected_option_id",
+    "offered_option_ids": "offered_option_ids",
+    "option_ids": "offered_option_ids",
+    "prerequisite_available": "prerequisite_available",
+    "prerequisite_met": "prerequisite_available",
+    "status": "status",
+    "action_status": "status",
+    "error_code": "error_code",
+    "code": "error_code",
+    "verified_outcome": "verified_outcome",
+    "outcome_verified": "verified_outcome",
+    "verified": "verified_outcome",
+    "expected_state_observed": "expected_state_observed",
+    "state_observed": "expected_state_observed",
+    "expected_observed": "expected_state_observed",
+    "stale": "stale",
+    "stale_decision": "stale",
+    "frame_stale": "stale",
+    "ambiguous": "ambiguous",
+    "force_unknown": "ambiguous",
+    "outcome": "outcome",
+    "selected_option_admitted": "selected_option_admitted",
+    "selected_in_frame": "selected_option_admitted",
+    "choice_in_frame": "selected_option_admitted",
+    "frame_membership_proven": "selected_option_admitted",
+    "serves_objective": "serves_objective",
+    "serves_goal": "serves_objective",
+    "objective_relation": "objective_relation",
+    "selected_option_objective_relation": "objective_relation",
+    "route_relation": "route_relation",
+    "selected_option_route_relation": "route_relation",
+    "selection_reason": "selection_reason",
+    "wrong_choice_reason": "selection_reason",
+    "selection_note": "selection_reason",
+}
+
+
+def _unique(values: list[str]) -> tuple[str, ...]:
+    """Deduplicate evidence-gap names, keeping the producer's own order."""
+    return tuple(dict.fromkeys(values))
+
+
+def _contradiction(placed: Sequence[tuple[str | None, str, Any]]) -> str:
+    """Name the places that assert one fact, never the supplied values."""
+    groups = sorted({group for group, _key, _fact in placed if group is not None})
+    keys = sorted({key for _group, key, _fact in placed})
+    return "/".join([*groups, *keys]) if groups else "/".join(keys)
+
 
 def normalize_layer(value: FailureLayer | str, *, field: str = "layer") -> FailureLayer:
     """Return a canonical layer for a data-file value, without echoing a bad value."""
@@ -139,18 +228,50 @@ def normalize_layer(value: FailureLayer | str, *, field: str = "layer") -> Failu
     return layer
 
 
-def _merged(record: Mapping[str, Any]) -> dict[str, Any]:
+def _merged(record: Mapping[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """Flatten the accepted groups into one signal map, detecting contradictory producers.
+
+    Two spellings of one fact are a restatement and must agree.  Two *different* keys for the same
+    fact with different values, or one key asserted by two groups, are a contradiction: both are
+    dropped and named as an evidence gap, so a later group can never silently overwrite an earlier
+    producer.
+    """
     if not isinstance(record, Mapping):
         raise ValueError("invalid episode")
-    merged: dict[str, Any] = {}
+    placements: dict[str, list[tuple[str | None, str, Any]]] = {}
     for group in _GROUP_KEYS:
         value = record.get(group)
         if isinstance(value, Mapping):
-            merged.update(value)
+            for key, fact in value.items():
+                placements.setdefault(key, []).append((group, key, fact))
     for key, value in record.items():
         if key not in _GROUP_KEYS:
-            merged[key] = value
-    return merged
+            placements.setdefault(key, []).append((None, key, value))
+
+    groups_by_fact: dict[str, list[tuple[str, list[tuple[str | None, str, Any]]]]] = {}
+    for key, entries in placements.items():
+        groups_by_fact.setdefault(_SAME_FACT.get(key, key), []).append((key, entries))
+
+    merged: dict[str, Any] = {}
+    contradictions: list[str] = []
+    for fact, records in groups_by_fact.items():
+        if len(records) == 1:
+            key, entries = records[0]
+            values = [entry[2] for entry in entries]
+            if any(value is not values[0] for value in values):
+                contradictions.append(_contradiction(entries))
+                continue
+            merged[key] = values[0]
+            continue
+        keys = {key for key, _entries in records}
+        values = [entry[2] for _key, entries in records for entry in entries]
+        if len(keys) == 1 and not any(value is not values[0] for value in values):
+            # One key restated in several groups: still one fact.
+            merged[next(iter(keys))] = values[0]
+            continue
+        for key, entries in records:
+            contradictions.append(_contradiction(entries))
+    return merged, tuple(contradictions)
 
 
 def _value(signals: Mapping[str, Any], *names: str) -> Any:
@@ -207,6 +328,44 @@ def _identifiers(value: Any, field: str) -> tuple[str, ...] | None:
     return tuple(out)
 
 
+def _text(value: Any, field: str) -> str | None:
+    if value is _MISSING or value is None:
+        return None
+    if not isinstance(value, str) or not value or len(value) > 240:
+        raise ValueError(f"invalid signal {field}")
+    return value
+
+
+def _relation(value: Any, field: str) -> str | None:
+    """Normalize one producer relation spelling; an unlisted spelling stays ``None``."""
+    token = _text(value, field)
+    if token is None:
+        return None
+    return token.strip().casefold().replace("-", "_")
+
+
+def _wrong_choice_evidence(
+    objective_relation: str | None,
+    route_relation: str | None,
+    serves_objective: bool | None,
+    selection_reason: str | None,
+) -> str | None:
+    """Return the independent producer fact that the selected option is wrong for the objective.
+
+    Two equally legal routes both answer ``None``: a differing option id is never by itself proof
+    that the choice was wrong.
+    """
+    if objective_relation in _NOT_SERVING_RELATIONS:
+        return "objective_relation"
+    if route_relation in _OFF_ROUTE_RELATIONS:
+        return "route_relation"
+    if serves_objective is False:
+        return "serves_objective"
+    if selection_reason is not None:
+        return "selection_reason"
+    return None
+
+
 @dataclass(frozen=True)
 class Classification:
     """A deterministic, evidence-bound layer attribution."""
@@ -226,11 +385,12 @@ def classify_incident(episode: Mapping[str, Any]) -> Classification:
     """Classify one episode from producer-written signals.
 
     Accepted groups are ``signals``/``observed``/``expected``/``selection``/``result`` plus
-    top-level aliases.  Unknown or contradictory gaps produce
+    top-level aliases.  Unknown, missing or contradictory facts produce
     :attr:`FailureLayer.UNKNOWN`; they never become a guessed prerequisite, filtered option or
-    model blame.
+    model blame.  A contradictory fact is reported by the producing keys that assert it, never by
+    its value.
     """
-    signals = _merged(episode)
+    signals, contradictions = _merged(episode)
     observation = _boolean(
         _value(signals, "observation_valid", "snapshot_valid", "valid_observation"),
         "observation_valid",
@@ -274,8 +434,38 @@ def classify_incident(episode: Mapping[str, Any]) -> Classification:
     )
     ambiguous = _boolean(_value(signals, "ambiguous", "force_unknown"), "ambiguous")
     outcome = _identifier(_value(signals, "outcome"), "outcome")
+    frame_admitted = _boolean(
+        _value(
+            signals,
+            "selected_option_admitted",
+            "selected_in_frame",
+            "choice_in_frame",
+            "frame_membership_proven",
+        ),
+        "selected_option_admitted",
+    )
+    serves_objective = _boolean(
+        _value(signals, "serves_objective", "serves_goal"),
+        "selected_option_serves_objective",
+    )
+    objective_relation = _relation(
+        _value(signals, "objective_relation", "selected_option_objective_relation"),
+        "objective_relation",
+    )
+    route_relation = _relation(
+        _value(signals, "route_relation", "selected_option_route_relation"),
+        "route_relation",
+    )
+    selection_reason = _text(
+        _value(signals, "selection_reason", "wrong_choice_reason", "selection_note"),
+        "selection_reason",
+    )
 
-    gaps = []
+    wrong_choice_evidence = _wrong_choice_evidence(
+        objective_relation, route_relation, serves_objective, selection_reason
+    )
+
+    gaps = list(contradictions)
     for field, value in (
         ("observation_valid", observation),
         ("scene_recognized", scene),
@@ -317,19 +507,34 @@ def classify_incident(episode: Mapping[str, Any]) -> Classification:
         candidates.add(FailureLayer.OPTION)
 
     model_wrong = bool(
-        observation is not False
-        and scene is not False
-        and stale is not True
+        observation is True
+        and scene is True
+        and stale is False
         and expected_legal is True
         and offered is True
         and expected_option is not None
         and selected_option is not None
         and selected_option != expected_option
-        and (offered_ids is None or selected_option in offered_ids)
+        and offered_ids is not None
+        and expected_option in offered_ids
+        and selected_option in offered_ids
+        and frame_admitted is True
+        and wrong_choice_evidence is not None
     )
     if model_wrong:
         candidates.add(FailureLayer.MODEL)
-
+    elif (
+        wrong_choice_evidence is None
+        and selection_reason is None
+        and offered is not False
+        and expected_option is not None
+        and selected_option is not None
+        and selected_option != expected_option
+        and frame_admitted is True
+    ):
+        # The episode is a legal-but-differing pick with no independent wrong-choice fact yet;
+        # two equally legal routes stay unknown instead of becoming model blame.
+        gaps.append("wrong_choice_evidence")
     verification_failed = bool(
         (state_observed is True and verified is False)
         or (state_observed is True and status in {"interrupted", "timed_out", "uncertain"})
@@ -359,21 +564,22 @@ def classify_incident(episode: Mapping[str, Any]) -> Classification:
         )
     )
 
-    if ambiguous is True:
+    if ambiguous is True or contradictions:
         ordered = tuple(layer for layer in _PRECEDENCE if layer in candidates)
         return Classification(
             FailureLayer.UNKNOWN,
             ordered,
             ordered,
-            tuple(gaps),
+            _unique(gaps),
         )
 
     if not candidates:
         if successful and outcome in (None, "success"):
-            return Classification(FailureLayer.NONE, (), (), tuple(gaps))
-        return Classification(FailureLayer.UNKNOWN, (), (), tuple(gaps))
+            return Classification(FailureLayer.NONE, (), (), _unique(gaps))
+        return Classification(FailureLayer.UNKNOWN, (), (), _unique(gaps))
 
     ordered = tuple(layer for layer in _PRECEDENCE if layer in candidates)
+    gaps = _unique(gaps)
     primary = ordered[0]
     secondary = tuple(layer for layer in ordered[1:] if layer is not primary)
-    return Classification(primary, secondary, ordered, tuple(gaps))
+    return Classification(primary, secondary, ordered, gaps)

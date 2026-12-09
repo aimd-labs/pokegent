@@ -15,7 +15,7 @@ invalidated or preceded the attempted action:
 | `scene_recognition` | The observation is usable but no supported scene/owner claims it. |
 | `option_missing_or_filtered` | A proven-legal expected action was not offered by the frame. |
 | `prerequisite_unavailable` | A producer-proven badge, carrier, item or story prerequisite is absent. |
-| `model_choice_wrong` | A valid frame offered the expected action and the selected legal option differed. |
+| `model_choice_wrong` | A fresh valid frame admitted the selected option and an independent producer fact (`objective_relation`, `route_relation`, `serves_objective` or `selection_reason`) proves that option serves no objective. |
 | `executor_or_transition` | The action/transition did not execute, complete or reach the expected state. |
 | `outcome_verification` | The expected state was observed (or the action applied) but verification failed. |
 | `timing_stale` | A stale frame, scene change, busy scene or old decision invalidated the attempt. |
@@ -24,9 +24,14 @@ invalidated or preceded the attempted action:
 
 The classifier reuses `ErrorCode`, option `Legality` and producer facts. It never reads RAM,
 saves, model responses or logs. A missing boolean means **unknown**, never absence. Option
-filtering requires `expected_legal: true`; model blame requires a selected and offered option.
-Explicit ambiguity forces `unknown_or_ambiguous`. When several facts are present, the lower layer
-in the table wins and the others remain secondary candidates.
+filtering requires `expected_legal: true`; model blame requires a positive `observation_valid: true`,
+`scene_recognized: true` and `stale: false`, an offered frame that contains both the expected and
+the selected option, `selected_option_admitted: true`, and one independent fact that the selected
+option does not serve the objective. A differing option id alone is not model blame: two equally
+legal routes stay `unknown_or_ambiguous` and record the `wrong_choice_evidence` gap. Explicit
+ambiguity, and any contradictory producer signal, force `unknown_or_ambiguous`; a contradiction is
+reported by the keys that assert it and never resolved by group order. When several facts are
+present, the lower layer in the table wins and the others remain secondary candidates.
 
 ## Scenario inventory
 

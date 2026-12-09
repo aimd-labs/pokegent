@@ -12,7 +12,7 @@ failure_layers:
   scene_recognition: The observation is usable but no supported scene/owner claims it.
   option_missing_or_filtered: The expected legal action was not offered by the current frame.
   prerequisite_unavailable: A producer-proven badge, carrier, item or story prerequisite is absent.
-  model_choice_wrong: A valid frame offered the expected action, but the selected legal option differed.
+  model_choice_wrong: A fresh valid frame admitted the selected option and an independent producer fact proves that option serves no objective.
   executor_or_transition: The action/transition did not execute, complete or reach the expected state.
   outcome_verification: The expected state was observed (or the action applied) but the verifier did not accept it.
   timing_stale: A stale frame, scene change, busy scene or old decision invalidated the attempt.
@@ -645,12 +645,14 @@ scenarios:
     - 'warp:1:3:1'
     - 'warp:1:59:3'
     selected_option_id: 'warp:1:3:1'
+    selected_option_admitted: true
     prerequisite_available: true
     status: null
     error_code: null
     verified_outcome: null
     expected_state_observed: null
     stale: false
+    objective_relation: does_not_serve_current_objective
   primary_layer: model_choice_wrong
   evidence:
   - kind: static_inspection
@@ -664,8 +666,10 @@ scenarios:
     commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
   notes: >-
     This is a classification control, not a gameplay failure: the hybrid veto replaced
-    the off-route legal pick and sent no wrong input. A missing selected option would
-    remain unknown, never automatic model blame.
+    the off-route legal pick and sent no wrong input. Model blame needs the frame's own
+    ``objective_relation`` fact for the selected option plus an admitted membership; a
+    differing but proven-legal option id, a missing selected option or a second equally
+    legal route all stay ``unknown_or_ambiguous``, never automatic model blame.
 - id: success.menu.party_exit
   title: Party-exit prompt offers both legal answers from current evidence
   issue: null

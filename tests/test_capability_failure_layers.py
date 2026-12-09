@@ -28,7 +28,12 @@ COMPATIBILITY = ROOT / "docs/capabilities/compatibility.yaml"
 
 
 def signals(**overrides):
-    """A complete successful decision, overridden by the case under test."""
+    """A complete successful decision, overridden by the case under test.
+
+    The base names only producer facts: the frame offered the expected option, the option was
+    admitted from that frame and the objective state was observed.  Whether the *selected* option
+    serves the objective is deliberately absent, so a differing pick cannot become model blame.
+    """
     base = {
         "observation_valid": True,
         "scene_recognized": True,
@@ -37,13 +42,26 @@ def signals(**overrides):
         "offered": True,
         "offered_option_ids": ["walk"],
         "selected_option_id": "walk",
+        "selected_option_admitted": True,
         "prerequisite_available": True,
         "status": "applied",
         "verified_outcome": True,
         "expected_state_observed": True,
+        "stale": False,
     }
     base.update(overrides)
     return base
+
+
+def wrong_choice(**overrides):
+    """An admitted off-route pick with an independent producer fact that it serves no objective."""
+    base = {
+        "selected_option_id": "walk_around",
+        "offered_option_ids": ["walk", "walk_around"],
+        "objective_relation": "does_not_serve_current_objective",
+    }
+    base.update(overrides)
+    return signals(**base)
 
 
 @pytest.mark.parametrize(
@@ -74,10 +92,7 @@ def signals(**overrides):
                 expected_state_observed=None,
             ),
         ),
-        (
-            FailureLayer.MODEL,
-            signals(selected_option_id="walk_back", offered_option_ids=["walk", "walk_back"]),
-        ),
+        (FailureLayer.MODEL, wrong_choice()),
         (
             FailureLayer.EXECUTOR,
             signals(
@@ -143,6 +158,89 @@ def test_missing_selection_is_not_automatic_model_blame():
     result = classify_incident(signals(selected_option_id=None))
     assert result.primary is FailureLayer.UNKNOWN
     assert "selected_option_id" in result.evidence_gaps
+
+
+def test_two_equally_legal_alternatives_are_never_model_blame():
+    """A differing but proven-legal option is not evidence that the choice was wrong."""
+    result = classify_incident(
+        signals(selected_option_id="walk_around", offered_option_ids=["walk", "walk_around"])
+    )
+    assert result.primary is FailureLayer.UNKNOWN
+    assert "wrong_choice_evidence" in result.evidence_gaps
+    assert FailureLayer.MODEL not in result.candidates
+
+
+def test_model_blame_requires_an_independent_wrong_choice_fact():
+    result = classify_incident(
+        signals(
+            selected_option_id="walk_around",
+            offered_option_ids=["walk", "walk_around"],
+            serves_objective=False,
+        )
+    )
+    assert result.primary is FailureLayer.MODEL
+
+
+def test_an_unproven_fact_never_supports_model_blame():
+    """Missing/stale/unknown signals stay UNKNOWN instead of becoming a heuristic blame."""
+    proven = {
+        "selected_option_id": "walk_around",
+        "offered_option_ids": ["walk", "walk_around"],
+        "objective_relation": "does_not_serve_current_objective",
+    }
+    for fact in ("observation_valid", "scene_recognized", "stale", "offered_option_ids"):
+        result = classify_incident(signals(**{**proven, fact: None}))
+        assert result.primary is FailureLayer.UNKNOWN, fact
+        assert FailureLayer.MODEL not in result.candidates, fact
+    result = classify_incident(signals(**{**proven, "selected_option_admitted": None}))
+    assert result.primary is FailureLayer.UNKNOWN
+    assert "wrong_choice_evidence" not in result.evidence_gaps
+
+
+def test_a_selected_option_outside_the_offered_frame_is_never_model_blame():
+    result = classify_incident(
+        signals(
+            selected_option_id="walk_around",
+            offered_option_ids=["walk"],
+            objective_relation="does_not_serve_current_objective",
+        )
+    )
+    assert result.primary is FailureLayer.UNKNOWN
+    assert FailureLayer.MODEL not in result.candidates
+
+
+def test_a_contradictory_producer_fact_is_dropped_and_named_instead_of_overwritten():
+    result = classify_incident(
+        {
+            "signals": {"observation_valid": True, "scene_recognized": True},
+            "observed": {"snapshot_valid": False},
+        }
+    )
+    assert result.primary is FailureLayer.UNKNOWN
+    assert "signals/observation_valid" in result.evidence_gaps
+    assert "observed/snapshot_valid" in result.evidence_gaps
+    assert "observation_valid" in result.evidence_gaps
+
+
+def test_two_producers_may_not_assert_one_fact_in_contradiction():
+    result = classify_incident(
+        {
+            "signals": {"expected_legal": True, "offered": False},
+            "expected": {"legal_expected": False},
+        }
+    )
+    assert result.primary is FailureLayer.UNKNOWN
+    assert "signals/expected_legal" in result.evidence_gaps
+    assert "expected/legal_expected" in result.evidence_gaps
+    assert "expected_legal" in result.evidence_gaps
+
+
+def test_restating_one_fact_in_two_groups_is_not_a_contradiction():
+    result = classify_incident(
+        {"signals": {"stale": False}, "result": {"stale": False}, **signals()}
+    )
+    assert result.primary is FailureLayer.NONE
+    assert result.evidence_gaps == ()
 
 
 def test_secondary_layer_is_exposed_without_changing_the_primary():
