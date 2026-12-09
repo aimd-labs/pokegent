@@ -142,10 +142,18 @@ RECOVERY_REASON_MAP_CYCLE = "map_cycle"
 RECOVERY_REASON_EMULATOR = "emulator_failure"
 RECOVERY_REASON_UNKNOWN_SCENE = "scene_unknown"
 RECOVERY_REASON_UNSUPPORTED = "prompt_unsupported"
+RECOVERY_REASON_DECISION_LIMIT = "decision_limit"
+RECOVERY_REASON_OPTION_LOOP = "option_loop"
+RECOVERY_REASON_ALTERNATING = "alternating_without_progress"
+RECOVERY_REASON_EXIT_CYCLE = "exit_cycle"
+RECOVERY_REASON_RECOVERY_EXHAUSTED = "recovery_window_exhausted"
+RECOVERY_REASON_NO_BUILDER = "no_builder"
+RECOVERY_REASON_OBJECTIVE_REVIEW = "objective_review"
+RECOVERY_REASON_UNKNOWN = "unknown"
 
 
-def _blocked_path_reason(kind: EscalationKind, scene_id: str | None, details: Mapping) -> str:
-    """Typed recovery reason for an escalation: an explicit reason wins, then the kind."""
+def _blocked_path_reason(kind: EscalationKind, details: Mapping) -> str:
+    """Typed recovery reason for an escalation: an explicit observation wins, then the kind."""
     explicit = details.get("recovery_reason")
     if isinstance(explicit, str) and explicit:
         return explicit
@@ -159,9 +167,13 @@ def _blocked_path_reason(kind: EscalationKind, scene_id: str | None, details: Ma
         return RECOVERY_REASON_UNKNOWN_SCENE
     if kind is EscalationKind.UNSUPPORTED_SCENE or kind is EscalationKind.ESCALATE_SCENE:
         return RECOVERY_REASON_UNSUPPORTED
-    if scene_id is not None and scene_id.startswith("field."):
-        return RECOVERY_REASON_BLOCKED
-    return "no_legal_option"
+    if kind is EscalationKind.NO_BUILDER:
+        return RECOVERY_REASON_NO_BUILDER
+    if kind is EscalationKind.NO_LEGAL_OPTION:
+        return "no_legal_option"
+    if kind is EscalationKind.OBJECTIVE_REVIEW:
+        return RECOVERY_REASON_OBJECTIVE_REVIEW
+    return RECOVERY_REASON_UNKNOWN
 
 
 def _executor_args_key(option) -> tuple:
@@ -1128,6 +1140,23 @@ class Runner:
         if callable(notify):
             notify()
 
+    def _no_progress_recovery_reason(self, reason: str) -> str:
+        """Classify a bounded no-progress verdict by the detector evidence it observed."""
+        if reason == "agent recovery window exhausted":
+            return RECOVERY_REASON_RECOVERY_EXHAUSTED
+        if reason.startswith("decision_limit:"):
+            return RECOVERY_REASON_DECISION_LIMIT
+        if reason.startswith("option_loop:"):
+            return (RECOVERY_REASON_MAP_CYCLE if self._progress.map_cycle_proven(reason)
+                    else RECOVERY_REASON_OPTION_LOOP)
+        if reason.startswith("alternating_without_progress:"):
+            return (RECOVERY_REASON_MAP_CYCLE if self._progress.map_cycle_proven(reason)
+                    else RECOVERY_REASON_ALTERNATING)
+        if reason.startswith("exit_cycle:"):
+            return (RECOVERY_REASON_MAP_CYCLE if self._progress.map_cycle_proven(reason)
+                    else RECOVERY_REASON_EXIT_CYCLE)
+        return RECOVERY_REASON_UNKNOWN
+
     def _report_no_progress(self, reason: str, frame: DecisionFrame | None) -> RunStatus | None:
         """Report a detector verdict, then escalate through the bounded hybrid recovery gate."""
         scene_id = frame.scene_id if frame is not None else None
@@ -1136,9 +1165,9 @@ class Runner:
             "reason": reason,
             "decisions_since_progress": self._progress.decisions_since_progress,
             "last_progress_iteration": self._progress.last_progress_iteration,
-            # Verified detector verdicts are the typed reasons of issue #133: the loop guards
-            # already prove the closed return, so the verdict names the map cycle itself.
-            "recovery_reason": RECOVERY_REASON_MAP_CYCLE,
+            # The typed reason names the detector's actual observation (issue #133), never an
+            # inferred cause: only loop evidence with two exact maps is a map cycle.
+            "recovery_reason": self._no_progress_recovery_reason(reason),
             **self._objective_ids(),
         }
         self._stop_reason_override = ("no_progress", {"reason": reason, **details})
@@ -1423,20 +1452,25 @@ class Runner:
             return None
         self._no_options_streak = 0
         reasons = bounded_pause_reasons(frame)
+        blocked_route = frame.context.get("blocked_route")
+        details = {
+            "diagnostics": [
+                {
+                    "id": o.id,
+                    "legality": o.legality.value,
+                    **({"reason": o.facts["reason"]} if "reason" in o.facts else {}),
+                }
+                for o in frame.diagnostics
+            ]
+        }
+        if isinstance(blocked_route, str) and blocked_route:
+            # A field no-options frame is only a blocked path when the builder observed one.
+            details["recovery_reason"] = RECOVERY_REASON_BLOCKED
         return self._escalate(
             EscalationKind.NO_LEGAL_OPTION,
             frame.scene_id,
             ErrorCode.E_NO_LEGAL_OPTION,
-            {
-                "diagnostics": [
-                    {
-                        "id": o.id,
-                        "legality": o.legality.value,
-                        **({"reason": o.facts["reason"]} if "reason" in o.facts else {}),
-                    }
-                    for o in frame.diagnostics
-                ]
-            },
+            details,
             pause_details={"reasons": list(reasons)} if reasons else None,
         )
 
@@ -2832,7 +2866,7 @@ class Runner:
         self.coverage.escalated(scene_id or "scene.unknown")
         # Every escalation the sink answers names its typed recovery reason (issue #133): a
         # recorded failure recovers or pauses with a clear reason instead of an untyped kind.
-        details = {**details, "recovery_reason": _blocked_path_reason(kind, scene_id, details)}
+        details = {**details, "recovery_reason": _blocked_path_reason(kind, details)}
         self._emit(
             EventType.ESCALATION_REQUESTED,
             scene_id=scene_id,
