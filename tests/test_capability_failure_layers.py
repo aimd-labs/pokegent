@@ -209,6 +209,45 @@ def test_a_selected_option_outside_the_offered_frame_is_never_model_blame():
     assert FailureLayer.MODEL not in result.candidates
 
 
+@pytest.mark.parametrize(
+    "note",
+    ["routine tie-break between two valid exits", "the selected option serves the objective"],
+)
+def test_a_selection_note_alone_never_supports_model_blame(note):
+    result = classify_incident(
+        signals(
+            selected_option_id="walk_around",
+            offered_option_ids=["walk", "walk_around"],
+            selection_reason=note,
+        )
+    )
+    assert result.primary is FailureLayer.UNKNOWN
+    assert FailureLayer.MODEL not in result.candidates
+    assert "wrong_choice_evidence" in result.evidence_gaps
+
+
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        {"route_relation": "off route", "serves_objective": True},
+        {
+            "route_relation": "on route",
+            "objective_relation": "does_not_serve_current_objective",
+        },
+    ],
+)
+def test_conflicting_positive_and_negative_route_facts_stay_unknown(conflict):
+    result = classify_incident(
+        signals(
+            selected_option_id="walk_around",
+            offered_option_ids=["walk", "walk_around"],
+            **conflict,
+        )
+    )
+    assert result.primary is FailureLayer.UNKNOWN
+    assert FailureLayer.MODEL not in result.candidates
+
+
 def test_a_contradictory_producer_fact_is_dropped_and_named_instead_of_overwritten():
     result = classify_incident(
         {
@@ -241,6 +280,55 @@ def test_restating_one_fact_in_two_groups_is_not_a_contradiction():
     )
     assert result.primary is FailureLayer.NONE
     assert result.evidence_gaps == ()
+
+
+def test_equal_independently_decoded_lists_are_not_a_contradiction():
+    result = classify_incident(
+        {
+            "signals": {**signals(), "offered_option_ids": ["walk", "walk_around"]},
+            "expected": {"option_ids": ["walk", "walk_around"]},
+        }
+    )
+    assert result.primary is FailureLayer.NONE
+    assert result.evidence_gaps == ()
+
+
+def test_equal_independently_decoded_strings_are_not_a_contradiction():
+    result = classify_incident(
+        {
+            "signals": {**signals(), "status": "applied"},
+            "result": {"action_status": "applied"},
+        }
+    )
+    assert result.primary is FailureLayer.NONE
+    assert result.evidence_gaps == ()
+
+
+def test_matching_boolean_aliases_are_not_a_contradiction():
+    result = classify_incident(
+        {
+            "signals": {**signals(), "observation_valid": True},
+            "observed": {"snapshot_valid": True},
+        }
+    )
+    assert result.primary is FailureLayer.NONE
+    assert result.evidence_gaps == ()
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ({"offered_option_ids": ["walk"]}, {"option_ids": ["walk", "walk_around"]}),
+        ({"status": "applied"}, {"action_status": "rejected"}),
+        ({"observation_valid": True}, {"snapshot_valid": 1}),
+    ],
+)
+def test_conflicting_or_differently_typed_alias_values_stay_a_contradiction(first, second):
+    result = classify_incident(
+        {"signals": {**signals(), **first}, "observed": second}
+    )
+    assert result.primary is FailureLayer.UNKNOWN
+    assert result.evidence_gaps
 
 
 def test_secondary_layer_is_exposed_without_changing_the_primary():

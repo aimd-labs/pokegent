@@ -141,6 +141,16 @@ _OFF_ROUTE_RELATIONS = {
     "not_next_route_step",
     "not next route step",
 }
+_SERVING_RELATIONS = {
+    "on_route",
+    "on route",
+    "next_route_step",
+    "next route step",
+    "serves_objective",
+    "serves objective",
+    "serves_current_objective",
+    "serves current objective",
+}
 
 #: Aliases that name one and the same producer fact.  A restatement inside two groups must agree;
 #: two different spellings that disagree are a contradiction, not an overwrite.
@@ -202,6 +212,25 @@ def _unique(values: list[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(values))
 
 
+def _same_value(left: Any, right: Any) -> bool:
+    """Compare signal values by type and content, not object identity.
+
+    Independently decoded JSON values can be equal without being the same object.  An exact type
+    check keeps ``True`` from matching ``1`` even though ``bool`` subclasses ``int``.
+    """
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, Mapping):
+        return left.keys() == right.keys() and all(
+            _same_value(left[key], right[key]) for key in left
+        )
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(
+            _same_value(first, second) for first, second in zip(left, right)
+        )
+    return left == right
+
+
 def _contradiction(placed: Sequence[tuple[str | None, str, Any]]) -> str:
     """Name the places that assert one fact, never the supplied values."""
     groups = sorted({group for group, _key, _fact in placed if group is not None})
@@ -231,10 +260,10 @@ def normalize_layer(value: FailureLayer | str, *, field: str = "layer") -> Failu
 def _merged(record: Mapping[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]:
     """Flatten the accepted groups into one signal map, detecting contradictory producers.
 
-    Two spellings of one fact are a restatement and must agree.  Two *different* keys for the same
-    fact with different values, or one key asserted by two groups, are a contradiction: both are
-    dropped and named as an evidence gap, so a later group can never silently overwrite an earlier
-    producer.
+    Two spellings of one fact are a restatement and must agree by typed value.  Two *different*
+    keys for the same fact with different values, or one key asserted by two groups, are a
+    contradiction: both are dropped and named as an evidence gap, so a later group can never
+    silently overwrite an earlier producer.
     """
     if not isinstance(record, Mapping):
         raise ValueError("invalid episode")
@@ -255,22 +284,18 @@ def _merged(record: Mapping[str, Any]) -> tuple[dict[str, Any], tuple[str, ...]]
     merged: dict[str, Any] = {}
     contradictions: list[str] = []
     for fact, records in groups_by_fact.items():
+        entries = [entry for _key, key_entries in records for entry in key_entries]
+        values = [entry[2] for entry in entries]
+        if all(_same_value(value, values[0]) for value in values[1:]):
+            # Equal values remain one fact whether they were decoded separately, restated in
+            # several groups or named by different alias spellings.
+            merged[fact] = values[0]
+            continue
         if len(records) == 1:
-            key, entries = records[0]
-            values = [entry[2] for entry in entries]
-            if any(value is not values[0] for value in values):
-                contradictions.append(_contradiction(entries))
-                continue
-            merged[key] = values[0]
-            continue
-        keys = {key for key, _entries in records}
-        values = [entry[2] for _key, entries in records for entry in entries]
-        if len(keys) == 1 and not any(value is not values[0] for value in values):
-            # One key restated in several groups: still one fact.
-            merged[next(iter(keys))] = values[0]
-            continue
-        for key, entries in records:
             contradictions.append(_contradiction(entries))
+            continue
+        for _key, key_entries in records:
+            contradictions.append(_contradiction(key_entries))
     return merged, tuple(contradictions)
 
 
@@ -353,17 +378,30 @@ def _wrong_choice_evidence(
     """Return the independent producer fact that the selected option is wrong for the objective.
 
     Two equally legal routes both answer ``None``: a differing option id is never by itself proof
-    that the choice was wrong.
+    that the choice was wrong.  A neutral or positive note is not evidence, and a positive route
+    fact that conflicts with the negative one leaves the question unresolved.
     """
+    negative: list[str] = []
+    positive: list[str] = []
     if objective_relation in _NOT_SERVING_RELATIONS:
-        return "objective_relation"
+        negative.append("objective_relation")
+    elif objective_relation in _SERVING_RELATIONS:
+        positive.append("objective_relation")
     if route_relation in _OFF_ROUTE_RELATIONS:
-        return "route_relation"
+        negative.append("route_relation")
+    elif route_relation in _SERVING_RELATIONS:
+        positive.append("route_relation")
     if serves_objective is False:
-        return "serves_objective"
-    if selection_reason is not None:
-        return "selection_reason"
-    return None
+        negative.append("serves_objective")
+    elif serves_objective is True:
+        positive.append("serves_objective")
+    if selection_reason in _NOT_SERVING_RELATIONS | _OFF_ROUTE_RELATIONS:
+        negative.append("selection_reason")
+    elif selection_reason in _SERVING_RELATIONS:
+        positive.append("selection_reason")
+    # Only an explicit negative fact with no conflicting positive fact is independent evidence;
+    # a neutral note, a positive reason or disagreeing route facts do not blame the model.
+    return negative[0] if negative and not positive else None
 
 
 @dataclass(frozen=True)
@@ -456,7 +494,7 @@ def classify_incident(episode: Mapping[str, Any]) -> Classification:
         _value(signals, "route_relation", "selected_option_route_relation"),
         "route_relation",
     )
-    selection_reason = _text(
+    selection_reason = _relation(
         _value(signals, "selection_reason", "wrong_choice_reason", "selection_note"),
         "selection_reason",
     )
@@ -525,7 +563,6 @@ def classify_incident(episode: Mapping[str, Any]) -> Classification:
         candidates.add(FailureLayer.MODEL)
     elif (
         wrong_choice_evidence is None
-        and selection_reason is None
         and offered is not False
         and expected_option is not None
         and selected_option is not None
