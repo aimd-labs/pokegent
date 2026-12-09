@@ -3261,6 +3261,14 @@ class FieldBuilder:
                 dest_warp=info["dest_warp"],
                 dynamic=info["dest"] is None,
             )
+            # Carry the door tile so a consumer can prove a *target-specific* geometry fact
+            # (e.g. the boulder exit plan's relaxed-route control) instead of guessing from
+            # proximity to "any door".  Without the exact tile the gate predicate stays
+            # unprovable and the exit is left legal (absence is unknown, not proof).
+            at = target.at
+            if at is not None:
+                t["x"] = at[0]
+                t["y"] = at[1]
             facts["destination"] = info["dest_name"]
             facts["trigger"] = info["trigger"]
         elif target.kind == "edge":
