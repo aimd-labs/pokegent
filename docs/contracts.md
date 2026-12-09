@@ -145,8 +145,10 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
     and `E_POSTCONDITION_NOT_MET` keep their existing counters, keys and shapes.
     Additive (#133): every bounded no-progress verdict carries a typed `recovery_reason` in its
     `progress.stuck` details, escalation details and `summary.stop_details`: `map_cycle` only
-    when loop evidence shows two exact maps; otherwise the observed detector kind
-    (`decision_limit`, `option_loop`, `alternating_without_progress`, `exit_cycle`). Hybrid
+    when loop evidence shows an observed departure and a return to the same exact map within
+    the detector's claimed recurring interval (unknown identities cannot bridge the proof);
+    otherwise the observed detector kind (`decision_limit`, `option_loop`,
+    `alternating_without_progress`, `exit_cycle`). Hybrid
     agent-window exhaustion is `recovery_window_exhausted`, the exhausted per-option attempt
     guard is `no_effect_action`, a repeated permanent rejection names its error code
     (`rejected_choice`, or `emulator_failure` when the code is `E_EMULATOR`),

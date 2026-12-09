@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter, deque
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 INEFFECTIVE_OPTION_LIMIT = 3
@@ -325,21 +325,52 @@ class ProgressMonitor:
         return (f"option_loop:options={len(distinct_options)},"
                 f"sigs={len(distinct_sigs)},returns={returns},window={self._capacity}")
 
+    @staticmethod
+    def _has_map_return(
+        entries: Iterable[tuple[str, str, tuple[int, int] | None]],
+    ) -> bool:
+        """True when one contiguous run of exact maps leaves a map and returns to it.
+
+        A set of ``>1`` map identities is not enough: a one-way ``A -> B`` transition followed
+        by a long ``B``-only loop also sees two maps.  Unknown identities split the evidence, so
+        they can never bridge a departure and return into a cycle proof.
+        """
+        def closed(keys: list[tuple[int, int]]) -> bool:
+            compact: list[tuple[int, int]] = []
+            for key in keys:
+                if not compact or compact[-1] != key:
+                    compact.append(key)
+            first: dict[tuple[int, int], int] = {}
+            last: dict[tuple[int, int], int] = {}
+            for index, key in enumerate(compact):
+                first.setdefault(key, index)
+                last[key] = index
+            return any(last[key] - first[key] >= 2 for key in first)
+
+        run: list[tuple[int, int]] = []
+        for _, _, key in entries:
+            if key is None:
+                if closed(run):
+                    return True
+                run = []
+            else:
+                run.append(key)
+        return closed(run)
+
     def map_cycle_proven(self, reason: str | None) -> bool:
-        """True only when the matching detector evidence carries two exact maps.
+        """True only when the matching detector evidence shows a departure and return.
 
         ``option_loop`` and ``alternating_without_progress`` can repeat choices on one map
-        (menus, same-map edge hops); only the stored map identities distinguish a real
-        map cycle.  ``exit_cycle`` already requires the two-map block shape.
+        (menus, same-map edge hops) or cross one way into a new map and never return; only a
+        verified return to the same exact map distinguishes a real map cycle.  ``exit_cycle``
+        already requires the two-map block shape.
         """
         if not isinstance(reason, str):
             return False
         if reason.startswith("option_loop:"):
-            maps = {key for _, _, key in self._window if key is not None}
-            return len(maps) > 1
+            return self._has_map_return(self._window)
         if reason.startswith("alternating_without_progress:"):
-            maps = {key for _, _, key in self._hop_window if key is not None}
-            return len(maps) > 1
+            return self._has_map_return(self._hop_window)
         if reason.startswith("exit_cycle:"):
             maps = {key for _, _, key in self._cycle_window if key is not None}
             return len(maps) == 2

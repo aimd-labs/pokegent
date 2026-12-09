@@ -208,6 +208,47 @@ def test_option_loop_is_map_cycle_only_with_two_map_evidence(map_keys, expected)
     assert runner._stop_reason_override[1]["recovery_reason"] == expected
 
 
+def _option_loop_with_maps(map_keys):
+    """Feed a closed option loop with one explicit observed map identity per decision."""
+    monitor = ProgressMonitor(8, now=0.0, loop_window=4, loop_min_cycles=2)
+    for index, map_key in enumerate(map_keys):
+        signature = "SA" if index % 2 == 0 else "SB"
+        monitor.observe(signature, now=float(index), iteration=index, map_key=map_key)
+        monitor.note_decision(
+            verified=True, option_id="walk:a" if index % 2 == 0 else "walk:b")
+    reason = monitor.loop_reason()
+    assert reason is not None and reason.startswith("option_loop:")
+    return monitor, reason
+
+
+@pytest.mark.parametrize(
+    ("map_keys", "expected"),
+    [
+        # One-way A -> B, then a long B-only option loop: two identities, never a return.
+        (((0, 0), (0, 0), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1), (0, 1)),
+         "option_loop"),
+        # An observed departure to B and a verified return to A is a real map cycle.
+        (((0, 0), (0, 0), (0, 1), (0, 1), (0, 0), (0, 0), (0, 1), (0, 1)),
+         "map_cycle"),
+        # Unknown identities split the evidence instead of bridging a cycle proof.
+        (((0, 0), None, (0, 1), None, (0, 0), None, (0, 1), None),
+         "option_loop"),
+    ],
+)
+def test_option_loop_map_cycle_requires_a_verified_return(map_keys, expected):
+    monitor, reason = _option_loop_with_maps(map_keys)
+    events = MemoryEventLog("synthetic")
+    runner = _escalation_runner(events, PauseOnEscalation())
+    runner._progress = monitor
+    frame = _Perceiver().perceive("d1").frame
+    status = runner._report_no_progress(reason, frame)
+
+    assert status is not None
+    stuck = events.of_type(EventType.PROGRESS_STUCK)
+    assert stuck[-1].details["recovery_reason"] == expected
+    assert runner._stop_reason_override[1]["recovery_reason"] == expected
+
+
 # -- generic decision exhaustion and the hybrid window are not map cycles ---
 
 
