@@ -38,6 +38,7 @@ from pokegent.actions.field.boulders import BoulderWorld, Goal, NoPlan, Plan
 from pokegent.actions.field.capabilities import field_capability
 from pokegent.games.gen3.firered.maps.map_boulders import armed, boulders, puzzles
 from pokegent.games.gen3.firered.maps.map_schema import MapState
+from pokegent.goals.validate import ResolvedObjective, resolve_map
 from pokegent.navigation.routing import MapGraph
 from pokegent.navigation.serving import serves_goal
 from pokegent.options.models import OBJECTIVE_RELATION_NOT_SERVING, Legality, Option, Risk
@@ -156,6 +157,30 @@ def _exit_goals(options: list[Option], state: MapState, objective: Any) -> tuple
     return tuple(sorted(set(out)))
 
 
+def _objective_target_gn(objective: Any) -> tuple[int, int] | None:
+    """The ``(group, number)`` of the objective's target map, or ``None`` when unreadable.
+
+    Accepts both a plain ``Objective`` (whose ``target.map`` is a name resolved via
+    ``resolve_map``) and a ``ResolvedObjective`` (whose ``target``/``navigation_target`` carry
+    ``map_key``), so it matches how ``serves_goal`` reads the objective on current main.
+    """
+    resolved = objective if isinstance(objective, ResolvedObjective) else None
+    obj = resolved.objective if resolved else objective
+    if obj is None:
+        return None
+    tgt = (resolved.navigation_target or resolved.target) if resolved else obj.target
+    key = getattr(tgt, "map_key", None)
+    if isinstance(key, (list, tuple)) and len(key) == 2:
+        try:
+            return (int(key[0]), int(key[1]))
+        except (TypeError, ValueError):
+            pass
+    name = getattr(getattr(obj, "target", None), "map", None)
+    if isinstance(name, str) and name:
+        return resolve_map(name)
+    return None
+
+
 def _objective_target_xy(
     target: Mapping[str, Any], state: MapState, objective: Any
 ) -> Tile2 | None:
@@ -185,6 +210,75 @@ def depends_on(state: MapState) -> str | None:
                 if other.reveal_flag == b.hide_flag and data.holes:
                     return f"{data.name} ({data.holes[0].tile[0]}, {data.holes[0].tile[1]})"
     return None
+
+
+def _warp_serves_cross_map_goal(
+    goal: Goal, options: list[Option], state: MapState, objective: Any
+) -> bool:
+    """True when ``goal`` is a warp whose destination is the objective's cross-map target.
+
+    The Dotted Hole / Ruin Valley hole: the objective is on the map the warp leads TO (a
+    different map from where the player stands).  Only such a goal-serving warp is demoted when
+    its boulder gate is unsolvable, so unrelated warps (and same-map objectives) keep theirs.
+    """
+    if objective is None or goal.kind != "warp":
+        return False
+    target_gn = _objective_target_gn(objective)
+    ident = state.identity
+    if target_gn is None or target_gn == (ident.group, ident.number):
+        return False
+    oid = f"warp:{ident.group}:{ident.number}:{goal.key[0]}"
+    for o in options:
+        t = o.facts.get("target", {})
+        if o.id != oid or not isinstance(t, dict) or t.get("kind") != "warp":
+            continue
+        dest = t.get("dest")
+        if dest and isinstance(dest, (list, tuple)) and len(dest) == 2:
+            try:
+                return (int(dest[0]), int(dest[1])) == target_gn
+            except (TypeError, ValueError):
+                pass
+    return False
+
+
+def _demote_warp_on_unsolvable_gate(
+    goal: Goal,
+    options: list[Option],
+    state: MapState,
+    capability,
+    objective: Any,
+) -> None:
+    """Mirror the ``cut_door`` gate: a goal-serving cross-map step-warp whose boulder gate the
+    solver calls ``unsolvable`` must not stay a clean LEGAL option, or the child churns on a warp
+    that provably cannot fire (E_POSTCONDITION_NOT_MET / map_unchanged, 2600+ frames).  Demote it
+    out of the legal set until the gate clears (once the boulder plan turns solvable the warp is
+    legal again and the push-then-enter route is offered).
+    """
+    if not _warp_serves_cross_map_goal(goal, options, state, objective):
+        return
+    ident = state.identity
+    oid = f"warp:{ident.group}:{ident.number}:{goal.key[0]}"
+    for i, o in enumerate(options):
+        if o.id != oid or not o.chooseable:
+            continue
+        base = dict(o.facts)
+        base["reason"] = "boulder_gate_unsolvable"
+        base["goal_blocked"] = "unsolvable_boulder_gate"
+        base["needs"] = {"move": capability.name, "badge": capability.badge_name}
+        label = o.label or o.id
+        options[i] = o.model_copy(
+            update={
+                "legality": Legality.UNAVAILABLE,
+                "facts": base,
+                "description": (
+                    f"{label}. Not possible now: the entrance is blocked by a Strength boulder "
+                    "puzzle the engine cannot clear from here. Push the gating boulders with "
+                    f"Strength first (needs {capability.name} and the {capability.badge_name} "
+                    "Badge)."
+                )[:600],
+            }
+        )
+        return
 
 
 def boulder_options(
@@ -240,6 +334,12 @@ def boulder_options(
                     objective_relation=OBJECTIVE_RELATION_NOT_SERVING,
                 )
             out.append(_diagnostic(option_id, label, facts, Legality.UNAVAILABLE, reason))
+            # Mirror the cut_door gate: a goal-serving cross-map step-warp behind an unsolvable
+            # boulder plan must not stay a clean LEGAL warp, or the child churns pressing a door
+            # it can never cross (E_POSTCONDITION_NOT_MET / map_unchanged).  Demote it out of the
+            # legal set so the decider moves to the Strength interaction instead (Dotted Hole).
+            if result.reason == "unsolvable":
+                _demote_warp_on_unsolvable_gate(goal, options, state, capability, objective)
             continue
         facts.update(_plan_facts(result, state, by_id))
         if not capability.available:
