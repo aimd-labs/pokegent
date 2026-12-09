@@ -617,6 +617,7 @@ class BoulderWorld:
         frontier = [((), positions, mask, start)]
         best: Plan | None = None
         states = 0
+        bounded = False
         for depth in range(MAX_DEPTH + 1):
             nxt = []
             for trail, pos, msk, node in frontier:
@@ -630,8 +631,7 @@ class BoulderWorld:
                     if best is None or plan.cost < best.cost:
                         best = plan
                     continue
-                if depth == MAX_DEPTH:
-                    continue
+                bounded |= last.reason == "bound"
                 for sw in self.switches:
                     if (
                         not sw.opens
@@ -639,11 +639,15 @@ class BoulderWorld:
                         or goal == Goal("switch", sw.tile)
                     ):
                         continue
+                    if depth == MAX_DEPTH:
+                        bounded = True
+                        break
                     sub = self.solve(
                         Goal("switch", sw.tile), positions=pos, mask=msk, start=node, compose=False
                     )
                     states += sub.states
                     if not isinstance(sub, Plan):
+                        bounded |= sub.reason == "bound"
                         continue
                     pos2, msk2, node2 = self._apply(pos, msk, sub, node)
                     nxt.append(((*trail, *sub.pushes), pos2, msk2, node2 or node))
@@ -652,7 +656,7 @@ class BoulderWorld:
             frontier = nxt
             if not frontier:
                 break
-        return NoPlan(goal, "unsolvable", states)
+        return NoPlan(goal, "bound" if bounded else "unsolvable", states)
 
     def _opened(self, mask: int) -> set[Tile]:
         return {s.tile for i, s in enumerate(self.switches) if mask >> i & 1}
@@ -689,6 +693,7 @@ class BoulderWorld:
         heap = [(0, counter, positions, mask, start, ())]
         seen: dict[tuple, int] = {}
         expanded = 0
+        bounded = False
         while heap:
             g, _, pos, msk, node, trail = heapq.heappop(heap)
             region = self.region(msk, pos, node)
@@ -703,8 +708,6 @@ class BoulderWorld:
             expanded += 1
             if expanded > EXIT_STATES:
                 return NoPlan(goal, "bound", expanded)
-            if len(trail) >= MAX_EXIT_PUSHES:
-                continue
             for i, d, new_code, stand, effect in self.pushes(msk, pos, region):
                 x, y = self.tile(pos[i])
                 vx, vy = K.VECTOR[d]
@@ -726,13 +729,16 @@ class BoulderWorld:
                         continue
                     new_pos = tuple(resets.get(j, q) for j, q in enumerate(new_pos))
                 new_mask = self._opened_after(msk, dst) if effect == "switch" else msk
+                if len(trail) >= MAX_EXIT_PUSHES:
+                    bounded = True
+                    break
                 counter += 1
                 heapq.heappush(
                     heap,
                     (g + region.dist[stand] + 1, counter, new_pos, new_mask,
                      (x, y, stand[2]), (*trail, step)),
                 )
-        return NoPlan(goal, "unsolvable", expanded)
+        return NoPlan(goal, "bound" if bounded else "unsolvable", expanded)
 
     def _with_unlocks(self, plan: Plan, positions, mask, start) -> Plan:
         before = self.exits_reachable(positions, mask, start)
