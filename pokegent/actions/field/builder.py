@@ -956,13 +956,13 @@ class FieldBuilder:
         options += self._coord_trigger_options(
             ctx, state, nav, search, signature, objective, resolved, navigation_plan
         )
-        if needs_cut or cut_step is not None:
-            options = [o for o in options if o.facts.get("obstacle") != "boulder"]
-        else:
-            options += boulder_options(
-                self.plans, snapshot=snap, state=state, options=options,
-                objective=resolved or objective, graph=self.graph,
-            )  # fmt: skip
+        # The closed Cut gate never proves an unrelated boulder or exit irrelevant: keep the
+        # normal boulder plans so a separate Strength puzzle can still be solved, and let the
+        # scoped repeated-failure ledger below retire only options that demonstrably failed.
+        options += boulder_options(
+            self.plans, snapshot=snap, state=state, options=options,
+            objective=resolved or objective, graph=self.graph,
+        )  # fmt: skip
         options += self._face_options(state)
         options += surf_options(snap, state, nav, search, ledger=self.ledger, signature=signature,
                                 objective=objective, resolved=resolved, graph=self.graph, tiles=tiles,  # noqa: E501
