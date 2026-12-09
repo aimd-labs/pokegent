@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
+from pokegent.capture_evidence import UNAVAILABLE, bind_evidence, capture_pair
 from pokegent.dashboard.stream.frames import FrameHub
 from pokegent.options.diagnostics import served_diagnostics
 from pokegent.options.models import (
@@ -40,7 +41,25 @@ FILTERED_REASONS = frozenset(
 NO_EFFECT_HIDDEN_PREFIX = "hidden: repeated with no effect "
 BLOCKED_DIALOG_PREFIX = "blocked by the same dialog "
 _SERVED_DIAGNOSTICS_KEY = "_served_diagnostics"
+#: Private, never-served identity used to bind optional image evidence to one decision (#619).
+_CAPTURE_IDENTITY_KEY = "_capture_identity"
 _DEFAULT_WAIT = object()
+
+
+def _capture_identity(frame: DecisionFrame) -> dict[str, Any]:
+    """The immutable identity a captured image must agree with to be bound to this decision.
+
+    It carries the objective too, so a decision re-scoped after the capture cannot inherit its
+    image: the identity -- and therefore the binding -- changes with the objective revision.
+    """
+    return {
+        "decision_id": frame.decision_id,
+        "run_id": frame.run_id,
+        "snapshot_seq": frame.snapshot_seq,
+        "state_fingerprint": frame.state_fingerprint,
+        "goal_id": frame.goal_id,
+        "goal_revision": frame.goal_revision,
+    }
 
 
 def _filtered_reason(option: Any) -> str:
@@ -216,6 +235,7 @@ class ExternalDecider:
         self._interruptible_wait = False
         self._sequence = 0
         self._frames = FrameHub(None)
+        self._capture_source: Any = None
         self._server = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
         self.port = self._server.server_address[1]
         self._briefing: dict[str, Any] = {"schema": "briefing/1", "summary": "No game frame yet."}
@@ -339,9 +359,49 @@ class ExternalDecider:
                         return
                     self._write_response(200, body, "image/png")
                     return
-                from urllib.parse import parse_qs, urlsplit
-
-                parsed = urlsplit(self.path)
+                if parsed.path == "/capture":
+                    # Opt-in image evidence bound to the pending decision. It reads through the
+                    # existing read-only source and serves no pixels unless the backend proves the
+                    # pair belongs to this decision.
+                    if not self._authorized():
+                        return
+                    query = parse_qs(parsed.query, keep_blank_values=True)
+                    try:
+                        scale = int(query.get("scale", ["1"])[0])
+                    except ValueError:
+                        self._send(400, {"error": "scale must be an integer from 1 to 4"})
+                        return
+                    if not 1 <= scale <= 4:
+                        self._send(400, {"error": "scale must be an integer from 1 to 4"})
+                        return
+                    want_png = query.get("png") == ["1"]
+                    asked = query.get("decision", [None])[0]
+                    with owner._condition:
+                        pending = dict(self._frame) if self._frame is not None else None
+                    if pending is None:
+                        self._send(409, {"error": "no pending decision to bind image evidence to"})
+                        return
+                    identity = pending.get(_CAPTURE_IDENTITY_KEY) or {}
+                    if asked is not None and asked != identity.get("decision_id"):
+                        # The decision moved on (a new snapshot or objective): its image is stale.
+                        self._send(409, {
+                            "error": "decision_superseded",
+                            "pending_decision_id": identity.get("decision_id"),
+                        })
+                        return
+                    try:
+                        code, body, content_type = owner.capture_response(
+                            pending, scale=scale, png=want_png
+                        )
+                    except Exception as exc:  # noqa: BLE001 - never escape as an HTML 500
+                        logging.getLogger(__name__).debug("capture evidence failed: %s", exc)
+                        self._send(503, {"error": "image evidence is unavailable"})
+                        return
+                    if content_type == "application/json":
+                        self._send(code, body)
+                    else:
+                        self._write_response(code, body, content_type)
+                    return
                 if parsed.path == "/frame":
                     query = parse_qs(parsed.query)
                     raw_wait = query.get("wait", [None])[0]
@@ -505,6 +565,9 @@ class ExternalDecider:
                 "options": options,
                 "feedback": self._feedback,
                 _SERVED_DIAGNOSTICS_KEY: served_diagnostics(frame),
+                # Private identity for the optional bound-capture endpoint (#619): never part of
+                # the served frame and never of the provider payload.
+                _CAPTURE_IDENTITY_KEY: _capture_identity(frame),
             }
             if frame.all_options:
                 all_frame = frame.model_copy(
@@ -849,6 +912,53 @@ class ExternalDecider:
             handoff=handoff,
         )
 
+    def capture_response(
+        self,
+        pending: Mapping[str, Any],
+        *,
+        scale: int = 1,
+        png: bool = False,
+    ) -> tuple[int, Any, str]:
+        """Bind optional game-only image evidence to one served decision identity.
+
+        The capture reuses the existing single actor read path: one queued read-only grab supplies
+        both the RAM snapshot and the framebuffer, so fetching evidence never advances gameplay and
+        never becomes a second writer. The image is served only when the pair carries the same
+        frame and restore epoch as the decision it is bound to; otherwise the record says which
+        fact is missing and carries no pixels.
+        """
+        if type(scale) is not int or not 1 <= scale <= 4:
+            return 400, {"error": "scale must be an integer from 1 to 4"}, "application/json"
+        source = self._capture_source
+        if source is None:
+            return 503, {"error": "image evidence is unavailable"}, "application/json"
+        identity = pending.get(_CAPTURE_IDENTITY_KEY)
+        if not isinstance(identity, Mapping):
+            return 409, {"error": "this decision has no capture identity"}, "application/json"
+        goal_id, goal_revision = identity.get("goal_id"), identity.get("goal_revision")
+        # The decision's own objective. The capture proves no typed game fact, so nothing about the
+        # proven objective is filled in here: an unknown stays unknown.
+        objective = None if goal_id is None or type(goal_revision) is not int else (
+            str(goal_id), goal_revision)
+        evidence = bind_evidence(
+            capture_pair(source),
+            decision_id=str(identity["decision_id"]),
+            run_id=str(identity.get("run_id") or ""),
+            snapshot_seq=int(identity["snapshot_seq"]),
+            state_fingerprint=str(identity.get("state_fingerprint") or ""),
+            objective=objective,
+        )
+        evidence = evidence.scaled(scale) if png else evidence
+        if not evidence.usable():
+            return (
+                503 if evidence.association == UNAVAILABLE else 409,
+                evidence.public(),
+                "application/json",
+            )
+        if png:
+            return 200, evidence.png or b"", "image/png"
+        return 200, evidence.public(), "application/json"
+
     def frame_response(
         self,
         *,
@@ -868,6 +978,7 @@ class ExternalDecider:
             if self._frame is not None:
                 result = dict(self._frame)
                 diagnostic_rows = result.pop(_SERVED_DIAGNOSTICS_KEY, None)
+                result.pop(_CAPTURE_IDENTITY_KEY, None)
                 if not all_options:
                     result.pop("all_options", None)
                 else:
@@ -1060,6 +1171,9 @@ class ExternalDecider:
 
     def attach_screen_source(self, source: Any) -> None:
         self._frames.attach(source)
+        # The same read-only source backs the optional bound-capture endpoint. Nothing starts
+        # reading until a client asks for evidence.
+        self._capture_source = source
         self._frames.touch()
 
 
