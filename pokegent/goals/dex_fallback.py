@@ -24,6 +24,10 @@ if TYPE_CHECKING:
 MAX_WILD_ATTEMPTS = 12
 MAX_FIELD_ROLLS = 6
 MAX_TARGET_ACTIONS = 120
+#: Bound the fallback's own reachability sweep. It runs on the observation path, outside the
+#: objective frame budget, so a huge or disconnected graph must pause for a replan instead of
+#: spending the planner's global 250k-expansion default here.
+MAX_RANK_EXPANSIONS = 20_000
 _ADJACENT = ((0, -1), (0, 1), (-1, 0), (1, 0))
 _METHOD_TIME = {"land": 1.0, "water": 1.5, "rock_smash": 3.0, **dict.fromkeys(ROD_ITEMS, 3.0)}
 _METHOD_LABEL = {"land": "land", "water": "Surf", "rock_smash": "Rock Smash",
@@ -36,7 +40,9 @@ class FallbackUnavailable(ValueError):
 
 @dataclass(order=True)
 class _Candidate:
-    cost: float
+    #: Deterministic ranking heuristic, not a measured expected capture time. It combines route
+    #: steps, a per-method roll allowance and the table probability; RNG outcomes stay unknown.
+    score: float
     species: int
     proposal: dict[str, Any] = field(compare=False)
 
@@ -181,13 +187,16 @@ class DexFallback:
             return best
 
         # A single graph traversal proves reachability and prices every contender. Once travel
-        # alone exceeds the best complete acquisition cost, no later result can improve it.
+        # alone exceeds the best complete acquisition score, no later result can improve it.
         start = nav.graph.node(here, state.player.avatar_x, state.player.avatar_y)
         shop_maps = {}
         training_maps = {resolve_map(row.map): row.map for row in self.table
                          if training and row.method == "land" and row.encounter_rate != 0}
-        for node, travel, _, _ in nav.planner.reachable_nodes(start, caps, live=state):
-            if best is not None and travel > best.cost:
+        explored = 0
+        for node, travel, _, explored in nav.planner.reachable_nodes(
+            start, caps, live=state, limit=MAX_RANK_EXPANSIONS, phase="dex_rank",
+        ):
+            if best is not None and travel > best.score:
                 break
             key = node.map_key
             if key not in encounters and key not in training_maps and not (shopping or boxed):
@@ -239,6 +248,10 @@ class DexFallback:
                 boxed.clear()
             if not (encounters or training_maps or boxed or shopping):
                 break
+        if best is None and explored >= MAX_RANK_EXPANSIONS:
+            raise FallbackUnavailable(
+                f"target ranking used its {MAX_RANK_EXPANSIONS}-expansion bound; replan required"
+            )
         return best
 
     def _boxed_ready(self, snapshot, owned, bag, national):
@@ -252,7 +265,7 @@ class DexFallback:
                 if mon is None or mon.is_egg or mon.species in in_party:
                     continue
                 ready, _, _ = self._evolutions(owned, (mon,), bag, None, national=national)
-                choices.extend((candidate.cost + 10, candidate.species, mon.species)
+                choices.extend((candidate.score + 10, candidate.species, mon.species)
                                for candidate in ready)
         return choices
 

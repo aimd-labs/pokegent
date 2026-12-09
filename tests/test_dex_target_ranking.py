@@ -1,11 +1,12 @@
 import importlib
+import time
 from types import SimpleNamespace as NS
 
 import pytest
 
 from pokegent.games.gen3.firered.rom.rom_tables import EvolutionData
 from pokegent.games.gen3.firered.rom.wild import Encounter
-from pokegent.goals.dex_fallback import DexFallback
+from pokegent.goals.dex_fallback import MAX_RANK_EXPANSIONS, DexFallback, FallbackUnavailable
 from pokegent.goals.source import ObjectiveSession
 from pokegent.goals.store import ObjectiveStore
 from pokegent.navigation.adapter import NavigationAdapter
@@ -382,3 +383,66 @@ def test_battle_action_during_rock_smash_goal_can_have_a_text_target(state, tmp_
 
     assert store.current().objective_id == "dex_2"
     assert session.fallback_error is None
+
+
+class _ChainGraph:
+    """A long, cheap corridor: enough nodes to prove the ranking bound is real."""
+
+    def __init__(self, length):
+        self.length = length
+        self.calls = 0
+        self.area = NS(
+            identity=NS(name="Home", group=3, number=0, identity_verified=True),
+            player=NS(avatar_x=0, avatar_y=0, biking=False, surfing=False,
+                      position_consistent=True),
+            strength_active=False,
+            layout=NS(width=length, height=1),
+            objects=(),
+            in_grid=lambda x, y: 0 <= x < length and y == 0,
+            tile=lambda x, y: NS(
+                walkable=True, tall_grass=x == 3, encounter="land" if x == 3 else None,
+                surfable=False, terrain="land", elevation=3, collision=0, kind="normal",
+                warp_index=None, forced_move=None,
+            ),
+        )
+
+    def node(self, key, x=0, y=0):
+        return NavigationNode(*key, x, y)
+
+    def state(self, key, live=None):
+        return self.area if key == (3, 0) else None
+
+    def edges_from(self, node, caps, *, live=None):
+        self.calls += 1
+        if node.map_key == (3, 0) and node.x + 1 < self.length:
+            yield NavigationEdge("walk", node, self.node((3, 0), node.x + 1), "walk", 1)
+
+
+def test_rank_candidate_found_before_bound_does_not_scan_the_whole_chain(state):
+    snapshot, _ = state
+    graph = _ChainGraph(MAX_RANK_EXPANSIONS + 2)
+    snapshot.map = graph.area
+    fallback = DexFallback((Encounter("Home", "land", 1, .5, 2, 3),))
+    fallback.navigation = NavigationAdapter(graph)
+
+    result = fallback.from_snapshot(snapshot)
+
+    assert result["objective_id"] == "dex_1"
+    assert (result["target"]["x"], result["target"]["y"]) == (3, 0)
+    assert graph.calls < MAX_RANK_EXPANSIONS
+
+
+def test_rank_no_candidate_hits_its_own_bound_and_requires_replan(state):
+    snapshot, _ = state
+    graph = _ChainGraph(MAX_RANK_EXPANSIONS + 2)
+    snapshot.map = graph.area
+    fallback = DexFallback((Encounter("Closed", "land", 1, .5, 2, 3),))
+    fallback.navigation = NavigationAdapter(graph)
+
+    started = time.perf_counter()
+    with pytest.raises(FallbackUnavailable, match="expansion bound.*replan"):
+        fallback.from_snapshot(snapshot)
+    elapsed = time.perf_counter() - started
+
+    assert graph.calls == MAX_RANK_EXPANSIONS
+    assert elapsed < 10
