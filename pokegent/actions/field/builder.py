@@ -3265,6 +3265,11 @@ class FieldBuilder:
             facts["trigger"] = info["trigger"]
         elif target.kind == "edge":
             t.update(direction=info["direction"], dest=info["dest"])
+            # Same-heading distinct exits (Six Island Water Path: three west edges)
+            # must stay distinguishable in FACTS, not only in executor args (#501):
+            # downstream consumers key same-direction edges by exact seam coords.
+            if isinstance(info.get("seam_x"), int) and isinstance(info.get("seam_y"), int):
+                t.update(seam_x=info["seam_x"], seam_y=info["seam_y"])
             facts["destination"] = info["dest_name"]
         elif target.kind in ("npc", "item"):
             obj = state.object_by_local_id(info["local_id"])
