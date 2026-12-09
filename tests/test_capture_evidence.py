@@ -181,6 +181,19 @@ def test_same_frame_pair_is_bound_with_typed_ram_context_and_bounded_identity():
     public = evidence.public()
     assert public["association"] == MATCH and public["png"]["bytes"] == len(evidence.png)
     assert public["png"]["sha256"] == hashlib.sha256(evidence.png).hexdigest()
+    # The header size is read from the first chunk (IHDR), so a real generated PNG reports it.
+    assert (public["png"]["width"], public["png"]["height"]) == (240, 160)
+    # A malformed header never becomes reported metadata: the public record still carries only
+    # the bounded hash and length.
+    import struct
+
+    header = b"\x89PNG\r\n\x1a\n"
+    malformed = (
+        header + struct.pack(">I4sII", 13, b"PLTE", 240, 160) + evidence.png[len(header) + 24 :]
+    )
+    tampered = replace(evidence, png=malformed)
+    assert capture._image_summary(tampered.png) == {
+        "sha256": hashlib.sha256(tampered.png).hexdigest(), "bytes": len(tampered.png)}
     assert "pixels" not in public and not any(isinstance(v, bytes) for v in public.values())
 
 
@@ -257,9 +270,35 @@ def test_optional_enlargement_is_nearest_neighbour_and_stays_in_memory():
     evidence = bind_evidence(pair(11, taken_at=time.monotonic()), **identity())
     scaled = evidence.scaled(3)
     assert scaled.usable() and scaled.png != evidence.png
+    assert (scaled.public()["png"]["width"], scaled.public()["png"]["height"]) == (720, 480)
     assert encode_png(Image.new("RGB", (80, 60), (9, 9, 9)), 2).startswith(b"\x89PNG")
     with pytest.raises(CaptureUnavailable):
         evidence.scaled(9)
+
+
+def test_png_header_size_is_read_from_the_ihdr_chunk_not_the_chunk_length():
+    """Metadata of actually generated PNGs: width/height come from IHDR (offsets 16..23), the
+    length/type check reads bytes 8..15, and malformed or out-of-bound headers report no size."""
+    import struct
+
+    good = encode_png(Image.new("RGB", (37, 19), (1, 2, 3)))
+    assert good is not None and capture._png_size(good) == {"width": 37, "height": 19}
+    header = b"\x89PNG\r\n\x1a\n"
+    # The first chunk length is 13 and the type is IHDR; both are checked before the size.
+    assert struct.unpack(">I", good[len(header) : len(header) + 4])[0] == 13
+    assert good[len(header) + 4 : len(header) + 8] == b"IHDR"
+
+    def header_with(size: bytes) -> bytes:
+        return header + struct.pack(">I", 13) + b"IHDR" + size + b"\x00" * 8
+
+    # A first chunk that is not IHDR yields no size, even with a plausible payload.
+    assert capture._png_size(
+        header + struct.pack(">I", 13) + b"PLTE" + struct.pack(">II", 8, 8) + b"\x00" * 8) is None
+    # Zero, oversized or unbounded dimensions never become reported metadata.
+    for width, height in ((0, 19), (37, 0), (4097, 19), (37, 2 ** 32 - 1)):
+        assert capture._png_size(header_with(struct.pack(">II", width, height))) is None
+    # A truncated header cannot be read at all.
+    assert capture._png_size(good[: len(header) + 20]) is None
 
 
 # -- the loopback endpoint --------------------------------------------------------------------

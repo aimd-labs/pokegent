@@ -180,16 +180,17 @@ def _image_summary(png: Optional[bytes]) -> Optional[dict[str, Any]]:
 def _png_size(png: Optional[bytes]) -> Optional[dict[str, int]]:
     """``{"width", "height"}`` read from a PNG header without decoding; ``None`` on doubt."""
     header = b"\x89PNG\r\n\x1a\n"
-    if not png or not png.startswith(header) or len(png) < len(header) + 16:
+    if not png or not png.startswith(header) or len(png) < len(header) + 25:
         return None
-    if png[len(header) : len(header) + 4] != b"IHDR":
-        return None
-    try:
-        import struct
+    import struct
 
-        width, height = struct.unpack(">II", png[len(header) + 8 : len(header) + 16])
-    except Exception:
+    # The first chunk is IHDR: 4 bytes of big-endian length (always 13), the type at 12..15,
+    # then width and height as two big-endian uint32s at 16..23. Bytes 8..11 are the chunk
+    # length, not the type.
+    length, kind = struct.unpack(">I4s", png[len(header) : len(header) + 8])
+    if length != 13 or kind != b"IHDR":
         return None
+    width, height = struct.unpack(">II", png[16:24])
     if not 0 < width <= 4096 or not 0 < height <= 4096:
         return None
     return {"width": width, "height": height}
