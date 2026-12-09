@@ -17,6 +17,9 @@ cohort comparability.
 - `campaign_id`, `attempt_id`, `cohort_id`: nonblank strings of at most 128 characters.
 - `status`: one of `planned`, `completed`, `failed`, `timed_out`, `censored`,
   `infrastructure_invalid`.
+- `gate`: one of `main_story`, `postgame`, `general_exploration`,
+  `supported_action_coverage`; the gates stay separate and are never pooled into one
+  gate. There is no default: a missing `gate` is a rejected row.
 - `operator_interventions`: integer >= 0; booleans and other numeric types are rejected.
 
 Records are frozen. Invalid rows raise `CampaignAttemptRejected`; row details are not echoed.
@@ -26,8 +29,9 @@ Records are frozen. Invalid rows raise `CampaignAttemptRejected`; row details ar
 `enabled` must be a real `bool` and defaults to `False`. A disabled call returns an inert report
 (`enabled: false`, `evaluated: false`, `eligibility: not_evaluated`) without touching the input
 iterable. Enabled calls materialize at most `MAX_ATTEMPTS + 1` rows (1000 + 1); a 1001st row is
-refused instead of silently truncated. Duplicate `(campaign_id, attempt_id)` pairs are refused even
-when the rows claim different cohorts. Missing or invalid rows are rejected, not omitted.
+refused instead of silently truncated. Duplicate `(campaign_id, attempt_id, gate)` rows are
+refused even when the rows claim different cohorts; the same attempt id labeled for two
+different gates is not a duplicate, because each row is one gate's label for that attempt.
 
 ## Denominator rules
 
@@ -36,8 +40,11 @@ Every non-`planned` status counts as started, including `failed`, `timed_out`, `
 denominator. `assisted` counts started attempts with `operator_interventions > 0` and is reported
 separately. `reported_unassisted_completed` counts only `completed` rows with zero interventions.
 The rate is `reported_unassisted_completed / started`, computed globally and per
-`(campaign_id, cohort_id)`; cohorts are sorted and kept separate. A zero-start value, including an
-enabled call with no rows, yields `None`, never 0 or an exception.
+`(campaign_id, cohort_id)`; cohorts are sorted and kept separate. The `gates` mapping holds one
+independent tally per gate, both globally and inside each cohort row; a gate tally is never
+summed into a single completion gate, and the >=90% main-story target stays a proposal the
+helper does not certify. A zero-start value, including an enabled call with no rows, yields
+`None`, never 0 or an exception.
 
 ## What the numbers do not mean
 
@@ -57,9 +64,9 @@ completion rate of `0.5`; disabled is inert, empty starts report `None`, cohort 
 from pokegent.evaluation_campaign import CampaignAttempt, summarize_attempts
 
 rows = [
-    CampaignAttempt(campaign_id="c", attempt_id="done", cohort_id="cohort", status="completed", operator_interventions=0),
-    CampaignAttempt(campaign_id="c", attempt_id="infra", cohort_id="cohort", status="infrastructure_invalid", operator_interventions=0),
-    CampaignAttempt(campaign_id="c", attempt_id="planned", cohort_id="cohort", status="planned", operator_interventions=0),
+    CampaignAttempt(campaign_id="c", attempt_id="done", cohort_id="cohort", status="completed", gate="main_story", operator_interventions=0),
+    CampaignAttempt(campaign_id="c", attempt_id="infra", cohort_id="cohort", status="infrastructure_invalid", gate="main_story", operator_interventions=0),
+    CampaignAttempt(campaign_id="c", attempt_id="planned", cohort_id="cohort", status="planned", gate="postgame", operator_interventions=0),
 ]
 
 enabled = summarize_attempts(rows, enabled=True)
@@ -73,6 +80,8 @@ print("empty enabled rate:", empty["reported_unassisted_completion_rate"])
 
 assert enabled["counts"]["started"] == 2
 assert enabled["counts"]["planned"] == 1
+assert enabled["gates"]["main_story"]["started"] == 2
+assert enabled["gates"]["postgame"]["planned"] == 1
 assert enabled["reported_unassisted_completion_rate"] == 0.5
 assert enabled["cohorts"][0]["reported_unassisted_completion_rate"] == 0.5
 assert disabled == {"kind": "campaign_attempt_summary/1", "enabled": False,

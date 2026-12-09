@@ -12,7 +12,7 @@ from pokegent.evaluation_campaign import (
 )
 
 SCHEMA_VERSION = "pokegent-evaluation/1"
-PROJECTED = ("campaign_id", "attempt_id", "status", "operator_interventions")
+PROJECTED = ("campaign_id", "attempt_id", "status", "gate", "operator_interventions")
 
 
 def project_attempt(
@@ -38,6 +38,7 @@ def project_attempt(
         attempt_id=manifest["attempt_id"],
         cohort_id=cohort_id,
         status=manifest["status"],
+        gate=manifest["gate"],
         operator_interventions=manifest["operator_interventions"],
     )
 

@@ -21,14 +21,16 @@ bytes, dicts and sets are refused. At most `MAX_ATTEMPTS` = 1000 rows are allowe
 container type and cap are checked before any row is projected.
 
 Each row is a plain `dict` carrying `schema_version` fixed to `pokegent-evaluation/1` and
-the four projected fields: `campaign_id`, `attempt_id`, `status` and
+the five projected fields: `campaign_id`, `attempt_id`, `status`, `gate` and
 `operator_interventions`. `cohort_id` comes from the call, not the row.
 
 ## Batch rules
 
 The existing row validator checks nonblank identifiers of at most 128 characters, a status
-from the frozen list and an integer `operator_interventions >= 0`; booleans are refused.
-Duplicate `(campaign_id, attempt_id)` pairs are refused. Any bad row rejects the whole
+from the frozen list, a `gate` from the frozen gate list (`main_story`, `postgame`,
+`general_exploration`, `supported_action_coverage`; the gates stay separate) and an
+integer `operator_interventions >= 0`; booleans are refused.
+Duplicate `(campaign_id, attempt_id, gate)` rows are refused. Any bad row rejects the whole
 batch: there is no partial count, skipped row or best-effort report. Rejections never echo
 row contents.
 
@@ -65,7 +67,8 @@ from pokegent.evaluation_campaign import CampaignAttemptRejected
 from pokegent.evaluation_manifest import summarize_manifests
 
 BASE = {"schema_version": "pokegent-evaluation/1", "campaign_id": "synthetic-campaign",
-        "attempt_id": "attempt-1", "status": "planned", "operator_interventions": 0}
+        "attempt_id": "attempt-1", "status": "planned", "gate": "main_story",
+        "operator_interventions": 0}
 
 def row(attempt_id, status, interventions=0, **extra):
     return dict(BASE, attempt_id=attempt_id, status=status,
@@ -118,8 +121,13 @@ refused("bad schema", lambda: summarize_manifests(
     [row("x", "completed", schema_version="pokegent-evaluation/2")], cohort_id="c", enabled=True))
 refused("missing status", lambda: summarize_manifests(
     [{"schema_version": "pokegent-evaluation/1", "campaign_id": "c",
-      "attempt_id": "x", "operator_interventions": 0}], cohort_id="c", enabled=True))
-refused("duplicate id", lambda: summarize_manifests(
+      "attempt_id": "x", "gate": "main_story", "operator_interventions": 0}],
+    cohort_id="c", enabled=True))
+refused("missing gate", lambda: summarize_manifests(
+    [{"schema_version": "pokegent-evaluation/1", "campaign_id": "c",
+      "attempt_id": "x", "status": "planned", "operator_interventions": 0}],
+    cohort_id="c", enabled=True))
+refused("duplicate gate label", lambda: summarize_manifests(
     [row("same", "completed"), row("same", "failed")], cohort_id="c", enabled=True))
 refused("1001 rows", lambda: summarize_manifests(
     [row(str(i), "planned") for i in range(1001)], cohort_id="c", enabled=True))

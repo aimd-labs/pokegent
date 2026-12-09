@@ -14,10 +14,10 @@ from pokegent.evaluation_campaign import (
 
 
 def attempt(campaign="campaign-a", attempt_id="attempt-1", cohort="cohort-1",
-            status="completed", interventions=0):
+            status="completed", gate="main_story", interventions=0):
     return CampaignAttempt(
         campaign_id=campaign, attempt_id=attempt_id, cohort_id=cohort,
-        status=status, operator_interventions=interventions,
+        status=status, gate=gate, operator_interventions=interventions,
     )
 
 
@@ -122,12 +122,13 @@ def test_non_campaign_attempt_rows_are_rejected_not_omitted(row):
     ("attempt_id", "x" * 129), ("attempt_id", None),
     ("cohort_id", ""), ("cohort_id", b"cohort"),
     ("status", "unknown"), ("status", "Completed"), ("status", None),
+    ("gate", "post-credits"), ("gate", None), ("gate", "Main_Story"),
     ("operator_interventions", True), ("operator_interventions", -1),
     ("operator_interventions", "0"), ("operator_interventions", 1.0),
 ])
 def test_invalid_field_types_are_rejected(field, value):
     kwargs = {"campaign_id": "campaign-a", "attempt_id": "attempt-1",
-              "cohort_id": "cohort-1", "status": "completed",
+              "cohort_id": "cohort-1", "status": "completed", "gate": "main_story",
               "operator_interventions": 0, field: value}
     with pytest.raises(CampaignAttemptRejected):
         CampaignAttempt(**kwargs)

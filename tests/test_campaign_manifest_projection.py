@@ -35,15 +35,16 @@ def test_enabled_must_be_an_exact_bool(enabled):
         project_attempt(Poison(), cohort_id="cohort-1", enabled=enabled)
 
 
-def test_example_projects_four_fields_and_hides_extras():
+def test_example_projects_projected_fields_and_hides_extras():
     attempt = project_attempt(EXAMPLE, cohort_id="cohort-1", enabled=True)
     assert attempt.campaign_id == EXAMPLE["campaign_id"]
     assert attempt.attempt_id == EXAMPLE["attempt_id"]
     assert attempt.status == EXAMPLE["status"]
+    assert attempt.gate == EXAMPLE["gate"]
     assert attempt.operator_interventions == EXAMPLE["operator_interventions"]
     assert attempt.cohort_id == "cohort-1"
     assert [field.name for field in dataclasses.fields(attempt)] == [
-        "campaign_id", "attempt_id", "cohort_id", "status", "operator_interventions",
+        "campaign_id", "attempt_id", "cohort_id", "status", "gate", "operator_interventions",
     ]
 
 

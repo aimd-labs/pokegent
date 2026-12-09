@@ -23,6 +23,7 @@
   "preparation": "synthetic",
   "seed_lineage": "example-only",
   "objective_id": "stale-frame-refusal",
+  "gate": "main_story",
   "required_probes": [
     "zero-unauthorized-inputs"
   ],

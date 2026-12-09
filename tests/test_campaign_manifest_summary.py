@@ -59,7 +59,7 @@ def test_enabled_must_be_an_exact_bool(enabled):
         summarize_manifests(Poison(), cohort_id="cohort-1", enabled=enabled)
 
 
-def test_batch_of_four_field_manifests_matches_the_existing_summary():
+def test_batch_of_projected_field_manifests_matches_the_existing_summary():
     rows = [
         manifest(campaign="campaign-b", attempt_id="done", status="completed"),
         manifest(campaign="campaign-a", attempt_id="assisted", status="completed",
@@ -72,7 +72,7 @@ def test_batch_of_four_field_manifests_matches_the_existing_summary():
     report = summarize_manifests(rows, cohort_id="cohort-1", enabled=True)
     expected = summarize_attempts([
         CampaignAttempt(campaign_id=row["campaign_id"], attempt_id=row["attempt_id"],
-                        cohort_id="cohort-1", status=row["status"],
+                        cohort_id="cohort-1", status=row["status"], gate=row["gate"],
                         operator_interventions=row["operator_interventions"])
         for row in rows
     ], enabled=True)
@@ -122,6 +122,8 @@ def test_container_type_and_cap_are_checked_before_any_projection(monkeypatch):
     dict(EXAMPLE, schema_version="pokegent-evaluation/2"),
     {key: value for key, value in EXAMPLE.items() if key != "attempt_id"},
     dict(EXAMPLE, status="unknown"),
+    dict(EXAMPLE, gate="post-credits"),
+    {key: value for key, value in EXAMPLE.items() if key != "gate"},
     dict(EXAMPLE, operator_interventions=True),
     dict(EXAMPLE, campaign_id=""),
 ])
