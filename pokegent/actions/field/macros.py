@@ -50,6 +50,7 @@ from pokegent.actions.menu.dialog import evidence as D
 from pokegent.actions.menu.dialog.prompts import PromptPolicy
 from pokegent.actions.menu.system_flow import moves as system_moves
 from pokegent.actions.menu.system_flow import refs as system_refs
+from pokegent.games.gen3 import mechanics_ids as I
 from pokegent.games.gen3.firered.maps import map_constants as K
 from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info
 from pokegent.games.gen3.firered.maps.map_motion import predict_step, traverse_forced
@@ -82,7 +83,7 @@ UNKNOWN_WAIT_FRAMES = 6
 BIKE_ITEM = 360
 MENU_HOLD, MENU_WAIT = 4, 20
 START_POKEMON, START_BAG = 1, 2
-TM_CASE_ITEM, TM_CASE_POCKET = 364, 1
+TM_CASE_ITEM, TM_CASE_POCKET = I.ITEM_TM_CASE, 1
 KEY_ITEMS_POCKET = 1
 # TM/HM teaching uses the verified TM Case path above.
 TMHM_POCKET = 3
@@ -683,10 +684,16 @@ class FieldMacros:
                 B.TEACH_HM,
                 ExecutionKind.MACRO,
                 self.teach_hm,
-                args={"party_slot": Arg(int, min=0, max=5)},
-                allowed_scenes=allowed,
-                max_inputs=60,
-                max_frames=6000,
+                args={
+                    "party_slot": Arg(int, min=0, max=5),
+                    "item_id": Arg(int, required=False, choices=(I.ITEM_HM01_CUT,)),
+                    "move_id": Arg(int, required=False, choices=(I.MOVE_CUT,)),
+                    "forget_move": Arg(int, required=False, min=0, max=354),
+                    "target_personality": Arg(int, required=False, min=0, max=0xFFFFFFFF),
+                },
+                allowed_scenes=item_allowed,
+                max_inputs=90,
+                max_frames=7000,
                 settle_frames=1800,
                 settle_wall_s=90.0,
                 failure_cleanup=_field_free_after_bag_failure,
@@ -1851,8 +1858,25 @@ class FieldMacros:
         yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
 
     def teach_hm(self, ctx):
-        item_id = int(ctx.args.get("item_id", 340))
-        move_id = int(ctx.args.get("move_id", 19 if item_id == 340 else 0))
+        item_id = int(ctx.args.get("item_id", I.ITEM_HM02_FLY))
+        if item_id == I.ITEM_HM01_CUT and ctx.option.executor_ref == B.TEACH_HM:
+            tables = self.item_catalog.tables if self.item_catalog is not None else None
+            snapshot = ctx.snapshot
+            start_safe = _free_field_observation(Observation(snapshot, ctx.scene))
+            if (
+                snapshot.map is None
+                or not cut_door.gate_closed(snapshot, snapshot.map)
+                or cut_door.carrier_slot(snapshot) is not None
+            ):
+                raise RuntimeError("The Cut door prerequisite is no longer active")
+            fresh = cut_door.carrier_offer(
+                snapshot, tables, menu_openable=start_safe, teaching_allowed=True,
+            )
+            if not fresh.chooseable or fresh.executor_args != ctx.args:
+                raise RuntimeError("The verified Cut lesson changed before input")
+            yield from self.teach_tm(ctx)
+            return
+        move_id = int(ctx.args.get("move_id", I.MOVE_FLY if item_id == I.ITEM_HM02_FLY else 0))
         if move_id == 0 and self.item_catalog is not None:
             move_id = int(self.item_catalog.item(item_id).move_id or 0)
         obs = yield from self._open_tm_case(ctx)
