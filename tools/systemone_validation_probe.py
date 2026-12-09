@@ -150,19 +150,23 @@ class ProbeOutcome:
 
     @property
     def verified(self) -> int:
-        """Scenes whose reported identity matched an expected identity, on a row that passed.
+        """Rows whose reported identity matched an expected identity exactly.
 
-        A row that failed for any reason joins no identity count: exact-match evidence is only
-        claimed for a scene that is otherwise a PASS.
+        This is the identity-evidence partition over every row, independent of whether the row
+        passed its other assertions: a matched-but-slow row still carries exact-match evidence.
+        Passing-scene counts are reported separately.
         """
-        return sum(1 for r in self.results if r.status in ("PASS", "OBSERVED")
-                   and r.identity == "verified")
+        return sum(1 for r in self.results if r.identity == "verified")
 
     @property
     def observed(self) -> int:
-        """Scenes that only reported an identity, on a row that passed: never verification."""
-        return sum(1 for r in self.results if r.status in ("PASS", "OBSERVED")
-                   and r.identity == "observed")
+        """Rows that only reported an identity: observation over every row, never verification."""
+        return sum(1 for r in self.results if r.identity == "observed")
+
+    @property
+    def unverified(self) -> int:
+        """Rows with no usable identity evidence: a missing or mismatched reported id."""
+        return sum(1 for r in self.results if r.identity == "unverified")
 
     @property
     def exit_code(self) -> int:
@@ -203,9 +207,12 @@ class _CaptureServer:
 
     hold_seconds: float = 0.0
 
-    def __init__(self, *, protocol: str = "systemone", model: str | None) -> None:
+    def __init__(self, *, protocol: str = "systemone", model: str | None,
+                 models: list[str | None] | None = None) -> None:
         self.protocol = protocol
         self.model = model
+        #: Optional per-request response identities for a synthetic mixed-outcome test.
+        self.models = models
         self.requests: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         captured = self
@@ -237,11 +244,17 @@ class _CaptureServer:
                     return
                 try:
                     data = json.loads(raw or b"{}")
+                    index = len(captured.requests) - 1
+                    reply_model = (
+                        captured.models[index]
+                        if captured.models is not None and index < len(captured.models)
+                        else captured.model
+                    )
                     if captured.protocol == "openai-chat":
                         content = json.loads(data["messages"][1]["content"])
                         criteria = content["criteria"]
                         choice = next(iter(criteria))
-                        reply = {"model": captured.model, "choices": [{
+                        reply = {"model": reply_model, "choices": [{
                             "message": {"role": "assistant", "content": choice},
                             "finish_reason": "stop",
                         }]}
@@ -249,7 +262,7 @@ class _CaptureServer:
                         name = next(iter(data["questions"]))
                         criteria = data["questions"][name]["criteria"]
                         choice = next(iter(criteria))
-                        reply = {"model": captured.model, "answers": {name: {
+                        reply = {"model": reply_model, "answers": {name: {
                             "type": "choice", "choice": choice,
                             "probabilities": {choice: 1.0}, "confidence": 0.9,
                         }}}
@@ -416,19 +429,22 @@ def report(outcome: ProbeOutcome) -> str:
             f"{(f'{r.latency_ms:.1f}' if r.latency_ms is not None else '-'):>11}  {note}"
         )
     passed = sum(1 for r in outcome.results if r.status == "PASS")
-    observed = outcome.observed
-    unverified = sum(1 for r in outcome.results if r.identity == "unverified")
+    observed_status = sum(1 for r in outcome.results if r.status == "OBSERVED")
     failed = sum(1 for r in outcome.results if r.status in ("FAIL", "ERROR"))
     late = sum(1 for r in outcome.results if r.latency_error)
     lines.append("")
     lines.append(f"{passed}/{len(outcome.results)} scenes PASS (exact identity match), "
-                 f"{observed} observation only, {failed} failed  ->  exit {outcome.exit_code}")
-    if observed:
+                 f"{observed_status} observation only, {failed} failed  ->  "
+                 f"exit {outcome.exit_code}")
+    lines.append(
+        f"identity evidence (all {len(outcome.results)} scenes): {outcome.verified} verified, "
+        f"{outcome.observed} observed, {outcome.unverified} unverified")
+    if outcome.observed:
         lines.append(
             "identity: a nonempty reported model with no expected identity is observation only, "
             "not a verified provider identity; report it separately from exact-match PASS"
         )
-    if unverified:
+    if outcome.unverified:
         lines.append(
             "identity: a missing or mismatched reported model is unverified; it adds to neither "
             "the verified nor the observation count"
@@ -484,8 +500,7 @@ def main(argv: list[str] | None = None) -> int:
             "endpoint": outcome.expected_path, "request_paths": outcome.request_paths,
             "identity_verified_scenes": outcome.verified,
             "identity_observed_scenes": outcome.observed,
-            "identity_unverified_scenes": sum(
-                1 for r in outcome.results if r.identity == "unverified"),
+            "identity_unverified_scenes": outcome.unverified,
             "latency_over_budget_scenes": sum(
                 1 for r in outcome.results if r.latency_error),
             "scene_eligibility": "not_evaluated", "authority_granted": False,

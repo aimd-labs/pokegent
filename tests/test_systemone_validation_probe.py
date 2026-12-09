@@ -89,6 +89,7 @@ def _assert_no_identity_evidence(outcome):
     """Per row, not per run: a missing or mismatched id is no identity evidence at all."""
     assert outcome.verified == 0
     assert outcome.observed == 0
+    assert outcome.unverified == len(outcome.results)
     for r in outcome.results:
         assert r.identity == "unverified", f"{r.scene}: {r.identity}"
         assert r.status == "FAIL", f"{r.scene}: {r.status}"
@@ -215,10 +216,14 @@ def test_slow_reply_with_the_expected_identity_is_reported_as_latency_not_a_mism
     assert "does not match expected identity" not in (first.error or "")
     # the reported identity matched, so it is verification evidence of the reply ...
     assert first.identity == "verified"
-    # ... but a failing row joins no identity count and the probe stays not-eligible
-    assert outcome.verified == 0
+    # ... and the identity-evidence partition covers every row, including this failed one,
+    # while the passing-scene count stays separate and the probe stays not-eligible
+    assert outcome.verified == len(SCENE_TAXONOMY)
     assert outcome.observed == 0
+    assert outcome.unverified == 0
     assert "latency" in report(outcome)
+    assert (f"identity evidence (all {len(SCENE_TAXONOMY)} scenes): "
+            f"{len(SCENE_TAXONOMY)} verified, 0 observed, 0 unverified") in report(outcome)
 
 
 def test_under_budget_reply_with_the_expected_identity_still_verifies():
@@ -262,6 +267,76 @@ def test_reply_the_transport_abandons_keeps_the_latency_and_claims_no_identity()
         assert all(r.latency_error and "budget" in r.latency_error for r in abandoned)
         assert outcome.verified == 0
         assert outcome.observed == 0
+
+
+def test_json_identity_partition_includes_matched_but_over_budget_rows():
+    """The JSON totals cover the slow matched rows instead of dropping them from every count."""
+    expected = "provider-model-v1"
+    slow = _SlowEndpointServer(protocol="systemone", model=expected, hold_s=1.2)
+    try:
+        buf = io.StringIO()
+        with patch("tools.systemone_validation_probe._CaptureServer",
+                   return_value=slow), contextlib.redirect_stdout(buf):
+            code = main(["--expected-model", expected, "--json"])
+    finally:
+        slow.stop()
+    assert code == 1
+    data = json.loads(buf.getvalue())
+    assert data["identity_verified_scenes"] == len(SCENE_TAXONOMY)
+    assert data["identity_observed_scenes"] == 0
+    assert data["identity_unverified_scenes"] == 0
+    assert data["latency_over_budget_scenes"] == len(SCENE_TAXONOMY)
+    assert all(r["status"] == "FAIL" and r["identity"] == "verified"
+               for r in data["results"])
+    # fail-closed eligibility survives a failed latency assertion too
+    assert data["scene_eligibility"] == "not_evaluated"
+    assert data["authority_granted"] is False
+
+
+def test_json_identity_partition_includes_observed_but_failed_rows():
+    """Observation evidence on a failed row is counted as observed, never as verified."""
+    slow = _SlowEndpointServer(protocol="systemone", model=SYNTHETIC_RESPONSE_MODEL,
+                               hold_s=1.2)
+    try:
+        buf = io.StringIO()
+        with patch("tools.systemone_validation_probe._CaptureServer",
+                   return_value=slow), contextlib.redirect_stdout(buf):
+            code = main(["--json"])
+    finally:
+        slow.stop()
+    assert code == 1
+    data = json.loads(buf.getvalue())
+    assert data["identity_verified_scenes"] == 0
+    assert data["identity_observed_scenes"] == len(SCENE_TAXONOMY)
+    assert data["identity_unverified_scenes"] == 0
+    assert all(r["status"] == "FAIL" and r["identity"] == "observed"
+               for r in data["results"])
+    assert data["authority_granted"] is False
+
+
+def test_json_identity_totals_partition_a_mixed_outcome():
+    """Mixed verified, missing and mismatched replies all land in exactly one identity total."""
+    expected = "provider-model-v1"
+    sequence = [expected, None, "other-model-v1"]
+    models = [sequence[i % len(sequence)] for i in range(len(SCENE_TAXONOMY))]
+    server = _CaptureServer(protocol="systemone", model=None, models=models)
+    try:
+        buf = io.StringIO()
+        with patch("tools.systemone_validation_probe._CaptureServer",
+                   return_value=server), contextlib.redirect_stdout(buf):
+            code = main(["--expected-model", expected, "--json"])
+    finally:
+        server.stop()
+    assert code == 1
+    data = json.loads(buf.getvalue())
+    assert data["identity_verified_scenes"] == models.count(expected)
+    assert data["identity_observed_scenes"] == 0
+    assert data["identity_unverified_scenes"] == len(models) - models.count(expected)
+    assert (data["identity_verified_scenes"] + data["identity_observed_scenes"]
+            + data["identity_unverified_scenes"]) == len(SCENE_TAXONOMY)
+    assert data["exit_code"] == 1
+    assert data["scene_eligibility"] == "not_evaluated"
+    assert data["authority_granted"] is False
 
 
 def test_missing_identity_is_named_before_the_latency_of_the_same_row():

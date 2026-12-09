@@ -22,7 +22,8 @@ python -m tools.systemone_validation_probe --expected-model <expected-id> --json
 ## Identity: verified, observed, unverified
 
 Identity is a property of the evidence that arrived for that scene, not of how the call was
-configured, and a scene that failed any assertion contributes to no identity count.
+configured. The identity partition covers every row, including a row that failed another
+assertion, and is reported separately from the passing-scene counts.
 
 With `--expected-model`, a scene that reports exactly that nonempty id and otherwise passes is
 `PASS` with `identity: "verified"`. A mismatch or a missing id is `FAIL` with
@@ -38,8 +39,11 @@ exact-match `PASS` and counted as `identity_observed_scenes`, never as
 `observed`: there was nothing to observe.
 
 `identity_verified_scenes`, `identity_observed_scenes` and `identity_unverified_scenes` are
-reported per scene and must sum to the number of scenes; a failed row lands in the last of the
-three whatever it reported.
+evidence totals over every row and always sum to the number of scenes. A matched-but-slow row is
+counted as `verified` (and as a latency failure); an observed-but-slow row is counted as
+`observed` (and as a latency failure); a missing or mismatched id is `unverified` whatever else
+failed. The report also prints the separate passing-scene counts, so identity evidence never
+turns a failed scene into a PASS or grants eligibility.
 
 ## Latency is its own figure
 
