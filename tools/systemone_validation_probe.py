@@ -1,24 +1,30 @@
-"""Provider-neutral System One validation probe (issue #134).
+"""Provider-neutral System One validation probe (Part of #134; the issue stays open).
 
 Sends ONE representative decision frame per Decider scene through the configured
 provider adapter and asserts, per scene:
 
 * **decider-shaped** -- the answer is a valid Choice whose ``option_id`` is one of the
   criteria sent (the provider raises :class:`InvalidResponse` otherwise);
-* **identity** -- the response reports a model id and, when ``expected_model`` is supplied,
-  it matches that id exactly. No provider family, model family or weights revision is
-  assumed by the probe;
+* **identity** -- when ``expected_model`` is supplied the reported model id must match it
+  exactly (``VERIFIED``, status ``PASS``); with no expected identity a nonempty reported id
+  stays ``OBSERVED``: the probe reports what the endpoint said about itself, it does not
+  confirm which provider or weights answered. No provider family, model family or weights
+  revision is assumed by the probe;
 * **latency** -- the decision round-trip is within the 1.0 s budget
   (``decision.systemone.requested`` -> ``decision.systemone.completed``);
 * **provider compatibility** -- every request uses the endpoint of the selected protocol
   (``systemone`` or ``openai-chat``); the adapter must not fall back to another path.
 
-This is evidence, not authority: it does not label choices, measure progress, grant
-Shadow/Guarded/Expanded authority or treat a successful probe as calibration. With no
-``--live-url`` it runs against an in-process synthetic server (CI-safe, no network); with
-``--live-url`` it probes the given endpoint and exits non-zero on any failed assertion.
+This is evidence, not authority. It does not label choices, measure reliability, verified
+progress or disagreement, grant Shadow/Guarded/Expanded authority and never treats a probe as
+native calibration; those stay open in #134. A scene that is not verified against an expected
+identity is reported separately and stays ``ineligible``: fail-closed eligibility is preserved,
+so neither a run nor an individual scene is ever marked eligible here. With no ``--live-url``
+it runs against an in-process synthetic server (CI-safe, no network); with ``--live-url`` it
+probes the given endpoint and exits non-zero on any failed assertion.
 
-Exit codes: 0 all pass, 1 one or more assertions failed, 2 configuration / unreachable.
+Exit codes: 0 every scene passed an assertion (identity may still be observation only),
+1 one or more assertions failed, 2 configuration / unreachable.
 """
 
 from __future__ import annotations
@@ -89,11 +95,13 @@ class SceneResult:
     scene_id: str
     protocol: str
     expected_model: str | None
-    status: str  # PASS | FAIL | ERROR
+    status: str  # PASS | OBSERVED | FAIL | ERROR
     choice: str | None = None
     response_model: str | None = None
     latency_ms: float | None = None
     error: str | None = None
+    #: ``verified`` only against an exact expected identity; ``observed`` is not confirmation
+    identity: str = "unverified"
 
 
 @dataclass
@@ -108,13 +116,23 @@ class ProbeOutcome:
     live: bool = False
 
     @property
+    def verified(self) -> int:
+        """Scenes whose reported identity was checked against an expected identity."""
+        return sum(1 for r in self.results if r.identity == "verified")
+
+    @property
+    def observed(self) -> int:
+        """Scenes that only reported an identity: observation, never verification."""
+        return sum(1 for r in self.results if r.status == "OBSERVED")
+
+    @property
     def exit_code(self) -> int:
         if not self.results:
             return 2
         if all(r.status == "ERROR" and (r.error or "").startswith("connection")
                for r in self.results):
             return 2
-        return 1 if any(r.status != "PASS" for r in self.results) else 0
+        return 1 if any(r.status in ("FAIL", "ERROR") for r in self.results) else 0
 
 
 def build_frame(scene: dict[str, Any]) -> DecisionFrame:
@@ -235,14 +253,18 @@ def _probe(base_url: str, *, protocol: str, request_model: str | None,
                     response_model == expected_model
                     if expected_model is not None else response_model is not None
                 )
+                # A nonempty reported id with no expected identity to compare it against is
+                # observation only: the probe never confirms the provider from a self-report.
+                identity = "verified" if expected_model is not None else "observed"
                 # The provider raises InvalidResponse for an unknown option, so reaching
                 # here already implies a choice; keep the explicit shape assertion.
                 shaped = result.option_id in legal
                 ok = shaped and identity_ok and latency_ms <= LATENCY_BUDGET_S * 1000.0
                 results.append(SceneResult(
                     scene=scene["scene"], scene_id=scene["scene_id"], protocol=protocol,
-                    expected_model=expected_model,
-                    status="PASS" if ok else "FAIL",
+                    expected_model=expected_model, identity=identity,
+                    status=("PASS" if ok else "FAIL") if expected_model is not None
+                    else ("FAIL" if not ok else "OBSERVED"),
                     choice=result.option_id, response_model=response_model,
                     latency_ms=latency_ms,
                     error=None if ok else (
@@ -286,8 +308,9 @@ def run_probe(*, live_url: str | None = None, protocol: str = "systemone",
     """Run the probe. With no ``live_url`` it uses an in-process synthetic server.
 
     ``expected_model`` is optional. When supplied, every scene must report exactly that
-    response identity; when omitted, a nonempty reported identity is required. No provider
-    or model family name is assumed.
+    response identity and is ``PASS``; when omitted, a nonempty reported identity is required
+    but only ``OBSERVED``: the report stays separate from exact-match verification. No provider
+    or model family name is assumed, and neither form grants scene eligibility.
     """
     if protocol not in PROTOCOLS:
         raise ValueError(f"protocol must be one of {PROTOCOLS}")
@@ -301,36 +324,45 @@ def run_probe(*, live_url: str | None = None, protocol: str = "systemone",
     server = _CaptureServer(protocol=protocol, model=model)
     try:
         return _probe(server.url, protocol=protocol, request_model=request_model,
-                      expected_model=model, api_key=None, capture=server.requests)
+                      expected_model=expected_model, api_key=None, capture=server.requests)
     finally:
         server.stop()
 
 
 def report(outcome: ProbeOutcome) -> str:
-    identity = outcome.expected_model or "reported id required"
+    identity = outcome.expected_model or "none supplied (observation only)"
     request_model = outcome.request_model or "(not sent)"
     lines = [
-        f"System One validation probe (issue #134) -- "
+        f"System One validation probe (Part of #134) -- "
         f"{'LIVE ' + outcome.base_url if outcome.live else 'synthetic (in-process)'}",
         f"protocol: {outcome.protocol}  |  request model: {request_model!r}  |  "
         f"expected identity: {identity!r}  |  latency budget: "
         f"{LATENCY_BUDGET_S * 1000:.0f} ms  |  endpoint: POST {outcome.expected_path}",
         "",
-        f"{'scene':<8} {'status':<6} {'choice':<10} {'model':<24} "
+        f"{'scene':<8} {'status':<8} {'identity':<10} {'choice':<10} {'model':<24} "
         f"{'latency_ms':>11}  note",
     ]
     for r in outcome.results:
         note = r.error or ""
         lines.append(
-            f"{r.scene:<8} {r.status:<6} "
+            f"{r.scene:<8} {r.status:<8} {r.identity:<10} "
             f"{(r.choice or '-'):<10} {(r.response_model or '-'):<24} "
             f"{(f'{r.latency_ms:.1f}' if r.latency_ms is not None else '-'):>11}  {note}"
         )
     passed = sum(1 for r in outcome.results if r.status == "PASS")
-    failed = sum(1 for r in outcome.results if r.status != "PASS")
+    observed = sum(1 for r in outcome.results if r.status == "OBSERVED")
+    failed = sum(1 for r in outcome.results if r.status in ("FAIL", "ERROR"))
     lines.append("")
-    lines.append(f"{passed}/{len(outcome.results)} scenes PASS, {failed} failed  ->  "
-                 f"exit {outcome.exit_code}")
+    lines.append(f"{passed}/{len(outcome.results)} scenes PASS (exact identity match), "
+                 f"{observed} observation only, {failed} failed  ->  exit {outcome.exit_code}")
+    if observed:
+        lines.append(
+            "identity: a nonempty reported model with no expected identity is observation only, "
+            "not a verified provider identity; report it separately from exact-match PASS"
+        )
+    lines.append("scene eligibility: not_evaluated  |  authority: none  |  "
+                 "native calibration: not_run  |  measured reliability, disagreement and "
+                 "verified progress: not measured here (#134 stays open)")
     unexpected = [p for p in outcome.request_paths if p.rstrip("/") != outcome.expected_path]
     if unexpected:
         lines.append("REGRESSION: requests used an endpoint outside the selected protocol")
@@ -342,7 +374,8 @@ def report(outcome: ProbeOutcome) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="System One validation probe (#134)")
+    parser = argparse.ArgumentParser(
+        description="System One validation probe (Part of #134; #134 stays open)")
     parser.add_argument("--live-url", default=None,
                         help="probe this endpoint (default: in-process synthetic server)")
     parser.add_argument("--protocol", choices=PROTOCOLS, default="systemone",
@@ -350,7 +383,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--request-model", default=None,
                         help="request-side model selector (required for openai-chat)")
     parser.add_argument("--expected-model", default=None,
-                        help="require this exact response identity (default: require nonempty)")
+                        help="require this exact response identity; without it a reported "
+                             "identity is observation only, never verification")
     parser.add_argument("--api-key", default=None,
                         help="bearer key for the live endpoint (default: $SYSTEM1_API_KEY)")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
@@ -369,6 +403,10 @@ def main(argv: list[str] | None = None) -> int:
             "expected_model": outcome.expected_model,
             "live": outcome.live, "latency_budget_ms": LATENCY_BUDGET_S * 1000.0,
             "endpoint": outcome.expected_path, "request_paths": outcome.request_paths,
+            "identity_verified_scenes": outcome.verified,
+            "identity_observed_scenes": outcome.observed,
+            "scene_eligibility": "not_evaluated", "authority_granted": False,
+            "native_calibration": "not_run",
             "results": [r.__dict__ for r in outcome.results],
             "exit_code": outcome.exit_code,
         }, indent=2, sort_keys=True))
