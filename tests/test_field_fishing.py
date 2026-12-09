@@ -378,27 +378,53 @@ def test_real_fishing_spec_pins_the_interrupt_policy_and_boundary_scenes():
     assert "dialog.printing" not in spec.allowed_scenes
 
 
-def test_kindle_road_no_bite_result_on_a_dialog_resolves_as_no_battle():
-    """A no-bite cast on the Kindle Road water edge returns as a button-wait dialog, not a
-    settled free field; the terminal and the postcondition must both accept that box.
+def test_kindle_road_no_bite_result_box_must_be_dismissed_then_settle():
+    """A no-bite cast on the Kindle Road water edge returns as a PAUSE_UNTIL_PRESS button-wait
+    dialog (not a settled free field).  Per Task_Fishing that box must be dismissed with A before
+    the avatar is released, so the held box is NOT itself a terminal: only a released auto-dismiss
+    box or a settled free field resolves as a no-battle.  A bite box ("on the hook") is also a
+    waiting box; calling it a terminal would drop the battle, so a waiting box can never be
+    reported no-battle at the tracker.
     """
     from pokegent.actions.field import fishing
 
-    # Terminal receives the no-bite box scene under dialog.* (waiting_for_button True).
-    obs = _obs(scene="dialog.advance", text_waiting=True, frame=3600)
+    # A held waiting box (the "on the hook" bite box *or* a not-yet-released no-bite box) is not
+    # a terminal -- drive dismisses it with A, then ball, etc. decides.  Tracker must not settle.
+    obs_wait = _obs(scene="dialog.advance", text_waiting=True, frame=3600)
     tracker = fishing.TerminalTracker()
-    assert tracker(obs) is True
+    assert tracker(obs_wait) is False
+    assert tracker.outcome is None
+
+    # A released auto-dismiss no-bite box (avatar no longer held) is the genuine no-battle result.
+    obs_released = SimpleNamespace(
+        scene=SimpleNamespace(scene_id="dialog.advance", busy=False),
+        snapshot=SimpleNamespace(
+            ui=SimpleNamespace(
+                valid=True,
+                main=SimpleNamespace(in_battle=False),
+                field=SimpleNamespace(valid=True, prevent_step=False, fade_active=False),
+                text=SimpleNamespace(
+                    valid=True, any_active=True, waiting_for_button=False
+                ),
+                script=SimpleNamespace(valid=True, controls_locked=False),
+            ),
+            emulator_frame=3600,
+        ),
+    )
+    tracker = fishing.TerminalTracker()
+    assert tracker(obs_released) is True
     assert tracker.outcome == "no_battle"
 
-    # resolved() accepts the dialog as a real attempt (no settled-field settle window needed).
+    # resolved() accepts the released auto-dismiss no-battle box as a real attempt; a still-held
+    # waiting box does not satisfy it (the action would not have returned to a settled state).
     from types import SimpleNamespace as _NS
 
-    ctx = _NS(
+    released_ctx = _NS(
         scene=SimpleNamespace(scene_id="dialog.advance", busy=False),
         before=_obs(scene="field.free", frame=0).snapshot,
-        after=_obs(scene="dialog.advance", text_waiting=True, frame=3600).snapshot,
+        after=obs_released.snapshot,
     )
-    assert fishing.resolved(ctx) is True
+    assert fishing.resolved(released_ctx) is True
 
     # A spurious tiny snapshot gap must not satisfy the plain settled-free-field path.
     settled_ctx = _NS(

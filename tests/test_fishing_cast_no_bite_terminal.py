@@ -90,10 +90,13 @@ def test_mid_reel_dots_dialog_is_not_a_no_bite_terminal():
     assert tracker.outcome is None
 
 
-def test_button_wait_no_bite_box_still_settles():
-    """Companion (GREEN): the button-wait no-bite box (``waiting_for_button`` True) is
-    the behaviour already handled and must keep settling as ``no_battle`` unchanged.
+def test_button_wait_no_bite_box_must_be_dismissed():
+    """The button-wait no-bite box (``waiting_for_button`` True) is the PAUSE_UNTIL_PRESS result.
+    Per Task_Fishing it must be dismissed with A before the avatar is released -- it is a handoff,
+    not itself a terminal.  The tracker must NOT report it as ``no_battle`` (a bite 'on the hook'
+    box is indistinguishable and would otherwise be dropped as a settled field).  ``drive``
+    advances it via ``Tap`` and then the real battle-XOR-settled-field terminal decides.
     """
     tracker = fishing.TerminalTracker()
-    assert tracker(_obs(scene="dialog.advance", text_waiting=True, frame=2400)) is True
-    assert tracker.outcome == "no_battle"
+    assert tracker(_obs(scene="dialog.advance", text_waiting=True, frame=2400)) is False
+    assert tracker.outcome is None
