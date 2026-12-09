@@ -1,5 +1,6 @@
 """Synthetic unknown screens through the real perception, hybrid, runner and executor."""
 
+import struct
 from types import SimpleNamespace
 
 import pytest
@@ -8,8 +9,11 @@ from addons.system_one.hybrid import HybridDecider
 from pokegent.actions import Registries
 from pokegent.actions._exec.executor import Executor
 from pokegent.actions.unknown import UnknownBuilder, register_unknown_recovery
+from pokegent.app import AppConfig, build_runner
 from pokegent.errors import ErrorCode
 from pokegent.events import EventType, MemoryEventLog
+from pokegent.games.gen3.firered.reader import ui_symbols as U
+from pokegent.games.gen3.firered.reader.memory_port import SnapshotMemoryReader
 from pokegent.games.gen3.firered.reader.schemas import (
     FlagSet,
     Health,
@@ -18,6 +22,7 @@ from pokegent.games.gen3.firered.reader.schemas import (
     StateSnapshot,
     VarTable,
 )
+from pokegent.games.gen3.firered.reader.ui import UiEvidenceReader
 from pokegent.games.gen3.firered.reader.ui_schemas import (
     FieldEvidence,
     MainEvidence,
@@ -27,6 +32,8 @@ from pokegent.games.gen3.firered.reader.ui_schemas import (
     TextEvidence,
     UiEvidence,
 )
+from pokegent.games.gen3.firered.rom.dialog_text import DialogText, text_buffer_address
+from pokegent.games.gen3.firered.rom.rom_data import load_profiles
 from pokegent.loop import EscalationKind, Runner, RunnerConfig, RunStatus
 from pokegent.options.models import ChoiceResult, DeciderTimeout, to_system_one_payload
 from pokegent.pipeline import Perceiver, PerceptionKind
@@ -38,8 +45,10 @@ from pokegent.user_config import load_user_config
 def harness(monkeypatch):
     def build(*, enabled=True, hybrid=True, valid_ui=True, locked=False, choices=("tap:b",),
               invalid_after=None, progress_at=(), busy=False, stop_wait=False,
-              no_progress_enabled=True, oscillate=False):
+              no_progress_enabled=True, oscillate=False, ui_from_ram=None,
+              typed_choice="wait:30", max_steps=30):
         state = SimpleNamespace(frame=0, seq=0, actions=0, money=0, cursor=0, valid=True)
+        buttons_pressed = []
         calls, offers, results = [], [], []
         events = MemoryEventLog("synthetic")
 
@@ -47,14 +56,15 @@ def harness(monkeypatch):
             def read_snapshot(self):
                 state.seq += 1
                 section = dict(valid=True, confidence=1)
-                ui = UiEvidence(
+                ui = ui_from_ram.read(state.actions) if ui_from_ram is not None else UiEvidence(
                     valid=valid_ui, main=MainEvidence(**section, state=state.cursor),
                     tasks=TaskEvidence(**section), text=TextEvidence(**section),
                     script=ScriptEvidence(**section), menu=MenuEvidence(**section),
                     field=FieldEvidence(**section), controls_locked=locked,
                 )
-                return StateSnapshot.create(
-                    rom_profile="synthetic", snapshot_seq=state.seq, emulator_frame=state.frame,
+                snapshot = StateSnapshot.create(
+                    rom_profile=ui_from_ram.profile.profile_id if ui_from_ram else "synthetic",
+                    snapshot_seq=state.seq, emulator_frame=state.frame,
                     health=Health(valid=state.valid, read_errors=() if state.valid else (
                         ReadError(subsystem="test", code="corrupt", message="synthetic failure"),
                     )),
@@ -64,6 +74,9 @@ def harness(monkeypatch):
                     flags=FlagSet() if state.valid else None,
                     vars=VarTable() if state.valid else None,
                 ).with_ui(ui)
+                if ui_from_ram is not None and ui_from_ram.text is not None:
+                    app.bundle.sidecar.put(snapshot, ui_from_ram.text)
+                return snapshot
 
         class Actor:
             def advance_frames(self, frames):
@@ -72,6 +85,7 @@ def harness(monkeypatch):
 
             def tap(self, buttons, hold_frames=2, wait_frames=1):
                 state.actions += 1
+                buttons_pressed.append(buttons)
                 state.frame += hold_frames + wait_frames
                 if state.actions in progress_at:
                     state.money += 1
@@ -116,14 +130,33 @@ def harness(monkeypatch):
             def clear_autoplay_pending(self):
                 pass
 
+            def mark_autoplay(self, *args, **kwargs):
+                pass
+
         monkeypatch.setattr("addons.system_one.hybrid.ExternalDecider", Bridge)
         system1 = SimpleNamespace(
-            decide=lambda frame: calls.append(frame) or ChoiceResult(option_id="wait:30"),
+            decide=lambda frame: calls.append(frame) or ChoiceResult(option_id=typed_choice),
         )
         decider = HybridDecider(
             system1, port=19760, external_timeout=1, events=events,
             escalate_unknown_scene=enabled, escalate_on_no_progress=no_progress_enabled,
         ) if hybrid else system1
+        if ui_from_ram is not None:
+            # Exercise the actual assembly even if a caller still carries the old opt-in.
+            decider.controller_recovery = True
+            monkeypatch.setattr("pokegent.app.CompositeSnapshotSource", lambda *a, **k: Source())
+            app = build_runner(
+                actor=Actor(), profile=ui_from_ram.profile, events=events, decider=decider,
+                config=AppConfig(
+                    max_steps=max_steps, save_final_state=False,
+                    runner={"no_progress_limit": 3, "confirm_scenes": False},
+                ),
+            )
+            return SimpleNamespace(
+                runner=app.runner, executor=app.executor, perceiver=app.perceiver, state=state,
+                offers=offers, results=results, calls=calls, buttons_pressed=buttons_pressed,
+                registries=app.bundle.registries, events=events,
+            )
         registries = Registries.new()
         if hybrid and enabled:
             register_unknown_recovery(registries)
@@ -142,6 +175,170 @@ def harness(monkeypatch):
                                perceiver=perceiver, state=state, offers=offers,
                                results=results, calls=calls, events=events, registries=registries)
     return build
+
+
+@pytest.fixture
+def field_message_ram():
+    profile = load_profiles().get("firered-us-rev0")
+    port = SnapshotMemoryReader({0x02000000: bytes(0x40000), 0x03000000: bytes(0x8000)})
+
+    def addr(symbol):
+        return profile.symbol(symbol).address
+
+    def callback(name):
+        port.poke_u32(addr("gMain") + U.MAIN_CALLBACK2, addr(name) | 1)
+
+    def task(slot, name, *, data=()):
+        raw = struct.pack("<I4B16h", addr(name) | 1, 1, 0xFE, 0xFF, 80,
+                          *data, *([0] * (16 - len(data))))
+        port.poke(addr("gTasks") + slot * U.TASK_SIZE, raw)
+
+    def printer(window_id):
+        window = addr("gWindows") + window_id * U.WINDOW_SIZE
+        port.poke(window, bytes(U.WINDOW_SIZE))
+        port.poke(window + U.WIN_WIDTH, bytes((27, 4)))
+        printer = addr("sTextPrinters") + window_id * U.TEXT_PRINTER_SIZE
+        port.poke(printer + U.TP_WINDOW_ID, bytes((window_id,)))
+        port.poke(printer + U.TP_ACTIVE, b"\x01")
+        wait = next(state for state, name in U.RENDER_STATE_NAMES.items() if name == "wait")
+        port.poke(printer + U.TP_STATE, bytes((wait,)))
+        port.poke_u32(printer + U.TP_CURRENT_CHAR, text_buffer_address(profile))
+
+    def native(name):
+        port.poke(addr("sGlobalScriptContext") + U.SCTX_MODE, b"\x02")
+        port.poke_u32(addr("sGlobalScriptContext") + U.SCTX_NATIVE_PTR, addr(name) | 1)
+
+    callback("CB2_Overworld")
+    port.poke(addr("gMain") + U.MAIN_FLAGS, b"\x00")
+    for window_id in range(U.NUM_WINDOWS):
+        port.poke(addr("gWindows") + window_id * U.WINDOW_SIZE + U.WIN_BG, b"\xff")
+    port.poke(addr("sMenu") + U.SMENU_WINDOW_ID, b"\xff")
+    port.poke(addr("sYesNoWindowId"), b"\xff")
+    port.poke(addr("sStartMenuWindowId"), b"\xff")
+    task(0, "Task_DrawFieldMessageBox", data=(2,))
+    printer(0)
+    native("IsFieldMessageBoxHidden")
+    ram = SimpleNamespace(
+        profile=profile, addr=addr, callback=callback, task=task, printer=printer,
+        native=native, port=port, text=None,
+    )
+    ram.read = lambda _actions: UiEvidenceReader(port, ram.profile).read()
+    return ram
+
+
+def test_firered_field_message_advances_via_typed_dialog(harness, field_message_ram):
+    ram = field_message_ram
+    ram.port.poke(ram.addr("sLockFieldControls"), b"\x01")
+    read = ram.read
+
+    def read_after_action(actions):
+        if actions:
+            ram.port.poke(ram.addr("gTasks") + U.TASK_IS_ACTIVE, b"\x00")
+            ram.port.poke(ram.addr("sTextPrinters") + U.TP_ACTIVE, b"\x00")
+            ram.native("WaitForAorBPress")
+        return read(actions)
+
+    ram.read = read_after_action
+    h = harness(ui_from_ram=ram, typed_choice="advance_text", max_steps=1)
+    before = h.perceiver.perceive("before")
+    assert before.scene.scene_id == "dialog.advance"
+    assert before.frame.chooseable_ids() == ("advance_text",)
+    h.runner.run()
+    assert [b.upper() for b in h.buttons_pressed] == ["A"]
+    assert not h.offers
+    assert len(h.events.of_type(EventType.ACTION_VERIFIED)) == 1
+    after = h.perceiver.perceive("after")
+    assert after.scene.scene_id == "dialog.end"
+    assert after.frame.chooseable_ids() == ("close_dialog",)
+
+
+@pytest.mark.parametrize("case", [
+    "foreign-printer", "multiple-printers", "invalid-tasks", "missing-owner",
+    "missing-menu-symbol", "foreign-task", "invalid-field", "fade", "forced-movement", "battle",
+])
+def test_uncertain_firered_text_cannot_confirm(harness, field_message_ram, case):
+    ram = field_message_ram
+    if case == "foreign-printer":
+        ram.port.poke(ram.addr("sTextPrinters") + U.TP_ACTIVE, b"\x00")
+        ram.printer(1)
+    if case == "multiple-printers":
+        ram.printer(1)
+    if case == "invalid-tasks":
+        ram.port.poke(ram.addr("gTasks") + U.TASK_IS_ACTIVE, b"\x02")
+    if case == "missing-owner":
+        ram.port.poke(ram.addr("gTasks") + U.TASK_IS_ACTIVE, b"\x00")
+    if case == "missing-menu-symbol":
+        ram.profile = ram.profile.model_copy(update={
+            "symbols": {name: symbol for name, symbol in ram.profile.symbols.items()
+                        if name != "sStartMenuCursorPos"},
+        })
+    if case == "invalid-field":
+        ram.port.poke(ram.addr("gPlayerAvatar") + U.AVATAR_RUNNING_STATE, b"\xff")
+    if case == "fade":
+        ram.port.poke(ram.addr("gPaletteFade") + U.PF_ACTIVE_WORD,
+                      struct.pack("<H", U.PF_ACTIVE_MASK))
+    if case == "forced-movement":
+        ram.port.poke(ram.addr("gPlayerAvatar") + U.AVATAR_FLAGS, b"\x40")
+    if case == "battle":
+        ram.port.poke(ram.addr("gMain") + U.MAIN_FLAGS, bytes((U.MAIN_IN_BATTLE_BIT,)))
+    if case not in {"invalid-tasks", "battle"}:
+        # A field UI task can own input independently of the message printer.
+        ram.task(1, "Task_ShopMenu")
+    h = harness(ui_from_ram=ram, choices=("tap:a",), typed_choice="tap:a")
+    frame = h.perceiver.perceive("before").frame
+    assert frame.scene_id == "scene.unknown"
+    result = h.executor.execute(frame, "tap:a")
+    assert h.runner.run().status is RunStatus.SAFE_PAUSE
+    assert result.error_code is ErrorCode.E_UNKNOWN_OPTION
+    assert not result.input_trace and not h.buttons_pressed
+    assert h.offers
+    assert all("tap:a" not in offer.chooseable_ids() for offer, _ in h.offers)
+
+
+def test_callback_change_discards_pending_unknown_input(harness, field_message_ram):
+    ram = field_message_ram
+    ram.task(1, "Task_ShopMenu")
+    h = harness(ui_from_ram=ram)
+    frame = h.perceiver.perceive("before").frame
+    assert frame.scene_id == "scene.unknown" and "tap:b" in frame.chooseable_ids()
+    ram.callback("CB2_LoadMap")
+    result = h.executor.execute(frame, "tap:b")
+    assert result.error_code is ErrorCode.E_SCENE_CHANGED
+    assert not result.input_trace and not h.buttons_pressed
+
+
+@pytest.mark.parametrize("ready", [True, False], ids=["irreversible", "unreadable-menu"])
+def test_field_prompt_with_waiting_printer_blocks_unavailable_confirm(
+    harness, field_message_ram, ready,
+):
+    ram = field_message_ram
+    ram.task(1, "Task_YesNoMenu_HandleInput", data=(0, 0, 5))
+    ram.port.poke(ram.addr("sMenu") + U.SMENU_WINDOW_ID, b"\x01")
+    ram.port.poke(ram.addr("sMenu") + U.SMENU_MAX_CURSOR_POS, b"\x01")
+    ram.port.poke(ram.addr("sYesNoWindowId"), b"\x01")
+    if ready:
+        ram.port.poke(ram.addr("gWindows") + U.WINDOW_SIZE + U.WIN_BG, b"\x00")
+    ram.text = DialogText(("Release this creature?",), source="synthetic")
+    h = harness(ui_from_ram=ram, choices=("tap:a",), typed_choice="yes", max_steps=1)
+    before = h.perceiver.perceive("before")
+    if ready:
+        assert before.scene.scene_id == "dialog.yes_no"
+        assert before.frame.chooseable_ids() == ("no",)
+        result = h.executor.execute(before.frame, "yes")
+        assert result.error_code is ErrorCode.E_NOT_CHOOSEABLE
+        assert not result.input_trace
+    else:
+        assert before.scene.scene_id == "dialog.unknown"
+        assert before.frame is None
+    h.runner.run()
+    assert not h.buttons_pressed
+
+
+def test_unproven_controller_recovery_setting_is_rejected(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("hybrid:\n  controller_recovery: true\n")
+    with pytest.raises(ValueError, match="unknown hybrid settings: controller_recovery"):
+        load_user_config(path, environ={})
 
 
 def test_unknown_offered_to_agent_with_bounded_real_execution(harness):

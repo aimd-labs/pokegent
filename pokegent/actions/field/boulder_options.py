@@ -40,7 +40,7 @@ from pokegent.games.gen3.firered.maps.map_boulders import armed, boulders, puzzl
 from pokegent.games.gen3.firered.maps.map_schema import MapState
 from pokegent.navigation.routing import MapGraph
 from pokegent.navigation.serving import serves_goal
-from pokegent.options.models import Legality, Option, Risk
+from pokegent.options.models import OBJECTIVE_RELATION_NOT_SERVING, Legality, Option, Risk
 from pokegent.options.render import register_fact_renderer, render_facts
 
 PUSH_BOULDERS = "field.push_boulders"
@@ -156,28 +156,6 @@ def _exit_goals(options: list[Option], state: MapState, objective: Any) -> tuple
     return tuple(sorted(set(out)))
 
 
-def _objective_target_gn(obj: Any) -> tuple[int, int] | None:
-    """The ``(group, number)`` of ``obj``'s target map, or ``None`` when unreadable.
-
-    Accepts both ``navigation_target`` and ``target``, and both the ``map_key=(g, n)`` and the
-    resolved ``group``/``number`` attr shapes (a plain ``Objective`` vs a ``ResolvedTarget``).
-    """
-    key = getattr(obj, "map_key", None)
-    if key is not None and len(key) == 2:
-        try:
-            return (int(key[0]), int(key[1]))
-        except (TypeError, ValueError, IndexError):
-            pass
-    grp = getattr(obj, "group", None)
-    num = getattr(obj, "number", None)
-    if grp is not None and num is not None:
-        try:
-            return (int(grp), int(num))
-        except (TypeError, ValueError):
-            return None
-    return None
-
-
 def _objective_target_xy(
     target: Mapping[str, Any], state: MapState, objective: Any
 ) -> Tile2 | None:
@@ -207,128 +185,6 @@ def depends_on(state: MapState) -> str | None:
                 if other.reveal_flag == b.hide_flag and data.holes:
                     return f"{data.name} ({data.holes[0].tile[0]}, {data.holes[0].tile[1]})"
     return None
-
-
-def _warp_serves_cross_map_goal(
-    goal: Goal, options: list[Option], state: MapState, objective: Any
-) -> bool:
-    """True when ``goal`` is a warp whose destination is the objective's cross-map target.
-
-    The Dotted Hole / Ruin Valley hole: the objective is on the map the warp leads TO (a
-    different map from where the player stands).  Only such a goal-serving warp is demoted when
-    its boulder gate is unsolvable, so unrelated warps (and same-map objectives) keep theirs.
-    """
-    if objective is None or goal.kind != "warp":
-        return False
-    tgt = getattr(objective, "navigation_target", None) or getattr(objective, "target", None)
-    if tgt is None:
-        return False
-    target_gn = _objective_target_gn(tgt)
-    ident = state.identity
-    if target_gn is None or target_gn == (ident.group, ident.number):
-        return False
-    oid = f"warp:{ident.group}:{ident.number}:{goal.key[0]}"
-    for o in options:
-        t = o.facts.get("target", {})
-        if o.id != oid or not isinstance(t, dict) or t.get("kind") != "warp":
-            continue
-        dest = t.get("dest")
-        if dest and isinstance(dest, (list, tuple)) and len(dest) == 2:
-            try:
-                return (int(dest[0]), int(dest[1])) == target_gn
-            except (TypeError, ValueError):
-                pass
-    return False
-
-
-def _demote_warp_on_unsolvable_gate(
-    goal: Goal,
-    options: list[Option],
-    state: MapState,
-    capability,
-    objective: Any,
-) -> None:
-    """Mirror the ``cut_door`` gate: a goal-serving cross-map step-warp whose boulder gate the
-    solver calls ``unsolvable`` must not stay a clean LEGAL option, or the child churns on a warp
-    that provably cannot fire (E_POSTCONDITION_NOT_MET / map_unchanged, 2600+ frames).  Demote it
-    out of the legal set until the gate clears (once the boulder plan turns solvable the warp is
-    legal again and the push-then-enter route is offered).
-    """
-    if not _warp_serves_cross_map_goal(goal, options, state, objective):
-        return
-    ident = state.identity
-    oid = f"warp:{ident.group}:{ident.number}:{goal.key[0]}"
-    for i, o in enumerate(options):
-        if o.id != oid or not o.chooseable:
-            continue
-        base = dict(o.facts)
-        base["reason"] = "boulder_gate_unsolvable"
-        base["goal_blocked"] = "unsolvable_boulder_gate"
-        base["needs"] = {"move": capability.name, "badge": capability.badge_name}
-        label = o.label or o.id
-        options[i] = o.model_copy(
-            update={
-                "legality": Legality.UNAVAILABLE,
-                "facts": base,
-                "description": (
-                    f"{label}. Not possible now: the entrance is blocked by a Strength boulder "
-                    "puzzle the engine cannot clear from here. Push the gating boulders with "
-                    f"Strength first (needs {capability.name} and the {capability.badge_name} "
-                    "Badge)."
-                )[:600],
-            }
-        )
-        return
-
-
-def _recovery_option(
-    base_id: str, map_name: str, state: MapState, options: list[Option]
-) -> Option | None:
-    """A typed recovery for an unsolvable plan on a map with displaced boulders.
-
-    Gen 3 resets displaced boulders to their start tiles when the map reloads, so the recovery is
-    to leave the map (nearest warp/edge) and return.  ``base_id`` is the unsolvable ``boulder_plan``
-    id; the recovery reuses the nearest exit so the decider has exactly one escape hatch instead of
-    looping on the unsolvable plan.
-    """
-    exits = [
-        o
-        for o in options
-        if isinstance(o.facts.get("target"), dict)
-        and o.facts["target"].get("kind") in ("warp", "edge")
-        and o.executor_ref not in (None, "")
-    ]
-    if not exits:
-        return None
-    p = state.player
-    px, py = (p.x, p.y) if p is not None else (0, 0)
-    exit_ = min(
-        exits,
-        key=lambda o: abs(o.facts["target"].get("x", px) - px)
-        + abs(o.facts["target"].get("y", py) - py),
-    )
-    kind = exit_.facts["target"]["kind"]
-    return Option(
-        id=f"{base_id}:reload",
-        label="Reset the pushed boulders: leave this map and come back",
-        description=(
-            "The boulders were pushed out of place and this puzzle cannot be finished from here. "
-            "Leave the map through the nearest exit and return: Gen 3 resets displaced boulders to "
-            f"their start tiles, so the puzzle becomes solvable again. ({kind})"
-        ),
-        legality=Legality.LEGAL,
-        facts={
-            "target": {"kind": "boulder_plan", "map": [state.identity.group, state.identity.number],
-                       "goal": ":reload"},
-            "recovery": "reload_map",
-            "reason": "boulders_displaced_unsolvable",
-            "exit": kind,
-            "reset_on_reload": True,
-        },
-        executor_ref=exit_.executor_ref,
-        executor_args=dict(exit_.executor_args or {}),
-        risk=Risk.NORMAL,
-    )
 
 
 def boulder_options(
@@ -376,22 +232,14 @@ def boulder_options(
             facts["reason"] = reason
             if waiting and reason in ("no_boulder", "unsolvable"):
                 facts["depends_on"] = waiting
+            if reason in ("unsolvable", "search_bound") and _serves(
+                facts, state, by_id, objective, graph, goal
+            ):
+                facts.update(
+                    serves_goal=False,
+                    objective_relation=OBJECTIVE_RELATION_NOT_SERVING,
+                )
             out.append(_diagnostic(option_id, label, facts, Legality.UNAVAILABLE, reason))
-            # Issue #624: an unsolvable plan with displaced boulders is a dead end the player can
-            # only escape by reloading the map (Gen 3 resets displaced boulders on map load).
-            # Offer ONE typed recovery option: leave via the nearest exit (resets the boulders to
-            # their start tiles) then return.  Without this the decider loops on the unsolvable
-            # plan forever.
-            if reason == "unsolvable" and any(b.displaced for b in boulders(state)):
-                recovery = _recovery_option(option_id, ident.name, state, options)
-                if recovery is not None:
-                    out.append(recovery)
-            # Mirror the cut_door gate: a goal-serving cross-map step-warp behind an unsolvable
-            # boulder plan must not stay a clean LEGAL warp, or the child churns pressing a door
-            # it can never cross (E_POSTCONDITION_NOT_MET / map_unchanged).  Demote it out of the
-            # legal set so the decider moves to the Strength interaction instead (Dotted Hole).
-            if result.reason == "unsolvable":
-                _demote_warp_on_unsolvable_gate(goal, options, state, capability, objective)
             continue
         facts.update(_plan_facts(result, state, by_id))
         if not capability.available:
@@ -400,8 +248,12 @@ def boulder_options(
             out.append(_diagnostic(option_id, label, facts, Legality.UNAVAILABLE, reason))
             continue
         facts["steps"] = result.cost
+        if result.pushes:
+            facts["approach_tile"] = result.pushes[0].stand
         facts["activations"] = 0 if is_armed else 1
-        serves = _serves(result, facts, state, by_id, objective, graph, goal)
+        serves = _serves(
+            facts, state, by_id, objective, graph, goal, caps=_plan_caps(state, result)
+        )
         if serves is not None:
             facts["serves_goal"] = serves
         out.append(
@@ -494,7 +346,7 @@ def _plan_facts(plan: Plan, state: MapState, by_id: Mapping[str, Option]) -> dic
     return facts
 
 
-def _serves(plan, facts, state, by_id, objective, graph, goal) -> bool | None:
+def _serves(facts, state, by_id, objective, graph, goal, *, caps=()) -> bool | None:
     """The plan serves the objective when it is, or unlocks, an exit that does."""
     if objective is None:
         return None
@@ -509,7 +361,6 @@ def _serves(plan, facts, state, by_id, objective, graph, goal) -> bool | None:
             conn = next((c for c in state.connections if c.direction == goal.key[0]), None)
             if conn is not None:
                 candidates.append(f"edge:{goal.key[0]}:{conn.dest_group}:{conn.dest_number}")
-    caps = _plan_caps(state, plan)
     answers = []
     for oid in candidates:
         base = by_id.get(oid)
@@ -569,7 +420,11 @@ def _expected(goal: Goal) -> str:
 def _diagnostic(
     option_id: str, label: str, facts: dict[str, Any], legality: Legality, reason: str
 ) -> Option:
-    parts = [f"{label}. Not possible now: {reason.replace('_', ' ')}."]
+    message = {
+        "unsolvable": "The planner exhausted the available push sequences.",
+        "search_bound": "No solution was found within the search limit.",
+    }.get(reason, f"Not possible now: {reason.replace('_', ' ')}.")
+    parts = [f"{label}. {message}"]
     rendered = render_facts({k: facts[k] for k in ("pushes", "walk", "depends_on") if k in facts})
     if rendered:
         parts.append(rendered.rstrip(".") + ".")

@@ -91,6 +91,10 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
    frames (`ExecutorSpec.max_inputs/max_frames`); exhausting a bound is `timed_out`.
 6. A macro is checked at every step boundary against its `allowed_scenes` (default: the option's scene);
    busy phases are waited out (bounded); anything else stops it (`interrupted`, remaining steps unsent).
+   In FireRed fishing, `field.fish` keeps ownership after the bag use. It can acknowledge the
+   single window-0 printer once when fresh RAM shows the fishing task in its result phase,
+   the field locked, and the printer waiting for a button. Verification requires a battle
+   scene or a continuously settled free field. Both waits are bounded.
 7. A tap is logged before the actor call, so an uncertain press is never reported as "no input".
 8. Unknown/unsupported/escalation-only scene, no builder, no chooseable option, invalid snapshot:
    no input; diagnostics event; escalation (or SAFE_PAUSE for invalid/unsupported ROM).
@@ -108,6 +112,17 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
    (`decision.route`, action source `route`); residual cases keep the post-provider veto.
 10. The same (scene, option, fingerprint) attempted `no_progress_limit` times inside
     `no_progress_window` iterations: `progress.stuck` + escalation.
+    In `field.free` and `field.darkness`, two timeouts or unverified outcomes with the same
+    error code, target and approach within `no_progress_window` field actions make that option
+    `UNAVAILABLE` with reason `repeated_failure`. Walking and battle interruptions can leave
+    this evidence intact. Map, geometry, prerequisite or objective changes can rearm the
+    action. A successful outcome or progress for that action clears its count. A partial
+    walk toward a boulder can still count as a failed push when the board stays the same.
+    A boulder route without an executable plan reports `unsolvable` if the modeled search is
+    exhausted or `search_bound` if it reaches a search limit. Individual pushes and alternate
+    routes keep their own legality checks. An unsolvable plan does not turn an outbound exit
+    into a reload action. A reload requires a verified return route and checks of the boulder
+    positions after returning.
     For a typed warp, `no_progress_limit` input-bearing interruptions by battle on the same
     source map and objective revision block the next retry with `warp_battle_retry_limit`.
     That block is terminal for the same (map, objective revision): it is re-armed only by an

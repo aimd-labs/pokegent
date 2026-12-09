@@ -39,12 +39,18 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from pokegent.actions._exec.contracts import ActionContract, ExpectedState
+from pokegent.actions._exec.models import ActionResult, ActionStatus
 from pokegent.actions.field import bike, cut_door, fieldmenu, fly, thin_ice
 from pokegent.actions.field import evidence as E
 from pokegent.actions.field import nav as N
 from pokegent.actions.field import targets as T
-from pokegent.actions.field.attempts import AttemptLedger, capability_signature
-from pokegent.actions.field.boulder_options import BoulderPlans, boulder_options
+from pokegent.actions.field.attempts import (
+    AttemptLedger,
+    capability_signature,
+    field_failure_scope,
+    typed_action_key,
+)
+from pokegent.actions.field.boulder_options import PUSH_BOULDERS, BoulderPlans, boulder_options
 from pokegent.actions.field.capabilities import field_capability
 from pokegent.actions.field.league import heal_advice, league_readiness
 from pokegent.actions.field.surf.options import surf_options
@@ -61,6 +67,7 @@ from pokegent.games.gen3.firered.maps.map_motion import predict_step
 from pokegent.games.gen3.firered.maps.map_schema import MapState, snapshot_map_identity
 from pokegent.games.gen3.firered.maps.obstacles import kind_for_role
 from pokegent.games.gen3.firered.maps.world import WorldAdapter, WorldView
+from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.games.gen3.firered.rom.constants import FLAG_BADGE01_GET, NUM_BADGES
 from pokegent.goals.models import Objective, probe_leaves
 from pokegent.goals.tracker import evaluate_probe
@@ -71,6 +78,7 @@ from pokegent.navigation.serving import serves_goal
 from pokegent.navigation.trigger_matching import first_planned_gate_at
 from pokegent.options.models import (
     OBJECTIVE_RELATION_NOT_SERVING,
+    DecisionFrame,
     Legality,
     Option,
     Risk,
@@ -288,6 +296,17 @@ def _failure_counts_toward_demotion(failure: Mapping[str, Any]) -> bool:
     return "interrupted" not in reason
 
 
+def _unavailable_action(option: Option, reason: str, explanation: str, **facts: Any) -> Option:
+    return Option(
+        id=option.id,
+        label=option.label,
+        description=f"{option.label}. {explanation}",
+        legality=Legality.UNAVAILABLE,
+        facts={**option.facts, **facts, "reason": reason},
+        verb=option.verb,
+    )
+
+
 USE_FLY = "field.use_fly"
 USE_BIKE = "field.use_bike"
 PC_TOOL = "field.tool_done"
@@ -419,6 +438,38 @@ class FieldBuilder:
             return FrameDraft(options=(), state_fingerprint=fingerprint(scene_id))
         return self._free(ctx)
 
+    def record_action_result(
+        self, snapshot: StateSnapshot, frame: DecisionFrame, option_id: str, result: ActionResult,
+        *, window: int,
+    ) -> None:
+        if frame.scene_id not in (E.FREE, E.DARKNESS):
+            return
+        option = frame.get(option_id)
+        if option is None or not option.chooseable:
+            return
+        scope = field_failure_scope(snapshot, frame.goal_id, frame.goal_revision)
+        if scope is None:
+            return
+        interrupted = result.interrupted_scene is not None or (
+            result.status is ActionStatus.INTERRUPTED
+        )
+        # A partial walk toward a boulder can report positional progress without moving it.
+        # An eventual boulder move changes the observed geometry and retires the evidence.
+        approach_only = (
+            result.non_positional_progress is False
+            and (option.facts.get("obstacle") == "boulder" or option.executor_ref == PUSH_BOULDERS)
+        )
+        clear = not interrupted and (
+            result.status is ActionStatus.APPLIED
+            or (result.progressed is True and not approach_only)
+        )
+        failed = result.status in (ActionStatus.TIMED_OUT, ActionStatus.UNCERTAIN)
+        self.ledger.record_typed_outcome(
+            scope, typed_action_key(snapshot, option),
+            result.error_code if failed and not interrupted and not clear else None,
+            clear=clear, window=window,
+        )
+
     def _fly_map(self, ctx: BuildContext) -> FrameDraft:
         """Recover a Fly map left open across restart, using only typed RAM evidence."""
         snap = ctx.snapshot
@@ -539,6 +590,9 @@ class FieldBuilder:
         snap = ctx.snapshot
         state = snap.map
         scene_id = ctx.scene.scene_id
+        scope = field_failure_scope(snap, ctx.goal_id, ctx.goal_revision)
+        if scope is not None:
+            self.ledger.observe_field_scope(scope)
         if state is None or state.player is None:
             diag = self._diagnostic("map_unreadable", "The map could not be read",
                                     Legality.UNKNOWN, "map_unreadable")  # fmt: skip
@@ -1039,10 +1093,26 @@ class FieldBuilder:
             options += list(
                 MansionBuilder().build(BuildContext(snapshot=snap, scene=ctx.scene)).options
             )
-        options = self._dedupe_options(
-            options
-        )  # live-0072: two builders emitted 'bike_on' -> invalid frame
-        lineage = {option.id: option for option in options}
+        # Route annotation can add an executor to an ordinary route diagnostic. Hold these
+        # diagnostics out of that pass so no route can reoffer a blocked action.
+        blocked: list[Option] = []
+        built = self._dedupe_options(options)
+        options = []
+        for option in built:
+            code = self.ledger.repeated_failure(typed_action_key(snap, option))
+            if code is not None:
+                hint = f"The action failed twice for the same target and approach ({code.value})."
+                blocked.append(_unavailable_action(
+                    option, "repeated_failure", hint, history_hint=hint, error_code=code.value
+                ))
+            elif (
+                option.facts.get("reason") in ("unsolvable", "search_bound")
+                and option.id.startswith("boulder_plan:")
+            ):
+                blocked.append(option)
+            else:
+                options.append(option)
+        lineage = {option.id: option for option in (*options, *blocked)}
         if self.navigation is not None:
             options, navigation_plan = self.navigation.annotate(
                 options, snap, resolved, plan=navigation_plan
@@ -1103,6 +1173,7 @@ class FieldBuilder:
                     navigation_result.unknown_reason,
                 )
             )
+        options += blocked
         chooseable = [o for o in options if o.chooseable]
         chooseable.sort(key=lambda option: _objective_order_key(option, objective))
         diagnostics = [o for o in options if not o.chooseable]
@@ -2956,22 +3027,6 @@ class FieldBuilder:
             and failure.get("option_id") == target.option_id
             and _failure_counts_toward_demotion(failure)
         )
-        # Issue #624: a field obstacle that failed TWICE with the SAME error code on an UNCHANGED
-        # state fingerprint is genuinely stuck, not temporarily obstructed.  Group this option's
-        # demotion-eligible recent failures by (error code, state fingerprint); a group of >= 2
-        # means the identical interaction failed twice at the same world state, so the push can
-        # never succeed until the map or state changes.  That is bounded recovery, not a legality
-        # loosening: the option stops being chooseable instead of looping for an hour.
-        from collections import Counter
-
-        identical_groups = Counter(
-            (failure.get("error_code"), failure.get("state_fingerprint"))
-            for failure in ctx.recent_failed
-            if failure.get("scene_id") == "field.free"
-            and failure.get("option_id") == target.option_id
-            and _failure_counts_toward_demotion(failure)
-        )
-        repeated_identical = max(identical_groups.values(), default=0)
         # Special-family field interactions do not share the field macro's ledger.  The runner's
         # bounded recent-failure window is the common demotion source for those options and for
         # field macros whose generator was stopped before its finally block recorded a ledger row.
@@ -2982,7 +3037,7 @@ class FieldBuilder:
             )
             if attempt.last_reason:
                 facts["history_hint"] += f"; last result {attempt.last_reason}"
-        if repeated_failure or repeated_identical >= 2:
+        if repeated_failure:
             failed_attempts = attempt.total if attempt is not None else recent_failures
             facts["history_hint"] = (
                 f"history: tried this target {failed_attempts} time(s) without a verified completion"  # noqa: E501
@@ -2994,11 +3049,6 @@ class FieldBuilder:
         # annotation treat it as a demoted candidate.  This preserves manual recovery while
         # preventing a failed field macro from becoming the planner's next step forever.
         legality = Legality.LEGAL
-        # The identical-repeat group is the one case #624 wants demoted outright: the same push
-        # failed twice at the same world state, so it is not a manual-recovery candidate.
-        if repeated_identical >= 2 and target.kind in ("obstacle", "boulder", "grass"):
-            legality = Legality.UNAVAILABLE
-            facts["reason"] = "repeated_failure"
         if plan is None:
             # Forced movement is executable in the current world, so test it before diagnostic
             # relaxations remove static NPCs or obstacles and describe a counterfactual route.
@@ -3028,6 +3078,7 @@ class FieldBuilder:
             facts["trigger_untested"] = True
             legality = Legality.CONDITIONAL
         facts["steps"] = plan.length
+        facts["approach_tile"] = plan.approach.stand
         facts["grass_tiles"] = plan.grass_tiles
         facts["encounter_tiles"] = plan.encounter_tiles
         facts["ledges"] = plan.ledges

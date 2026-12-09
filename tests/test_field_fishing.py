@@ -1,10 +1,4 @@
-"""Fishing (#176): the rod offer is already RAM-gated; the cast is a task-owned, input-free flow.
-
-Source proof: pret/pokefirered @ 037335f4, ``src/item_use.c`` (CanFish/StartFishing) and
-``src/field_player_avatar.c`` (Task_Fishing).  The bite path prints and then calls
-``FishingWildEncounter`` without reading a button; no-bite/got-away return to free field.  These
-tests are synthetic and use invented facts only.
-"""
+"""Synthetic fishing legality and terminal tracking tests."""
 
 from types import SimpleNamespace
 
@@ -162,7 +156,7 @@ def test_unreadable_prevent_step_never_passes_the_cast_gate():
     gen.close()
 
 
-def test_flow_sends_no_input_after_the_bag_use():
+def test_flow_sends_no_input_when_battle_starts_without_a_button_wait():
     from pokegent.actions.field import fishing
 
     steps = []
@@ -372,67 +366,28 @@ def test_real_fishing_spec_pins_the_interrupt_policy_and_boundary_scenes():
     spec = {item.ref: item for item in executor_specs()}["field.fish"]
     # Interrupted handoffs must not be inferred as success; the default stays True elsewhere.
     assert spec.verify_on_interrupt is False
-    # The only pre-terminal boundary is the applied bag handoff: locked controls (unknown) or its
-    # window-0 printer fallback (advance). The fishing flow itself runs inside one WaitUntil.
+    # The bag can hand off to locked field controls. While fishing, advance is the
+    # window-0 printer scene where the macro can acknowledge its own result.
     assert {"scene.unknown", "field.free", "dialog.advance"} <= spec.allowed_scenes
     assert "dialog.printing" not in spec.allowed_scenes
 
 
-def test_kindle_road_no_bite_result_box_must_be_dismissed_then_settle():
-    """A no-bite cast on the Kindle Road water edge returns as a PAUSE_UNTIL_PRESS button-wait
-    dialog (not a settled free field).  Per Task_Fishing that box must be dismissed with A before
-    the avatar is released, so the held box is NOT itself a terminal: only a released auto-dismiss
-    box or a settled free field resolves as a no-battle.  A bite box ("on the hook") is also a
-    waiting box; calling it a terminal would drop the battle, so a waiting box can never be
-    reported no-battle at the tracker.
-    """
+def test_waiting_dialog_is_neither_a_terminal_nor_a_verified_outcome():
     from pokegent.actions.field import fishing
 
-    # A held waiting box (the "on the hook" bite box *or* a not-yet-released no-bite box) is not
-    # a terminal -- drive dismisses it with A, then ball, etc. decides.  Tracker must not settle.
-    obs_wait = _obs(scene="dialog.advance", text_waiting=True, frame=3600)
+    obs = _obs(
+        scene="dialog.advance", prevent_step=True, controls_locked=True, text_waiting=True,
+        frame=3600,
+    )
     tracker = fishing.TerminalTracker()
-    assert tracker(obs_wait) is False
+    assert tracker(obs) is False
     assert tracker.outcome is None
-
-    # A released auto-dismiss no-bite box (avatar no longer held) is the genuine no-battle result.
-    obs_released = SimpleNamespace(
-        scene=SimpleNamespace(scene_id="dialog.advance", busy=False),
-        snapshot=SimpleNamespace(
-            ui=SimpleNamespace(
-                valid=True,
-                main=SimpleNamespace(in_battle=False),
-                field=SimpleNamespace(valid=True, prevent_step=False, fade_active=False),
-                text=SimpleNamespace(
-                    valid=True, any_active=True, waiting_for_button=False
-                ),
-                script=SimpleNamespace(valid=True, controls_locked=False),
-            ),
-            emulator_frame=3600,
-        ),
-    )
-    tracker = fishing.TerminalTracker()
-    assert tracker(obs_released) is True
-    assert tracker.outcome == "no_battle"
-
-    # resolved() accepts the released auto-dismiss no-battle box as a real attempt; a still-held
-    # waiting box does not satisfy it (the action would not have returned to a settled state).
-    from types import SimpleNamespace as _NS
-
-    released_ctx = _NS(
-        scene=SimpleNamespace(scene_id="dialog.advance", busy=False),
+    ctx = SimpleNamespace(
+        scene=obs.scene,
         before=_obs(scene="field.free", frame=0).snapshot,
-        after=obs_released.snapshot,
+        after=obs.snapshot,
     )
-    assert fishing.resolved(released_ctx) is True
-
-    # A spurious tiny snapshot gap must not satisfy the plain settled-free-field path.
-    settled_ctx = _NS(
-        scene=SimpleNamespace(scene_id="field.free", busy=False),
-        before=_obs(scene="field.free", frame=100).snapshot,
-        after=_obs(scene="field.free", frame=100).snapshot,
-    )
-    assert fishing.resolved(settled_ctx) is False
+    assert fishing.resolved(ctx) is False
 
 
 def test_world_options_enrich_rod_option_with_fishing_species():
