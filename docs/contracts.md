@@ -91,6 +91,10 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
    frames (`ExecutorSpec.max_inputs/max_frames`); exhausting a bound is `timed_out`.
 6. A macro is checked at every step boundary against its `allowed_scenes` (default: the option's scene);
    busy phases are waited out (bounded); anything else stops it (`interrupted`, remaining steps unsent).
+   In FireRed fishing, `field.fish` keeps ownership after the bag use. It can acknowledge the
+   single window-0 printer once when fresh RAM shows the fishing task in its result phase,
+   the field locked, and the printer waiting for a button. Verification requires a battle
+   scene or a continuously settled free field. Both waits are bounded.
 7. A tap is logged before the actor call, so an uncertain press is never reported as "no input".
 8. Unknown/unsupported/escalation-only scene, no builder, no chooseable option, invalid snapshot:
    no input; diagnostics event; escalation (or SAFE_PAUSE for invalid/unsupported ROM).

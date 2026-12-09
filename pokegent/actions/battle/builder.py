@@ -46,6 +46,7 @@ from pokegent.actions.battle.view import (
     MoveFactsProvider,
     make_view,
 )
+from pokegent.actions.menu.start_party.builder import _training_targets
 from pokegent.actions.menu.system_flow.moves import HM_MOVE_IDS
 from pokegent.games.gen3.mechanics_constants import is_physical_type
 from pokegent.options.models import Legality, Option, Risk, fingerprint
@@ -390,7 +391,7 @@ class BattleBuilder:
         training = view.kind == "wild" and ctx.objective_kind == "train"
         options: list[Option] = []
         options += self._move_options(view, verb="USE_MOVE", prefix="Use")
-        options += self._switch_options(view, forced=False)
+        options += self._switch_options(view, forced=False, ctx=ctx)
         options += self._item_options(view)
         options += self._ball_options(view)
         esc = self._escape_option(view)
@@ -590,7 +591,15 @@ class BattleBuilder:
         view: BattleView,
         *,
         forced: bool,
+        ctx: BuildContext | None = None,
     ) -> list[Option]:
+        # ``None`` means this frame has no level goals; a mapping means it has goals, so every
+        # candidate can carry an explicit training-target fact.
+        targets = (
+            {target["slot"]: target for target in _training_targets(ctx)}
+            if ctx is not None and ctx.objective_levels
+            else None
+        )
         out: list[Option] = []
         verb = "SEND_OUT" if forced else "SWITCH_TO"
         word = "Send out" if forced else "Switch to"
@@ -598,6 +607,11 @@ class BattleBuilder:
             verdict = L.switch_verdict(view, mon.slot, forced=forced)
             facts = self._provider("switch_facts", view, mon.slot)
             facts.setdefault("slot", mon.slot)
+            facts.setdefault("level", mon.level)
+            facts.setdefault("hp", mon.hp)
+            facts.setdefault("max_hp", mon.max_hp)
+            facts.setdefault("hp_percent", mon.hp_percent)
+            facts.update(self._training_switch_facts(view, mon, targets))
             facts.update(verdict.facts)
             if verdict.reason:
                 facts["unavailable_reason"] = verdict.reason
@@ -624,6 +638,37 @@ class BattleBuilder:
                 )
             )
         return out
+
+    @staticmethod
+    def _training_switch_facts(
+        view: BattleView,
+        mon: Any,
+        targets: Mapping[int, Mapping[str, Any]] | None,
+    ) -> dict[str, Any]:
+        """Per-candidate training facts: level against the foe, HP and the objective goal."""
+        facts: dict[str, Any] = {
+            "foe_level": view.opponent.level,
+            "target_level": mon.level,
+            "level_vs_foe": mon.level - view.opponent.level,
+            "target_level_vs_foe": {
+                "target_level": mon.level,
+                "foe_level": view.opponent.level,
+                "level_difference": mon.level - view.opponent.level,
+            },
+            "target_hp": mon.hp,
+            "target_max_hp": mon.max_hp,
+            "target_hp_percent": mon.hp_percent,
+        }
+        if targets is not None:
+            target = targets.get(mon.slot)
+            facts["is_training_target"] = target is not None
+            if target is not None:
+                goal = target["goal_level"]
+                facts["training_target_goal_level"] = goal
+                facts["training_target_level_gap"] = goal - mon.level
+                if mon.fainted or mon.is_egg:
+                    facts["training_target_cannot_battle"] = True
+        return facts
 
     @staticmethod
     def _party_matchup(options: list[Option]) -> list[dict[str, Any]] | None:
@@ -840,7 +885,7 @@ class BattleBuilder:
     # -- party screens -----------------------------------------------------------------------------
 
     def _party(self, ctx: BuildContext, view: BattleView, phase: str) -> FrameDraft:
-        options = self._switch_options(view, forced=False)
+        options = self._switch_options(view, forced=False, ctx=ctx)
         options.append(self._back_option("Leave the party screen"))
         return FrameDraft(
             options=tuple(options),
@@ -849,7 +894,7 @@ class BattleBuilder:
         )
 
     def _forced_switch(self, ctx: BuildContext, view: BattleView, phase: str) -> FrameDraft:
-        options = self._switch_options(view, forced=True)
+        options = self._switch_options(view, forced=True, ctx=ctx)
         return FrameDraft(
             options=tuple(options),
             state_fingerprint=self._fp(ctx.scene.scene_id, view, phase=phase),

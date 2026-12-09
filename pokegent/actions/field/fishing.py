@@ -1,27 +1,30 @@
-"""The bounded fishing flow: the rod is used from the bag, then the game owns the cast.
+"""The bounded fishing flow after the rod is used from the bag.
 
 Source: pret/pokefirered @ 037335f4 ``src/item_use.c`` (``CanFish`` / ``StartFishing``) and
-``src/field_player_avatar.c`` (``Task_Fishing``).  The bite path prints its message in window 0
-and then calls ``FishingWildEncounter`` without reading a button; the no-bite and got-away paths
-return to a free field.  There is no prompt to parse and no task symbol to guess: the cast is
-observed by the reader's existing ``prevent_step`` fact (``Fishing1``) and resolves at the battle
-family's ``battle.*`` claim or at a settled ``field.free``/``field.darkness``.
+``src/field_player_avatar.c`` (``Task_Fishing``). The bite, no-bite and got-away messages
+all pause for acknowledgment in window 0. After the printer finishes, the task either
+starts a wild encounter or releases the field.
 """
 
 from __future__ import annotations
 
 from typing import Any, Generator
 
-from pokegent.actions._exec.models import WaitUntil
+from pokegent.actions._exec.models import Tap, WaitUntil
+from pokegent.actions.menu.dialog.evidence import ADVANCE, callback_name, window0_printer
+from pokegent.games.gen3.firered.reader.ui_symbols import FIELD_CALLBACKS
 
 BATTLE_PREFIX = "battle."
 FREE_SCENES = frozenset({"field.free", "field.darkness"})
 
 #: ``Task_Fishing`` dot rounds are 20 frames per dot; the terminal wait spans all of them.
 CAST_FRAMES = 300
-#: A no-bite cast holds the avatar for the whole roll and delivers the result as a button-wait
-#: dialog box, which can appear at the old 2400 boundary; give it real margin.
+#: The result printer can appear at the old 2400-frame boundary.
 TERMINAL_FRAMES = 3600
+#: Bound the transition after the single acknowledgment, including the free-field settle.
+AFTER_ACK_FRAMES = 240
+#: Zero-based tStep (data[0]) indexes into sFishingStateFuncs for Fishing11 and Fishing16.
+RESULT_STEPS = frozenset({10, 15})
 #: A bite unlocks the controls and starts the wild battle in the same step.  Requiring the free
 #: field to stay settled rejects that one-frame window; the no-bite/got-away path is stable.
 FREE_SETTLE_FRAMES = 120
@@ -58,32 +61,36 @@ def free_field_settled(obs: Any) -> bool:
     )
 
 
-def _fishing_result_dialog(obs: Any) -> bool:
-    """A post-cast no-bite result arrives as a dialog box (not a battle).
-
-    ``Task_Fishing`` holds the avatar for the whole roll and delivers the no-bite/got-away result
-    as a message box (scene under ``dialog.*``), it does not return to a flat settled field.  Treat
-    that box as the no-battle terminal so the cast resolves instead of timing out at
-    ``TERMINAL_FRAMES``.  The box can be a button-wait (``waiting_for_button`` True) or an
-    auto-dismiss (``waiting_for_button`` False, ``any_active`` True); both are the no-bite result.
-    The mid-reel "dots" dialog also prints with ``waiting_for_button`` False, but the rod task still
-    holds the avatar (``prevent_step`` True) -- requiring ``prevent_step`` False keeps that box out
-    of the terminal, so a naive ``waiting_for_button``-only check cannot settle mid-roll.
-    """
+def _acknowledgment_ready(obs: Any) -> bool:
+    """Fishing11/Fishing16 run the window-0 printer while the field remains locked."""
     scene = getattr(obs, "scene", None)
-    if scene is None or getattr(scene, "scene_id", "").startswith(BATTLE_PREFIX):
-        return False
-    if not getattr(scene, "scene_id", "").startswith("dialog."):
+    if getattr(scene, "scene_id", None) != ADVANCE or scene.busy:
         return False
     ui = _ui(obs)
-    if ui is None or ui.field is None or ui.text is None:
-        return False
-    if not (ui.field.valid is True and ui.text.valid is True):
-        return False
-    return bool(
-        ui.field.prevent_step is False
+    if ui is None or not (
+        ui.main.valid
+        and ui.field.valid
+        and ui.text.valid
+        and ui.tasks.valid
+        and ui.script.valid
+        and callback_name(ui) in FIELD_CALLBACKS
+        and ui.main.in_battle is False
+        and ui.field.prevent_step is True
         and ui.field.fade_active is False
-        and (ui.text.waiting_for_button is True or ui.text.any_active is True)
+        and ui.script.controls_locked is True
+        and ui.script.running is False
+        and ui.text.field_message_task is False
+    ):
+        return False
+    printer = window0_printer(ui)
+    return bool(
+        printer is not None
+        and len(ui.text.printers) == 1
+        and printer.state_name == "wait"
+        and any(
+            task.func.name == "Task_Fishing" and task.data and task.data[0] in RESULT_STEPS
+            for task in ui.tasks.active
+        )
     )
 
 
@@ -107,9 +114,6 @@ class TerminalTracker:
         if battle_started(obs):
             self.outcome = "battle"
             return True
-        if _fishing_result_dialog(obs):
-            self.outcome = "no_battle"
-            return True
         if free_field_settled(obs):
             frame = _frame(getattr(obs, "snapshot", None))
             if frame is None:
@@ -125,8 +129,8 @@ class TerminalTracker:
         return False
 
 
-def drive(obs: Any) -> Generator[WaitUntil, Any, str]:
-    """Wait for the cast, then for a terminal; never yields an input step."""
+def drive(obs: Any) -> Generator[WaitUntil | Tap, Any, str]:
+    """Wait for the cast, acknowledge its owned printer once and verify the terminal."""
     if not cast_started(obs):
         obs = yield WaitUntil(
             cast_started,
@@ -134,16 +138,19 @@ def drive(obs: Any) -> Generator[WaitUntil, Any, str]:
             failure_reason="fishing cast was not observed (prevent_step never set)",
         )
     tracker = TerminalTracker()
+    failure = "fishing attempt neither entered battle nor returned to a settled field"
     obs = yield WaitUntil(
-        tracker,
+        lambda current: tracker(current) or _acknowledgment_ready(current),
         max_frames=TERMINAL_FRAMES,
-        failure_reason="fishing attempt neither entered battle nor returned to a settled field",
+        failure_reason=failure,
     )
-    if tracker.outcome is None:
-        if battle_started(obs):
-            tracker.outcome = "battle"
-        elif free_field_settled(obs):
-            tracker.outcome = "no_battle"
+    if tracker(obs):
+        return tracker.outcome or "unknown"
+    # The executor reobserves at the wait boundary. Only that observation may authorize A.
+    if _acknowledgment_ready(obs):
+        obs = yield Tap("a", hold_frames=4, wait_frames=2)
+    if not tracker(obs):
+        yield WaitUntil(tracker, max_frames=AFTER_ACK_FRAMES, failure_reason=failure)
     return tracker.outcome or "unknown"
 
 
@@ -156,8 +163,6 @@ def resolved(ctx: Any) -> bool:
     """
     scene = getattr(getattr(ctx, "scene", None), "scene_id", "")
     if scene.startswith(BATTLE_PREFIX):
-        return True
-    if _fishing_result_dialog(_Obs(ctx)):
         return True
     if not free_field_settled(_Obs(ctx)):
         return False
