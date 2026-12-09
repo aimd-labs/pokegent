@@ -70,6 +70,12 @@ extending the wait, and a choice posted with the previous token returns HTTP 409
 snapshot/objective identity, so use the record on the last served frame for token identity.
 Use `POST /interrupt` to request interruption of an active macro or interruptible wait.
 
+With `hybrid.visual_diagnosis: true`, a bounded hybrid handoff may also carry a top-level
+`diagnosis` request. It is advisory and read-only: answer with `POST /diagnose` using the same
+`frame_id` and exact decision/snapshot evidence; stale or mismatched evidence returns HTTP 409 or
+400, and the endpoint never queues a choice. Without a request it returns HTTP 400, and ordinary
+frames omit the key. See [optional visual diagnosis](visual-diagnosis.md).
+
 `GET /frame` long-polls for the next frame for up to 30 seconds by default. Clients must set their
 HTTP timeout above that value, or pass `?wait=<seconds>` to use a shorter wait (0 through 30).
 Invalid wait values return HTTP 400. `pokegent step --wait <seconds>` passes the same shorter wait;

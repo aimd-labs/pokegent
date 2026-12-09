@@ -1,0 +1,43 @@
+{
+  "description": "Invented pixel labels for the optional visual-diagnosis path. These are not game captures and carry no control authority.",
+  "cases": [
+    {
+      "name": "missing_dialog_context",
+      "label": "dialog_waiting_for_advance",
+      "image_sha256": "sha256:737f8dcdc252c61b06442c7b185ce002993a3cdd2429d011ef0c792ed8011802",
+      "advisory": {
+        "abstain": false,
+        "confidence": "low",
+        "claims": [
+          {
+            "kind": "dialog",
+            "statement": "A text box appears to be waiting for an advance press."
+          }
+        ],
+        "follow_up": {
+          "kind": "diagnose_missing_action",
+          "target": "advance the visible dialog box"
+        }
+      }
+    },
+    {
+      "name": "misleading_pixels",
+      "label": "menu_visible_but_field_free",
+      "image_sha256": "sha256:80e380c81058c01ce11a4a5215d1ccec28958f03373627b8a4c4c81f16b2aca1",
+      "advisory": {
+        "abstain": false,
+        "confidence": "medium",
+        "claims": [
+          {
+            "kind": "scene",
+            "scene_id": "menu.open",
+            "statement": "The pixels look like an open menu, so the scene may be a menu."
+          }
+        ],
+        "follow_up": {
+          "kind": "reobserve"
+        }
+      }
+    }
+  ]
+}

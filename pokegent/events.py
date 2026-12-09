@@ -72,6 +72,9 @@ class EventType(str, Enum):
     DECISION_AGENT_COMPLETED = "decision.agent.completed"
     DECISION_AGENT_REJECTED = "decision.agent.rejected"
     DECISION_AGENT_EXPIRED = "decision.agent.expired"
+    #: One optional, read-only visual-diagnosis request/response on an existing agent handoff.
+    DIAGNOSIS_REQUESTED = "diagnosis.requested"
+    DIAGNOSIS_COMPLETED = "diagnosis.completed"
     LIVE_TURN = "pokegent.live_turn"
     LIVE_TURN_LEGACY = "pokejev.live_turn"
     # Deprecated wire aliases retained for one release. New events use ``agent``.

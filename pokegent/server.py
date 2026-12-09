@@ -28,6 +28,12 @@ from pokegent.options.models import (
     to_system_one_payload,
 )
 from pokegent.state.briefing import BRIEFING_MAX_BYTES, build_briefing, trim_briefing
+from pokegent.visual_diagnosis import (
+    assess_advisory,
+    diagnosis_record,
+    prepare_request,
+    validate_advisory,
+)
 
 FILTERED_REASONS = frozenset(
     {
@@ -227,6 +233,11 @@ class ExternalDecider:
         self._decision_valid: Any = None
         self._stale_decision = False
         self._agent_request_observer: Any = None
+        self._diagnosis_observer: Any = None
+        self._diagnosis_request: Any = None
+        self._diagnosis_frame: DecisionFrame | None = None
+        self._diagnosis_served_at: float | None = None
+        self._diagnosis_advisory: Any = None
         self._planning_lock = threading.RLock()
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -426,7 +437,7 @@ class ExternalDecider:
                         return
                     self._send(200 if result.get("accepted") else 422, result)
                     return
-                if self.path != "/choose":
+                if self.path not in {"/choose", "/diagnose"}:
                     self._send(404, {"error": "not found"})
                     return
                 if not self._authorized():
@@ -434,7 +445,11 @@ class ExternalDecider:
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
                     body = json.loads(self.rfile.read(length))
-                    result = owner.choose(body)
+                    result = (
+                        owner.diagnose(body)
+                        if self.path == "/diagnose"
+                        else owner.choose(body)
+                    )
                 except ValueError as exc:
                     self._send(400, {"error": str(exc)})
                     return
@@ -478,6 +493,7 @@ class ExternalDecider:
         interruptible_wait: bool = False,
         handoff_timeout: bool = False,
         handoff: Mapping[str, Any] | None = None,
+        diagnosis: Any = None,
     ) -> ChoiceResult:
         payload = to_system_one_payload(frame)
         assert_payload_clean(payload, frame)
@@ -556,12 +572,21 @@ class ExternalDecider:
                 served_frame["handoff"] = _handoff_record(
                     served_frame, frame, handoff, deadline, time.monotonic()
                 )
+            diagnosis_request, diagnosis_served_at = prepare_request(
+                diagnosis, frame, frame_id, feedback=self._feedback
+            )
+            if diagnosis_request is not None:
+                served_frame["diagnosis"] = diagnosis_request.model_dump(mode="json")
             self._frame = served_frame
             self._interrupt_requested.clear()
             self._macro_running = False
             self._choice = None
             self._stale_decision = False
             self._outcome = None
+            self._diagnosis_request = diagnosis_request
+            self._diagnosis_frame = frame if diagnosis_request is not None else None
+            self._diagnosis_served_at = diagnosis_served_at if diagnosis_request else None
+            self._diagnosis_advisory = None
             self._status = "waiting_for_choice"
             self._interruptible_wait = interruptible_wait
             self._condition.notify_all()
@@ -677,8 +702,25 @@ class ExternalDecider:
                             self._frame["handoff"] = _handoff_record(
                                 self._frame, frame, handoff, deadline, time.monotonic()
                             )
-                        self._condition.notify_all()
                         new_frame_id = self._frame["frame_id"]
+                        diagnosis_request, diagnosis_served_at = prepare_request(
+                            diagnosis, frame, new_frame_id, feedback=self._feedback
+                        )
+                        if diagnosis_request is not None:
+                            self._frame["diagnosis"] = diagnosis_request.model_dump(
+                                mode="json"
+                            )
+                        else:
+                            self._frame.pop("diagnosis", None)
+                        self._diagnosis_request = diagnosis_request
+                        self._diagnosis_frame = (
+                            frame if diagnosis_request is not None else None
+                        )
+                        self._diagnosis_served_at = (
+                            diagnosis_served_at if diagnosis_request else None
+                        )
+                        self._diagnosis_advisory = None
+                        self._condition.notify_all()
                         self._condition.release()
                         try:
                             self._notify_agent_request(observer, new_frame_id, frame)
@@ -690,6 +732,10 @@ class ExternalDecider:
             self._agent_choice_pending = True
             self._has_external_decision = True
             self._frame = None
+            self._diagnosis_request = None
+            self._diagnosis_frame = None
+            self._diagnosis_served_at = None
+            self._diagnosis_advisory = None
             self._status = "running"
             self._interruptible_wait = False
             return ChoiceResult(
@@ -732,6 +778,10 @@ class ExternalDecider:
             self._autoplay_pending = None
             self._frame = None
             self._choice = None
+            self._diagnosis_request = None
+            self._diagnosis_frame = None
+            self._diagnosis_served_at = None
+            self._diagnosis_advisory = None
             self._interruptible_wait = False
             self._status = "running"
             self._condition.notify_all()
@@ -739,6 +789,10 @@ class ExternalDecider:
     def bind_agent_request(self, observer: Any) -> None:
         """Observe an agent frame after it is published, before waiting for its choice."""
         self._agent_request_observer = observer
+
+    def bind_diagnosis_observer(self, observer: Any) -> None:
+        """Observe an accepted advisory after it is recorded; never used for choosing."""
+        self._diagnosis_observer = observer
 
     def take_decided_frame(self) -> DecisionFrame | None:
         """Return the frame atomically paired with the most recent accepted choice."""
@@ -837,6 +891,7 @@ class ExternalDecider:
         interruptible_wait: bool = False,
         handoff_timeout: bool = False,
         handoff: Mapping[str, Any] | None = None,
+        diagnosis: Any = None,
     ) -> ChoiceResult:
         """Expose a frame to an agent, optionally returning a local default on timeout."""
         return self._wait_for_choice(
@@ -847,6 +902,7 @@ class ExternalDecider:
             interruptible_wait=interruptible_wait,
             handoff_timeout=handoff_timeout,
             handoff=handoff,
+            diagnosis=diagnosis,
         )
 
     def frame_response(
@@ -910,6 +966,57 @@ class ExternalDecider:
                     self._objective_status_cache = value
                 self._objective_status_refreshing = False
 
+    def diagnose(self, body: Any) -> dict[str, Any]:
+        """Record one advisory against the served frame; this method never sets a choice."""
+        if not isinstance(body, Mapping):
+            raise ValueError("diagnose requires one JSON object")
+        with self._condition:
+            if (
+                self._frame is None
+                or self._choice is not None
+                or body.get("frame_id") != self._frame.get("frame_id")
+            ):
+                raise LookupError("stale frame")
+            if self._decision_valid is not None and not self._decision_valid():
+                self._stale_decision = True
+                self._condition.notify_all()
+                raise LookupError("stale frame: observable state changed")
+            request = self._diagnosis_request
+            frame = self._diagnosis_frame
+            if request is None or frame is None:
+                raise ValueError("no diagnosis request for the current frame")
+            if self._diagnosis_advisory is not None:
+                raise ValueError("diagnosis already recorded for the current frame")
+            try:
+                advisory = validate_advisory(body, request)
+            except ValueError as exc:
+                reason = getattr(exc, "reason", "invalid_advisory")
+                raise ValueError(f"{reason}: {exc}") from None
+            assessment = assess_advisory(advisory, frame)
+            received_at = time.monotonic()
+            details = diagnosis_record(
+                request,
+                advisory,
+                assessment,
+                received_at=received_at,
+                served_at=self._diagnosis_served_at,
+            )
+            self._diagnosis_advisory = advisory
+            observer = self._diagnosis_observer
+        if observer is not None:
+            try:
+                observer(details)
+            except Exception:
+                logging.getLogger(__name__).debug(
+                    "diagnosis observer failed", exc_info=True
+                )
+        return {
+            "accepted": True,
+            "frame_id": request.frame_id,
+            "authority": "advisory_only",
+            "diagnosis": assessment,
+        }
+
     @staticmethod
     def _notify_agent_request(observer: Any, frame_id: str, frame: DecisionFrame) -> None:
         try:
@@ -936,6 +1043,10 @@ class ExternalDecider:
             if body["option_id"] not in allowed:
                 raise ValueError("option_id is not in the current frame")
             self._choice = body["option_id"]
+            self._diagnosis_request = None
+            self._diagnosis_frame = None
+            self._diagnosis_served_at = None
+            self._diagnosis_advisory = None
             self._condition.notify_all()
             return {
                 "accepted": True,

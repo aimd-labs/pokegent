@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 from collections.abc import Mapping
@@ -20,8 +21,15 @@ from pokegent.options.models import (
     check_choice,
 )
 from pokegent.server import ExternalDecider
+from pokegent.visual_diagnosis import (
+    DiagnosisRequest,
+    build_diagnosis_request,
+    diagnosis_triggers,
+)
 
 from .provider import CircuitOpen, ProviderConfigurationError
+
+_LOGGER = logging.getLogger(__name__)
 
 #: Escalation reason used when more than one option claims the next route step.
 ROUTE_STEP_ESCALATION = "multiple_route_steps"
@@ -191,10 +199,14 @@ class HybridDecider:
         autoplay: str = "off",
         events: EventSink | None = None,
         shadow: bool = False,
+        visual_diagnosis: bool = False,
     ) -> None:
         if not isinstance(shadow, bool):
             raise ValueError("hybrid.shadow must be a boolean")
+        if not isinstance(visual_diagnosis, bool):
+            raise ValueError("hybrid.visual_diagnosis must be a boolean")
         self.shadow = shadow
+        self.visual_diagnosis = visual_diagnosis
         self._thresholds = self._validate_thresholds(escalate_below_confidence)
         if override_window_s < 0:
             raise ValueError("hybrid.override_window_s must be non-negative")
@@ -233,6 +245,9 @@ class HybridDecider:
         self._stuck = False
         self._events = events
         self.external.bind_agent_request(self._agent_requested)
+        bind_diagnosis = getattr(self.external, "bind_diagnosis_observer", None)
+        if callable(bind_diagnosis):
+            bind_diagnosis(self._diagnosis_received)
 
     @property
     def port(self) -> int:
@@ -295,19 +310,22 @@ class HybridDecider:
             self.last_decision = {
                 "decided_by": "agent", "escalated": True, "escalation_reason": reason,
             }
+            diagnosis = self._diagnosis(frame, reason)
+            offer_kwargs: dict[str, Any] = {
+                "metadata": {"escalated": True, "escalation_reason": reason},
+                "wait_timeout": self.agent_handoff_timeout_s,
+                "interruptible_wait": True,
+                "handoff_timeout": True,
+                "handoff": {
+                    "ownership": "recovery_window",
+                    "escalation_reason": reason,
+                    "timeout_s": self.agent_handoff_timeout_s,
+                },
+            }
+            if diagnosis is not None:
+                offer_kwargs["diagnosis"] = diagnosis
             try:
-                return self.external.offer(
-                    frame,
-                    metadata={"escalated": True, "escalation_reason": reason},
-                    wait_timeout=self.agent_handoff_timeout_s,
-                    interruptible_wait=True,
-                    handoff_timeout=True,
-                    handoff={
-                        "ownership": "recovery_window",
-                        "escalation_reason": reason,
-                        "timeout_s": self.agent_handoff_timeout_s,
-                    },
-                )
+                return self.external.offer(frame, **offer_kwargs)
             except AgentHandoffTimeout as exc:
                 self._emit_handoff_expired(frame, reason, "recovery_window", exc)
                 raise
@@ -463,6 +481,9 @@ class HybridDecider:
                 "escalation_reason": metadata["escalation_reason"],
                 "timeout_s": self.agent_handoff_timeout_s,
             }
+            diagnosis = self._diagnosis(frame, metadata["escalation_reason"])
+            if diagnosis is not None:
+                offer_kwargs["diagnosis"] = diagnosis
         try:
             result = self.external.offer(frame, **offer_kwargs)
         except AgentHandoffTimeout as exc:
@@ -539,6 +560,9 @@ class HybridDecider:
             "escalation_reason": "shadow",
             "shadow": observed,
         }
+        diagnosis = self._diagnosis(
+            frame, "shadow", unexpected=observed["outcome"] != "ok"
+        )
         try:
             return self.external.offer(
                 frame,
@@ -548,6 +572,7 @@ class HybridDecider:
                 interruptible_wait=True,
                 handoff_timeout=True,
                 handoff={"ownership": "shadow", "timeout_s": self.agent_handoff_timeout_s},
+                **({"diagnosis": diagnosis} if diagnosis is not None else {}),
             )
         except AgentHandoffTimeout as exc:
             self._emit_handoff_expired(frame, "shadow", "shadow", exc)
@@ -746,6 +771,67 @@ class HybridDecider:
                 "timeout_s": self.agent_handoff_timeout_s,
                 "stop_reason": str(exc),
             },
+        )
+
+    def _diagnosis(
+        self,
+        frame: DecisionFrame,
+        reason: str,
+        *,
+        disagreement: bool = False,
+        unexpected: bool = False,
+        explicit: bool = False,
+    ) -> DiagnosisRequest | None:
+        """Build a diagnosis request only for a bounded, already-observed trigger."""
+        if not self.visual_diagnosis:
+            return None
+        triggers = diagnosis_triggers(
+            reason,
+            frame,
+            disagreement=disagreement,
+            unexpected=unexpected,
+            explicit=explicit,
+        )
+        if not triggers:
+            return None
+        try:
+            request = build_diagnosis_request(frame, triggers)
+        except Exception:
+            # An optional diagnostic must never turn a normal agent handoff into a failure.
+            _LOGGER.debug("visual diagnosis request build failed", exc_info=True)
+            return None
+        self._emit_diagnosis_requested(frame, request)
+        return request
+
+    def _emit_diagnosis_requested(self, frame: DecisionFrame, request: Any) -> None:
+        if self._events is None:
+            return
+        self._events.emit(
+            EventType.DIAGNOSIS_REQUESTED,
+            scene_id=frame.scene_id,
+            request_id=frame.decision_id,
+            provider="agent",
+            outcome="waiting",
+            details={
+                "decision_id": frame.decision_id,
+                "triggers": [trigger.value for trigger in request.triggers],
+                "schema_version": request.schema_version,
+                "authority": "advisory_only",
+            },
+        )
+
+    def _diagnosis_received(self, details: Mapping[str, Any]) -> None:
+        """Record usefulness/latency for F; this method never returns a choice."""
+        if self._events is None:
+            return
+        self._events.emit(
+            EventType.DIAGNOSIS_COMPLETED,
+            scene_id=str(details["scene_id"]) if details.get("scene_id") else None,
+            request_id=str(details.get("decision_id", "")),
+            provider="agent",
+            outcome=str(details.get("status", "recorded")),
+            public_visibility=False,
+            details=dict(details),
         )
 
     def _agent_requested(self, frame_id: str, frame: DecisionFrame) -> None:

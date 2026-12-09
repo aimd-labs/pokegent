@@ -41,6 +41,21 @@ hybrid:
   shadow: true
 ```
 
+`hybrid.visual_diagnosis` (default `false`) adds an optional, read-only visual diagnosis request to
+an already-escalated agent handoff for bounded triggers such as unknown scenes, no-progress,
+repeated options, or failed observations. It requires `decider: hybrid` and a configured, enabled
+System One provider; ordinary decisions carry no extra image traffic. The agent may answer
+through `POST /diagnose` with strict evidence identity and bounded scene/object/dialog/menu claims.
+The answer is advisory only: it never authorizes a choice, changes legality, writes RAM, or adds
+an action id. Stale, conflicting or malformed evidence falls back to the normal frame and bounded
+handoff rules. See [optional visual diagnosis](visual-diagnosis.md).
+
+```yaml
+decider: hybrid
+hybrid:
+  visual_diagnosis: true
+```
+
 `run.on_objective_done` accepts `hold` (default: stay alive without input and poll for a new
 objective), `pause` (stop with `WAITING_OBJECTIVE`, exit 3), or `continue`. With `continue`, fresh
 completion at a safe boundary atomically clears only the matching objective ID and revision,
