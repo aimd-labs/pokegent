@@ -116,7 +116,9 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
     walk toward a boulder can still count as a failed push when the board stays the same.
     A boulder route without an executable plan reports `unsolvable` if the modeled search is
     exhausted or `search_bound` if it reaches a search limit. Individual pushes and alternate
-    routes keep their own legality checks.
+    routes keep their own legality checks. An unsolvable plan does not turn an outbound exit
+    into a reload action. A reload requires a verified return route and checks of the boulder
+    positions after returning.
     For a typed warp, `no_progress_limit` input-bearing interruptions by battle on the same
     source map and objective revision block the next retry with `warp_battle_retry_limit`.
     That block is terminal for the same (map, objective revision): it is re-armed only by an

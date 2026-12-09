@@ -91,8 +91,9 @@ def _fail(runner, code, *, option_id=PUSH, status=ActionStatus.TIMED_OUT, **fact
 @pytest.mark.parametrize("change", ["boulder", "map", "objective"])
 def test_two_identical_field_failures_block_the_option_until_scope_changes(code, status, change):
     runner, source, goals = _runner()
-    _fail(runner, code, status=status)
+    first_frame = _fail(runner, code, status=status)
     old_frame = _fail(runner, code, status=status)
+    assert first_frame.state_fingerprint == old_frame.state_fingerprint
     frame = runner._perceive().frame
     blocked = frame.get(PUSH)
     assert blocked.legality is Legality.UNAVAILABLE
@@ -119,10 +120,36 @@ def test_two_identical_field_failures_block_the_option_until_scope_changes(code,
         })
     else:
         goals.view = GoalView("invented_goal", revision=2)
-    assert runner._perceive().frame.get(PUSH).chooseable
+    rearmed = runner._perceive().frame.get(PUSH)
+    assert rearmed.chooseable
+    assert rearmed.facts.get("selection_reason") != "repeated_failure"
     if change != "objective":
         source.snapshot = original
         assert runner._perceive().frame.get(PUSH).chooseable
+
+
+def test_repeated_failure_demotes_a_conditional_strength_approach():
+    runner, source, _ = _runner()
+    walls = [(x, y) for x in range(W) for y in (9, 11)]
+    npc = _object(2, 3, 10, role="other").model_copy(
+        update={"movement_type_name": "wander_up_and_down", "range_y": 2},
+    )
+    state = _state(walls=walls, extra_objects=(npc,)).model_copy(
+        update={"strength_active": True},
+    )
+    source.snapshot = source.snapshot.model_copy(update={"map": state})
+
+    for _ in range(2):
+        frame = _fail(runner, ErrorCode.E_WAIT_TIMEOUT_FRAMES)
+        assert frame.get(PUSH).legality is Legality.CONDITIONAL
+        assert frame.get(PUSH).facts["blocked_by_npc"] is True
+
+    frame = runner._perceive().frame
+    blocked = frame.get(PUSH)
+    assert blocked.legality is Legality.UNAVAILABLE
+    assert blocked.facts["reason"] == "repeated_failure"
+    assert blocked.executor_ref is None
+    assert PUSH not in frame.all_chooseable_ids()
 
 
 def test_mixed_errors_progress_and_battle_interruptions_do_not_count_as_identical_failures():
