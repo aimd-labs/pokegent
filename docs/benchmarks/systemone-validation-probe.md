@@ -19,20 +19,34 @@ python -m tools.systemone_validation_probe --json
 python -m tools.systemone_validation_probe --expected-model <expected-id> --json
 ```
 
-## Identity: verified against observed
+## Identity: verified, observed, unverified
 
-Two cases stay separate, and the report never merges them.
+Identity is a property of the evidence that arrived for that scene, not of how the call was
+configured, and a scene that failed any assertion contributes to no identity count.
 
-With `--expected-model`, a scene that reports exactly that id is `PASS` with
-`identity: "verified"`; a mismatch or a missing id is `FAIL`. An exact comparison is all the
-probe makes: it compares the string the endpoint reported with the string the operator expects,
-and it assumes no provider family, model family or weights revision.
+With `--expected-model`, a scene that reports exactly that nonempty id and otherwise passes is
+`PASS` with `identity: "verified"`. A mismatch or a missing id is `FAIL` with
+`identity: "unverified"`. An exact comparison is all the probe makes: it compares the string the
+endpoint reported with the string the operator expects, and it assumes no provider family, model
+family or weights revision.
 
 Without `--expected-model`, a nonempty reported id is `OBSERVED` with
 `identity: "observed"`. That is observation only, not verified provider identity: a self-reported
 model string cannot confirm which provider or weights answered, so it is reported separately from
-exact-match `PASS` and counted as `identity_observed_scenes`, never as `identity_verified_scenes`.
-A missing reported id still fails, even in this mode.
+exact-match `PASS` and counted as `identity_observed_scenes`, never as
+`identity_verified_scenes`. A missing reported id still fails, and it is `unverified`, not
+`observed`: there was nothing to observe.
+
+`identity_verified_scenes`, `identity_observed_scenes` and `identity_unverified_scenes` are
+reported per scene and must sum to the number of scenes; a failed row lands in the last of the
+three whatever it reported.
+
+## Latency is its own figure
+
+A scene whose identity matched but whose round trip exceeded the 1.0 s budget is a latency
+failure, never a false identity mismatch: the row keeps its identity evidence, its `error` names
+the budget, and `latency_over_budget_scenes` counts it separately. A reply abandoned by the
+transport before it arrives is an error row with no identity evidence at all.
 
 Exit codes: 0 when every scene passed its assertions (identity may still be observation only),
 1 when an assertion failed, 2 for configuration or an unreachable endpoint.

@@ -5,13 +5,17 @@ provider adapter and asserts, per scene:
 
 * **decider-shaped** -- the answer is a valid Choice whose ``option_id`` is one of the
   criteria sent (the provider raises :class:`InvalidResponse` otherwise);
-* **identity** -- when ``expected_model`` is supplied the reported model id must match it
-  exactly (``VERIFIED``, status ``PASS``); with no expected identity a nonempty reported id
-  stays ``OBSERVED``: the probe reports what the endpoint said about itself, it does not
-  confirm which provider or weights answered. No provider family, model family or weights
-  revision is assumed by the probe;
+* **identity** -- derived per scene from the evidence that actually arrived: ``verified`` only
+  for a nonempty reported id equal to ``expected_model`` exactly, ``observed`` only for a
+  nonempty reported id with no expected identity to compare it against, and ``unverified`` for
+  a missing id or a mismatch. A self-report confirms nothing: even ``verified`` compares two
+  strings and assumes no provider family, model family or weights revision;
 * **latency** -- the decision round-trip is within the 1.0 s budget
-  (``decision.systemone.requested`` -> ``decision.systemone.completed``);
+  (``decision.systemone.requested`` -> ``decision.systemone.completed``), reported as its own
+  figure so an identity-matching but slow reply fails on latency and never as a false mismatch.
+  The transport abandons a reply that has not arrived by its own deadline, so the decision runs
+  under a small arrival allowance (:data:`LATENCY_ARRIVAL_HEADROOM_S`) and the budget stays the
+  measured assertion on the round trip that did complete;
 * **provider compatibility** -- every request uses the endpoint of the selected protocol
   (``systemone`` or ``openai-chat``); the adapter must not fall back to another path.
 
@@ -50,8 +54,18 @@ from addons.system_one.provider import (
 from pokegent.env import get_system1_env
 from pokegent.options.models import DecisionFrame, Legality, Option
 
-#: The latency budget: one decision must complete within 1.0 s.
+#: The latency budget: one decision must complete within 1.0 s. This is the measured assertion.
 LATENCY_BUDGET_S = 1.0
+#: Arrival allowance above the budget. The transport tears down a reply that has not arrived by
+#: its own deadline, which would hide exactly the case the probe must report: an identity that
+#: matches but is slow. The decision therefore runs under the budget plus this allowance, and the
+#: budget stays the figure a completed round trip is judged against. It never widens the budget.
+LATENCY_ARRIVAL_HEADROOM_S = 0.5
+#: The deadline the provider and the decider actually run under.
+DECISION_DEADLINE_S = LATENCY_BUDGET_S + LATENCY_ARRIVAL_HEADROOM_S
+#: Per-attempt read timeout: the whole deadline, so one attempt of a slow endpoint can still
+#: arrive and be measured instead of being cut off by a shorter default.
+READ_TIMEOUT_S = DECISION_DEADLINE_S
 #: Endpoint of each supported wire protocol.
 SYSTEMONE_PATH = "/v1/systemone"
 CHAT_PATH = "/v1/chat/completions"
@@ -100,8 +114,27 @@ class SceneResult:
     response_model: str | None = None
     latency_ms: float | None = None
     error: str | None = None
-    #: ``verified`` only against an exact expected identity; ``observed`` is not confirmation
+    #: The latency problem of this row, kept separate from any identity problem: a reply that
+    #: matched its expected identity but arrived over budget is reported here and nowhere else.
+    latency_error: str | None = None
+    #: ``verified`` only against an exact expected identity; ``observed`` is not confirmation;
+    #: ``unverified`` is the default and stays for a missing or mismatched identity
     identity: str = "unverified"
+
+
+def classify_identity(response_model: str | None, expected_model: str | None) -> str:
+    """The identity label of ONE response, from the evidence it actually carries.
+
+    ``verified`` needs a nonempty reported id that equals the expected id exactly; ``observed``
+    needs a nonempty reported id and no expectation to compare it against; anything else (a
+    missing id, a mismatch) is ``unverified``. The shape of the call never decides this: a failed
+    row must not contribute to the verified or observed count.
+    """
+    if not response_model:
+        return "unverified"
+    if expected_model is not None:
+        return "verified" if response_model == expected_model else "unverified"
+    return "observed"
 
 
 @dataclass
@@ -117,13 +150,19 @@ class ProbeOutcome:
 
     @property
     def verified(self) -> int:
-        """Scenes whose reported identity was checked against an expected identity."""
-        return sum(1 for r in self.results if r.identity == "verified")
+        """Scenes whose reported identity matched an expected identity, on a row that passed.
+
+        A row that failed for any reason joins no identity count: exact-match evidence is only
+        claimed for a scene that is otherwise a PASS.
+        """
+        return sum(1 for r in self.results if r.status in ("PASS", "OBSERVED")
+                   and r.identity == "verified")
 
     @property
     def observed(self) -> int:
-        """Scenes that only reported an identity: observation, never verification."""
-        return sum(1 for r in self.results if r.status == "OBSERVED")
+        """Scenes that only reported an identity, on a row that passed: never verification."""
+        return sum(1 for r in self.results if r.status in ("PASS", "OBSERVED")
+                   and r.identity == "observed")
 
     @property
     def exit_code(self) -> int:
@@ -156,7 +195,13 @@ def build_frame(scene: dict[str, Any]) -> DecisionFrame:
 
 
 class _CaptureServer:
-    """In-process synthetic server for the selected protocol (loopback, ephemeral port)."""
+    """In-process synthetic server for the selected protocol (loopback, ephemeral port).
+
+    ``hold_seconds`` delays every reply by that long, so a probe test can exercise a slow
+    endpoint; it defaults to 0 and is never set by the probe itself.
+    """
+
+    hold_seconds: float = 0.0
 
     def __init__(self, *, protocol: str = "systemone", model: str | None) -> None:
         self.protocol = protocol
@@ -178,6 +223,9 @@ class _CaptureServer:
                 self.wfile.write(body)
 
             def do_POST(self) -> None:  # noqa: N802
+                hold = float(captured.hold_seconds or 0.0)
+                if hold:
+                    time.sleep(hold)  # synthetic slow endpoint, never a live endpoint
                 length = int(self.headers.get("Content-Length", "0") or 0)
                 raw = self.rfile.read(length) if length else b""
                 with captured._lock:
@@ -234,10 +282,13 @@ def _probe(base_url: str, *, protocol: str, request_model: str | None,
         protocol=protocol,
         request_model=request_model,
         api_key=SecretStr(api_key) if api_key else None,
-        timeout_seconds=LATENCY_BUDGET_S,
+        timeout_seconds=DECISION_DEADLINE_S,
+        read_timeout_seconds=READ_TIMEOUT_S,
     )
     provider = build_provider(config)
-    decider = SyncDecider(provider, timeout_s=LATENCY_BUDGET_S, expose_latency=True)
+    # The budget is asserted on the measured round trip; the deadline only carries the arrival
+    # allowance above it (see LATENCY_ARRIVAL_HEADROOM_S).
+    decider = SyncDecider(provider, timeout_s=DECISION_DEADLINE_S, expose_latency=True)
     expected_path = CHAT_PATH if protocol == "openai-chat" else SYSTEMONE_PATH
     results: list[SceneResult] = []
     try:
@@ -253,29 +304,38 @@ def _probe(base_url: str, *, protocol: str, request_model: str | None,
                     response_model == expected_model
                     if expected_model is not None else response_model is not None
                 )
-                # A nonempty reported id with no expected identity to compare it against is
-                # observation only: the probe never confirms the provider from a self-report.
-                identity = "verified" if expected_model is not None else "observed"
+                # The identity of this row follows from the evidence in this row alone: an exact
+                # nonempty match is verification, a nonempty report with nothing expected is
+                # observation, and a missing or mismatched id is unverified. A failing row must
+                # never add to the verified or observed count.
+                identity = classify_identity(response_model, expected_model)
                 # The provider raises InvalidResponse for an unknown option, so reaching
                 # here already implies a choice; keep the explicit shape assertion.
                 shaped = result.option_id in legal
-                ok = shaped and identity_ok and latency_ms <= LATENCY_BUDGET_S * 1000.0
+                late = latency_ms > LATENCY_BUDGET_S * 1000.0
+                # Latency is its own figure: a reply whose identity matched but which arrived
+                # over budget fails on latency and keeps its identity evidence.
+                latency_error = (
+                    f"latency {latency_ms:.1f} ms over {LATENCY_BUDGET_S * 1000:.0f} ms budget"
+                    if late else None)
+                ok = shaped and identity_ok and not late
                 results.append(SceneResult(
                     scene=scene["scene"], scene_id=scene["scene_id"], protocol=protocol,
                     expected_model=expected_model, identity=identity,
                     status=("PASS" if ok else "FAIL") if expected_model is not None
                     else ("FAIL" if not ok else "OBSERVED"),
                     choice=result.option_id, response_model=response_model,
-                    latency_ms=latency_ms,
+                    latency_ms=latency_ms, latency_error=latency_error,
+                    # error precedence: shape, then identity, then latency. A row with two
+                    # problems names the identity one; latency stays a separate figure.
                     error=None if ok else (
                         f"choice {result.option_id!r} not one of {sorted(legal)}"
                         if not shaped else
-                        f"response model {response_model!r} does not match expected identity "
-                        f"{expected_model!r}"
-                        if expected_model is not None else
-                        "response did not report a model identity"
+                        (f"response model {response_model!r} does not match expected identity "
+                         f"{expected_model!r}" if expected_model is not None
+                         else "response did not report a model identity")
                         if not identity_ok else
-                        f"latency {latency_ms:.1f} ms over {LATENCY_BUDGET_S * 1000:.0f} ms budget"
+                        latency_error
                     ),
                 ))
             except Exception as exc:  # noqa: BLE001 - report, never crash the probe
@@ -289,6 +349,10 @@ def _probe(base_url: str, *, protocol: str, request_model: str | None,
                     scene=scene["scene"], scene_id=scene["scene_id"], protocol=protocol,
                     expected_model=expected_model, status="ERROR", latency_ms=latency_ms,
                     error=detail,
+                    # an abandoned attempt has measured latency too; no identity is claimed
+                    latency_error=(
+                        f"latency {latency_ms:.1f} ms over {LATENCY_BUDGET_S * 1000:.0f} ms "
+                        "budget" if latency_ms > LATENCY_BUDGET_S * 1000.0 else None),
                 ))
     finally:
         decider.close()
@@ -309,8 +373,10 @@ def run_probe(*, live_url: str | None = None, protocol: str = "systemone",
 
     ``expected_model`` is optional. When supplied, every scene must report exactly that
     response identity and is ``PASS``; when omitted, a nonempty reported identity is required
-    but only ``OBSERVED``: the report stays separate from exact-match verification. No provider
-    or model family name is assumed, and neither form grants scene eligibility.
+    but only ``OBSERVED``: the report stays separate from exact-match verification. A missing or
+    mismatched id is ``unverified`` in either mode, adds to no identity count, and fails the row.
+    No provider or model family name is assumed, and neither form grants scene
+    eligibility.
     """
     if protocol not in PROTOCOLS:
         raise ValueError(f"protocol must be one of {PROTOCOLS}")
@@ -350,8 +416,10 @@ def report(outcome: ProbeOutcome) -> str:
             f"{(f'{r.latency_ms:.1f}' if r.latency_ms is not None else '-'):>11}  {note}"
         )
     passed = sum(1 for r in outcome.results if r.status == "PASS")
-    observed = sum(1 for r in outcome.results if r.status == "OBSERVED")
+    observed = outcome.observed
+    unverified = sum(1 for r in outcome.results if r.identity == "unverified")
     failed = sum(1 for r in outcome.results if r.status in ("FAIL", "ERROR"))
+    late = sum(1 for r in outcome.results if r.latency_error)
     lines.append("")
     lines.append(f"{passed}/{len(outcome.results)} scenes PASS (exact identity match), "
                  f"{observed} observation only, {failed} failed  ->  exit {outcome.exit_code}")
@@ -359,6 +427,17 @@ def report(outcome: ProbeOutcome) -> str:
         lines.append(
             "identity: a nonempty reported model with no expected identity is observation only, "
             "not a verified provider identity; report it separately from exact-match PASS"
+        )
+    if unverified:
+        lines.append(
+            "identity: a missing or mismatched reported model is unverified; it adds to neither "
+            "the verified nor the observation count"
+        )
+    if late:
+        lines.append(
+            f"latency: {late} scene(s) exceeded the {LATENCY_BUDGET_S * 1000:.0f} ms budget; "
+            "reported separately from identity, so a matching-but-slow reply is never a "
+            "mismatch"
         )
     lines.append("scene eligibility: not_evaluated  |  authority: none  |  "
                  "native calibration: not_run  |  measured reliability, disagreement and "
@@ -405,6 +484,10 @@ def main(argv: list[str] | None = None) -> int:
             "endpoint": outcome.expected_path, "request_paths": outcome.request_paths,
             "identity_verified_scenes": outcome.verified,
             "identity_observed_scenes": outcome.observed,
+            "identity_unverified_scenes": sum(
+                1 for r in outcome.results if r.identity == "unverified"),
+            "latency_over_budget_scenes": sum(
+                1 for r in outcome.results if r.latency_error),
             "scene_eligibility": "not_evaluated", "authority_granted": False,
             "native_calibration": "not_run",
             "results": [r.__dict__ for r in outcome.results],

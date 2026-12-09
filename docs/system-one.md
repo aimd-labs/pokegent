@@ -376,12 +376,15 @@ acceptance: it measures neither scene reliability nor disagreement nor verified 
 native calibration and grants no Shadow, Guarded or Expanded authority. See the
 [validation probe guide](benchmarks/systemone-validation-probe.md).
 
-Identity is reported in two separate cases. With an expected response id, a scene that reports
-exactly that id is `PASS` and `identity: "verified"`; a mismatch or a missing id is `FAIL`.
-Without one, a nonempty reported id is `OBSERVED` and `identity: "observed"`: observation only,
-never a verified provider identity, because a self-reported model string cannot confirm which
-provider or weights answered. Either way a missing reported id fails, and every result carries
-`scene_eligibility: "not_evaluated"`, `authority_granted: false` and
+Identity follows the evidence that arrived for the scene, and a scene that failed any assertion
+contributes to no identity count. With an expected response id, a scene that reports exactly that
+nonempty id and otherwise passes is `PASS` and `identity: "verified"`; a mismatch or a missing id
+is `FAIL` and `identity: "unverified"`. Without one, a nonempty reported id is `OBSERVED` and
+`identity: "observed"`: observation only, never a verified provider identity, because a
+self-reported model string cannot confirm which provider or weights answered; a missing id stays
+`unverified`, since there was nothing to observe. Latency is reported separately, so a matching
+reply that arrived over budget fails on latency and never as a false mismatch. Every result
+carries `scene_eligibility: "not_evaluated"`, `authority_granted: false` and
 `native_calibration: "not_run"`, so eligibility stays fail closed.
 
 With no `--live-url` the probe runs against an in-process synthetic server on loopback, so the

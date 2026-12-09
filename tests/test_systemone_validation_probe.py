@@ -1,9 +1,9 @@
 """Provider-neutral System One validation probe tests (Part of #134; the issue stays open).
 
 CI-safe (no network): the probe runs against an in-process synthetic server. These tests
-assert the probe's contract -- decider-shaped answer, exact-match verified identity,
-reported-but-unverified identity as observation only, latency budget and protocol-specific
-endpoint use -- without assuming any private provider or model name.
+assert the probe's contract -- decider-shaped answer, machine-readable identity derived from the
+evidence it actually has, latency reported separately from an identity mismatch, and
+protocol-specific endpoint use -- without assuming any private provider or model name.
 """
 
 from __future__ import annotations
@@ -11,10 +11,14 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+from unittest.mock import patch
+
+import pytest
 
 from tools.systemone_validation_probe import (
     CHAT_PATH,
     LATENCY_BUDGET_S,
+    PROTOCOLS,
     SCENE_TAXONOMY,
     SYNTHETIC_RESPONSE_MODEL,
     SYSTEMONE_PATH,
@@ -25,6 +29,18 @@ from tools.systemone_validation_probe import (
     report,
     run_probe,
 )
+
+
+class _SlowEndpointServer(_CaptureServer):
+    """The synthetic server holding EVERY reply a fixed time before answering it.
+
+    A test double, not probe behaviour: it lets the latency assertion be exercised on a reply
+    that still arrives with a reportable identity.
+    """
+
+    def __init__(self, *, protocol: str, model: str | None, hold_s: float) -> None:
+        super().__init__(protocol=protocol, model=model)
+        self.hold_seconds = hold_s
 
 
 def test_synthetic_probe_reports_observation_only_when_no_identity_is_expected():
@@ -69,7 +85,17 @@ def test_explicit_non_family_response_identity_is_verified_pass():
     assert all(r.response_model == "provider-model-v1" for r in outcome.results)
 
 
+def _assert_no_identity_evidence(outcome):
+    """Per row, not per run: a missing or mismatched id is no identity evidence at all."""
+    assert outcome.verified == 0
+    assert outcome.observed == 0
+    for r in outcome.results:
+        assert r.identity == "unverified", f"{r.scene}: {r.identity}"
+        assert r.status == "FAIL", f"{r.scene}: {r.status}"
+
+
 def test_response_identity_mismatch_and_missing_identity_fail():
+    """Per row, not per run: mismatch and missing ids carry no identity evidence at all."""
     for model in ("other-model-v1", None):
         server = _CaptureServer(protocol="systemone", model=model)
         try:
@@ -82,6 +108,7 @@ def test_response_identity_mismatch_and_missing_identity_fail():
         assert all(r.status == "FAIL" for r in outcome.results)
         assert all("response model" in (r.error or "")
                    or "model identity" in (r.error or "") for r in outcome.results)
+        _assert_no_identity_evidence(outcome)
 
 
 def test_missing_identity_without_an_expected_id_still_fails():
@@ -95,6 +122,165 @@ def test_missing_identity_without_an_expected_id_still_fails():
     assert outcome.exit_code == 1
     assert all(r.status == "FAIL" for r in outcome.results)
     assert all("model identity" in (r.error or "") for r in outcome.results)
+    _assert_no_identity_evidence(outcome)
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+@pytest.mark.parametrize("model", ("other-model-v1", None))
+def test_missing_or_mismatched_identity_is_never_verified_or_observed(protocol, model):
+    """Both protocols: identity comes from the evidence, so a failed row claims nothing."""
+    request_model = "request-model-v1" if protocol == "openai-chat" else None
+    expected = None if model is None else "provider-model-v1"
+    server = _CaptureServer(protocol=protocol, model=model)
+    try:
+        outcome = _probe(server.url, protocol=protocol, request_model=request_model,
+                         expected_model=expected, api_key=None, capture=server.requests)
+    finally:
+        server.stop()
+    assert outcome.exit_code == 1
+    assert outcome.protocol == protocol
+    _assert_no_identity_evidence(outcome)
+
+
+def test_exact_match_is_verified_on_every_row_of_both_protocols():
+    """The control: an exact nonempty match is the only thing that earns `verified`."""
+    for protocol, request_model in (("systemone", None), ("openai-chat", "request-model-v1")):
+        server = _CaptureServer(protocol=protocol, model="provider-model-v1")
+        try:
+            outcome = _probe(server.url, protocol=protocol, request_model=request_model,
+                             expected_model="provider-model-v1", api_key=None,
+                             capture=server.requests)
+        finally:
+            server.stop()
+        assert outcome.exit_code == 0
+        assert all(r.status == "PASS" and r.identity == "verified" for r in outcome.results)
+        assert all(r.response_model == "provider-model-v1" for r in outcome.results)
+        assert outcome.verified == len(SCENE_TAXONOMY)
+        assert outcome.observed == 0
+
+
+def test_missing_identity_json_reports_zero_verified_scenes():
+    """The JSON output tells the same story as the rows: nothing verified, nothing observed."""
+    for protocol, request_model, expected in (
+            ("systemone", None, "provider-model-v1"),
+            ("openai-chat", "request-model-v1", "provider-model-v1"),
+            ("openai-chat", "request-model-v1", None)):
+        # The probe's own synthetic endpoint reports the model it was handed, so the JSON path
+        # is exercised against a server that reports nothing: an identity it cannot report.
+        server = _CaptureServer(protocol=protocol, model=None)
+        argv = ["--protocol", protocol, "--json"]
+        if request_model:
+            argv += ["--request-model", request_model]
+        if expected:
+            argv += ["--expected-model", expected]
+        try:
+            buf = io.StringIO()
+            with patch("tools.systemone_validation_probe._CaptureServer",
+                       return_value=server), contextlib.redirect_stdout(buf):
+                code = main(argv)
+        finally:
+            server.stop()
+        assert code == 1
+        data = json.loads(buf.getvalue())
+        assert data["identity_verified_scenes"] == 0
+        assert data["identity_observed_scenes"] == 0
+        assert data["identity_unverified_scenes"] == len(SCENE_TAXONOMY)
+        assert all(r["identity"] == "unverified" for r in data["results"])
+        assert all(r["status"] == "FAIL" for r in data["results"])
+        # fail-closed eligibility survives an identity failure
+        assert data["scene_eligibility"] == "not_evaluated"
+        assert data["authority_granted"] is False
+
+
+def test_slow_reply_with_the_expected_identity_is_reported_as_latency_not_a_mismatch():
+    """The reviewer's case: a matching reply over budget fails on latency, never on a false
+    mismatch, and its identity evidence is reported separately."""
+    expected = "provider-model-v1"
+    # The synthetic endpoint holds every reply just past the budget and still answers, so the
+    # decision completes over budget with its reported identity intact.
+    slow = _SlowEndpointServer(protocol="systemone", model=expected, hold_s=1.2)
+    try:
+        outcome = _probe(slow.url, protocol="systemone", request_model=None,
+                         expected_model=expected, api_key=None, capture=slow.requests)
+    finally:
+        slow.stop()
+    assert outcome.exit_code == 1
+    first = outcome.results[0]
+    assert first.scene == SCENE_TAXONOMY[0]["scene"]
+    assert first.status == "FAIL"
+    assert first.response_model == expected
+    assert first.latency_ms is not None and first.latency_ms > LATENCY_BUDGET_S * 1000.0
+    assert first.latency_error and "budget" in first.latency_error
+    # the reason is the round trip, not the identity: nothing here may claim a mismatch
+    assert "does not match expected identity" not in (first.error or "")
+    # the reported identity matched, so it is verification evidence of the reply ...
+    assert first.identity == "verified"
+    # ... but a failing row joins no identity count and the probe stays not-eligible
+    assert outcome.verified == 0
+    assert outcome.observed == 0
+    assert "latency" in report(outcome)
+
+
+def test_under_budget_reply_with_the_expected_identity_still_verifies():
+    """The control for the latency case: the same reply, inside the budget, passes and verifies."""
+    expected = "provider-model-v1"
+    slow = _SlowEndpointServer(protocol="systemone", model=expected, hold_s=0.2)
+    try:
+        outcome = _probe(slow.url, protocol="systemone", request_model=None,
+                         expected_model=expected, api_key=None, capture=slow.requests)
+    finally:
+        slow.stop()
+    assert outcome.exit_code == 0
+    assert all(r.status == "PASS" and r.identity == "verified" for r in outcome.results)
+    assert all(r.latency_ms is not None and r.latency_ms <= LATENCY_BUDGET_S * 1000.0
+               for r in outcome.results)
+    assert all(r.latency_error is None for r in outcome.results)
+    assert outcome.verified == len(SCENE_TAXONOMY)
+
+
+def test_reply_the_transport_abandons_keeps_the_latency_and_claims_no_identity():
+    """A reply held past the deadline never arrives: error rows, measured latency, no identity.
+
+    The first attempts are abandoned and carry their own latency; once the circuit opens no
+    request is made at all, so those rows report the connection problem and no latency.
+    """
+    for expected in ("provider-model-v1", None):
+        server = _SlowEndpointServer(protocol="systemone", model=SYNTHETIC_RESPONSE_MODEL,
+                                     hold_s=2.5)
+        try:
+            outcome = _probe(server.url, protocol="systemone", request_model=None,
+                             expected_model=expected, api_key=None, capture=server.requests)
+        finally:
+            server.stop()
+        assert outcome.exit_code == 1
+        assert all(r.status == "ERROR" for r in outcome.results)
+        assert all(r.response_model is None for r in outcome.results)
+        assert all(r.identity == "unverified" for r in outcome.results)
+        abandoned = [r for r in outcome.results if not (r.error or "").startswith("connection")]
+        assert abandoned, "expected at least one attempt to be abandoned past the deadline"
+        assert all(r.latency_ms is not None for r in abandoned)
+        assert all(r.latency_error and "budget" in r.latency_error for r in abandoned)
+        assert outcome.verified == 0
+        assert outcome.observed == 0
+
+
+def test_missing_identity_is_named_before_the_latency_of_the_same_row():
+    """A row with two problems names the identity one; latency stays a separate figure."""
+    server = _SlowEndpointServer(protocol="systemone", model=None, hold_s=1.2)
+    try:
+        outcome = _probe(server.url, protocol="systemone", request_model=None,
+                         expected_model="provider-model-v1", api_key=None,
+                         capture=server.requests)
+    finally:
+        server.stop()
+    first = outcome.results[0]
+    assert outcome.exit_code == 1
+    assert first.status == "FAIL"
+    assert "does not match expected identity" in (first.error or "")
+    assert first.latency_ms is not None and first.latency_ms > LATENCY_BUDGET_S * 1000.0
+    assert first.latency_error and "budget" in first.latency_error
+    assert first.identity == "unverified"
+    _assert_no_identity_evidence(outcome)
 
 
 def test_openai_chat_protocol_uses_its_endpoint_and_parses_the_answer():
@@ -144,6 +330,18 @@ def test_report_separates_observation_from_verified_identity():
     verified = report(run_probe(expected_model="provider-model-v1"))
     assert "6/6 scenes PASS (exact identity match), 0 observation only" in verified
     assert "not a verified provider identity" not in verified
+
+    # a mismatched identity on a live endpoint is reported as unverified, never as observation
+    server = _CaptureServer(protocol="openai-chat", model="other-model-v1")
+    try:
+        mismatched = report(_probe(server.url, protocol="openai-chat",
+                                   request_model="request-model-v1",
+                                   expected_model="provider-model-v1", api_key=None,
+                                   capture=server.requests))
+    finally:
+        server.stop()
+    assert "unverified" in mismatched
+    assert "0 observation only" in mismatched
 
 
 def test_main_synthetic_json_exit_zero():
