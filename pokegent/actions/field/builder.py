@@ -111,7 +111,7 @@ FACE = "field.face"
 WAIT_SCRIPT = "field.wait_script"
 WALK_IN_GRASS = "field.walk_in_grass"
 TOGGLE_BIKE = "field.toggle_bike"
-TEACH_HM = "field.teach_hm"
+TEACH_HM = cut_door.TEACH_HM
 USE_FLASH = "field.use_flash"
 FLY_MAP_CANCEL = "field.fly_map_cancel"
 FLY_MAP_RESUME = "field.fly_map_resume"
@@ -932,12 +932,33 @@ class FieldBuilder:
         door_option = cut_door.offer(snap, state, nav, search)
         if door_option is not None:
             options.append(door_option)
+        cut_gate = cut_door.gate_closed(snap, state) and cut_door.serves_objective(
+            resolved or objective
+        )
+        cut_step = door_option if cut_gate else None
+        needs_cut = cut_gate and (
+            not field_capability(snap, "cut").available or cut_door.carrier_slot(snap) is None
+        )
+        if needs_cut:
+            menu_openable = (
+                _start_menu_openable(ctx, snap)
+                and snap.ui.script.running is False
+                and snap.ui.field.forced_movement is False
+            )
+            cut_step = cut_door.carrier_offer(
+                snap, self.tables, menu_openable=menu_openable,
+                teaching_allowed="tm" not in (*ctx.forbid, *objective.forbid),
+            )
+            options.append(cut_step)
         # Icefall Cave 1F thin ice has no ROM warp row: the map-specific fall option
         # cracks the tile twice (or steps once onto a live cracked tile) to drop to B1F.
         options += thin_ice.offer(snap, state, nav, search)
         options += self._coord_trigger_options(
             ctx, state, nav, search, signature, objective, resolved, navigation_plan
         )
+        # The closed Cut gate never proves an unrelated boulder or exit irrelevant: keep the
+        # normal boulder plans so a separate Strength puzzle can still be solved, and let the
+        # scoped repeated-failure ledger below retire only options that demonstrably failed.
         options += boulder_options(
             self.plans, snapshot=snap, state=state, options=options,
             objective=resolved or objective, graph=self.graph,
@@ -992,6 +1013,7 @@ class FieldBuilder:
             option
             for option in field_items
             if "teach_move" in option.facts.get("effect_classes", ())
+            and not (needs_cut and option.facts.get("item_id") == I.ITEM_HM01_CUT)
         ]
         teach_options = _mark_teach_options_serving_objective(
             teach_options, resolved or objective, snap
@@ -1105,6 +1127,27 @@ class FieldBuilder:
                 )
             )
         options += blocked
+        if cut_gate:
+            # The navigation graph can see the warp row before the door's script opens it.
+            options = [
+                _unavailable_action(o, "cut_door_closed", "The braille door is closed.",
+                                    serves_goal=False, route_step=False, next_route_step=False)
+                if o.facts.get("target", {}).get("kind") == "warp"
+                and tuple(o.facts["target"].get("dest") or ()) == cut_door.DOTTED_HOLE_MAP else o
+                for o in options
+            ]
+            if cut_step is not None and any(o.id == cut_step.id and o.chooseable for o in options):
+                for index, option in enumerate(options):
+                    facts = dict(option.facts)
+                    if option.id == cut_step.id:
+                        facts.update(serves_goal=True, route_step=True, next_route_step=True,
+                                     on_route=True, route_relation="next route step")
+                    elif facts.get("next_route_step") or facts.get("route_step"):
+                        facts.update(route_step=False, next_route_step=False,
+                                     route_relation="on route")
+                    else:
+                        continue
+                    options[index] = option.model_copy(update={"facts": facts})
         chooseable = [o for o in options if o.chooseable]
         chooseable.sort(key=lambda option: _objective_order_key(option, objective))
         diagnostics = [o for o in options if not o.chooseable]
@@ -1314,6 +1357,8 @@ class FieldBuilder:
             no_route = "active heal objective has no route because no target map was given"
             prior = context.get("blocked_route")
             context["blocked_route"] = f"{prior}; {no_route}" if prior else no_route
+        if needs_cut and cut_step is not None and not cut_step.chooseable:
+            context["blocked_route"] = cut_step.description
 
         fp = fingerprint(
             scene_id,
