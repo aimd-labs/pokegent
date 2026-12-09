@@ -59,7 +59,7 @@ from pokegent.actions.field.surf.targets import movement_tiles
 from pokegent.actions.items import ItemCatalog, ItemOptionBuilder
 from pokegent.actions.menu.start_party.builder import _training_targets
 from pokegent.actions.team_review import team_review
-from pokegent.frozen import FrozenDict
+from pokegent.frozen import FrozenDict, FrozenMap
 from pokegent.games.gen3 import mechanics_ids as I
 from pokegent.games.gen3.firered.maps import map_constants as K
 from pokegent.games.gen3.firered.maps.map_boulders import puzzles
@@ -186,6 +186,105 @@ def _mark_teach_options_serving_objective(
         else:
             marked.append(option)
     return marked
+
+
+def _gated_exit_conditional_options(options) -> list[Option]:
+    """Upgrade a clearable field-move-gated ``warp``/``edge`` exit to a CONDITIONAL route exit.
+
+    Follow-up to PR #648 (live-0677, One Island Kindle Road, WARP_PINGPONG): #648 stopped a map
+    whose only exit is gated by a CLEARABLE field obstacle (Rock Smash / Strength / Cut) from
+    being reported ``sealed:true``, and the legal ``smash:*`` option IS surfaced.  But the
+    un-gated exit itself was still built only as an UNSUPPORTED diagnostic (``reason =
+    needs_field_move``), so the child was handed the smash option with no explicit CONDITIONAL
+    route exit telling it the way out opens once the rocks clear.
+
+    When a selectable (LEGAL/CONDITIONAL) clearable field-move obstacle option is present, each
+    such gated ``warp``/``edge`` exit becomes a real route exit and is offered as CONDITIONAL with
+    a typed reason naming the move to clear first.  No legality check loosened: the exit stays out
+    of the LEGAL set and the smash option remains the immediate action.
+    """
+
+    clearable_moves = {
+        o.facts.get("requirement", {}).get("move")
+        for o in options
+        if o.chooseable
+        and o.facts.get("target", {}).get("kind") == "obstacle"
+        and isinstance(o.facts.get("requirement"), dict)
+        and o.facts.get("requirement", {}).get("kind") == "field_move"
+        and o.facts.get("requirement", {}).get("move")
+    }
+    if not clearable_moves:
+        return []
+    gate_reason = _typed_gate_reason(sorted(clearable_moves)[0])
+    limit = []
+    for option in options:
+        target = option.facts.get("target", {})
+        if target.get("kind") not in ("warp", "edge"):
+            continue
+        if option.legality is not Legality.UNSUPPORTED:
+            continue
+        if option.facts.get("reason") != "needs_field_move":
+            continue
+        executor_args = _exit_executor_args(target)
+        limit.append(
+            option.model_copy(
+                update={
+                    "legality": Legality.CONDITIONAL,
+                    "description": (
+                        (option.description or option.label)
+                        + f" Conditional: {gate_reason}."
+                    ),
+                    "facts": FrozenDict(
+                        {
+                            **dict(option.facts),
+                            "reason": "gated_clearable_exit",
+                            "typed_reason": gate_reason,
+                        }
+                    ),
+                    "executor_ref": (
+                        ENTER_WARP if target.get("kind") == "warp" else TRAVEL_EDGE
+                    ),
+                    "executor_args": executor_args,
+                    "verb": option.verb or VERBS[target.get("kind")],
+                }
+            )
+        )
+    return limit
+
+
+def _exit_executor_args(target: dict[str, Any]) -> FrozenMap:
+    """Rebuild ``executor_args`` for a gated ``warp``/``edge`` from its target facts.
+
+    The gated exit was demoted by ``_unavailable`` which drops the args; the same facts
+    ``_target_facts`` kept (warp/dest/dest_warp, or direction/dest) let us restore them so the
+    upgraded CONDITIONAL exit is actually executable (kwargs mirror :meth:`_executor`).
+    """
+
+    if target.get("kind") == "warp":
+        dest = target.get("dest") or (-1, -1)
+        return FrozenDict(
+            {
+                "warp": target.get("warp"),
+                "dest_group": dest[0],
+                "dest_number": dest[1],
+                "dest_warp": target.get("dest_warp"),
+            }
+        )
+    dest = target.get("dest") or (-1, -1)
+    args = {
+        "heading": target.get("direction"),
+        "dest_group": dest[0],
+        "dest_number": dest[1],
+    }
+    if isinstance(target.get("seam_x"), int) and isinstance(target.get("seam_y"), int):
+        args["seam_x"] = target["seam_x"]
+        args["seam_y"] = target["seam_y"]
+    return FrozenDict(args)
+
+
+def _typed_gate_reason(move: str) -> str:
+    """Prose naming the field move the player must clear before the exit opens."""
+    return f"clear the {move} rocks first"
 
 
 def _objective_order_key(option: Option, objective: object | None) -> tuple[int, int, str]:
@@ -1105,6 +1204,15 @@ class FieldBuilder:
                 )
             )
         options += blocked
+        # PR #648 follow-up: a clearable field-move-gated exit (Rock Smash / Strength / Cut
+        # clearing the road out) is a real route exit, not just a blocked diagnostic.  Upgrade
+        # the UNSUPPORTED ``needs_field_move`` warp/edge to a CONDITIONAL exit with a typed reason
+        # naming the move to clear first, so the child leaves once the rocks clear (live-0677
+        # Kindle Road WARP_PINGPONG).  Ids are preserved; only the legality/facts change.
+        gated_exits = _gated_exit_conditional_options(options)
+        if gated_exits:
+            upgraded_ids = {o.id for o in gated_exits}
+            options = [o for o in options if o.id not in upgraded_ids] + gated_exits
         chooseable = [o for o in options if o.chooseable]
         chooseable.sort(key=lambda option: _objective_order_key(option, objective))
         diagnostics = [o for o in options if not o.chooseable]
