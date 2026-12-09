@@ -187,6 +187,7 @@ class HybridDecider:
         override_window_s: float = 0.0,
         escalate_on_no_progress: bool = True,
         escalate_unknown_scene: bool = True,
+        controller_recovery: bool = False,
         force_agent_after_repeats: int = 2,
         autoplay: str = "off",
         events: EventSink | None = None,
@@ -211,6 +212,9 @@ class HybridDecider:
         if not isinstance(escalate_unknown_scene, bool):
             raise ValueError("hybrid.escalate_unknown_scene must be a boolean")
         self.escalate_unknown_scene = escalate_unknown_scene
+        if not isinstance(controller_recovery, bool):
+            raise ValueError("hybrid.controller_recovery must be a boolean")
+        self.controller_recovery = controller_recovery
         self._no_progress_recovery = False
         if (
             isinstance(force_agent_after_repeats, bool)

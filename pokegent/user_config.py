@@ -26,8 +26,8 @@ _CONSUMED_KEYS = {
     }),
     "hybrid": frozenset({"escalate_below_confidence", "override_window_s",
                           "escalate_on_no_progress", "escalate_unknown_scene",
-                          "force_agent_after_repeats", "agent_handoff_timeout_s",
-                          "shadow"}),
+                          "controller_recovery", "force_agent_after_repeats",
+                          "agent_handoff_timeout_s", "shadow"}),
     "battle": frozenset({"opponent_knowledge"}),
     "field": frozenset({"menus"}),
     "output": frozenset({"run_dir"}),
@@ -66,6 +66,7 @@ DEFAULTS: dict[str, Any] = {
         "override_window_s": 0.0,
         "escalate_on_no_progress": True,
         "escalate_unknown_scene": True,
+        "controller_recovery": False,
         "force_agent_after_repeats": 2,
         "agent_handoff_timeout_s": 300.0,
         "shadow": False,
@@ -274,6 +275,8 @@ def load_user_config(
         raise ValueError("hybrid.escalate_on_no_progress must be a boolean")
     if not isinstance(hybrid["escalate_unknown_scene"], bool):
         raise ValueError("hybrid.escalate_unknown_scene must be a boolean")
+    if not isinstance(hybrid["controller_recovery"], bool):
+        raise ValueError("hybrid.controller_recovery must be a boolean")
     repeats = hybrid["force_agent_after_repeats"]
     if isinstance(repeats, bool) or not isinstance(repeats, int) or repeats < 1:
         raise ValueError("hybrid.force_agent_after_repeats must be a positive integer")

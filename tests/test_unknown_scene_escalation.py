@@ -22,10 +22,12 @@ from pokegent.games.gen3.firered.reader.ui_schemas import (
     FieldEvidence,
     MainEvidence,
     MenuEvidence,
+    MultichoiceInfo,
     ScriptEvidence,
     TaskEvidence,
     TextEvidence,
     UiEvidence,
+    YesNoInfo,
 )
 from pokegent.loop import EscalationKind, Runner, RunnerConfig, RunStatus
 from pokegent.options.models import ChoiceResult, DeciderTimeout, to_system_one_payload
@@ -38,7 +40,9 @@ from pokegent.user_config import load_user_config
 def harness(monkeypatch):
     def build(*, enabled=True, hybrid=True, valid_ui=True, locked=False, choices=("tap:b",),
               invalid_after=None, progress_at=(), busy=False, stop_wait=False,
-              no_progress_enabled=True, oscillate=False):
+              no_progress_enabled=True, oscillate=False, waiting=False, yes_no_open=False,
+              controller_recovery=False, wants_owner=False, multichoice_open=False,
+              quest_log_state=0):
         state = SimpleNamespace(frame=0, seq=0, actions=0, money=0, cursor=0, valid=True)
         calls, offers, results = [], [], []
         events = MemoryEventLog("synthetic")
@@ -47,10 +51,25 @@ def harness(monkeypatch):
             def read_snapshot(self):
                 state.seq += 1
                 section = dict(valid=True, confidence=1)
+                yes_no = YesNoInfo(
+                    window_id=0, window_in_use=True, task_active=True, input_ready=True,
+                    field_prompt_open=True,
+                ) if yes_no_open else None
+                multichoice = MultichoiceInfo(
+                    task_slot=0, window_id=0, multichoice_id=0, ignore_b=False,
+                    wrap_around=False, window_in_use=True,
+                ) if multichoice_open else None
                 ui = UiEvidence(
                     valid=valid_ui, main=MainEvidence(**section, state=state.cursor),
-                    tasks=TaskEvidence(**section), text=TextEvidence(**section),
-                    script=ScriptEvidence(**section), menu=MenuEvidence(**section),
+                    tasks=TaskEvidence(**section),
+                    text=TextEvidence(
+                        **section, waiting_for_button=waiting,
+                        field_message_task=None if wants_owner else waiting,
+                    ),
+                    script=ScriptEvidence(**section),
+                    menu=MenuEvidence(**section, yes_no=yes_no, multichoice=multichoice,
+                                      summary_screen_open=False,
+                                      quest_log_state=quest_log_state),
                     field=FieldEvidence(**section), controls_locked=locked,
                 )
                 return StateSnapshot.create(
@@ -123,10 +142,11 @@ def harness(monkeypatch):
         decider = HybridDecider(
             system1, port=19760, external_timeout=1, events=events,
             escalate_unknown_scene=enabled, escalate_on_no_progress=no_progress_enabled,
+            controller_recovery=controller_recovery,
         ) if hybrid else system1
         registries = Registries.new()
         if hybrid and enabled:
-            register_unknown_recovery(registries)
+            register_unknown_recovery(registries, controller_recovery=controller_recovery)
         if busy:
             registries.detectors.register(FunctionDetector(
                 "busy-unknown", PriorityClass.UNKNOWN,
@@ -165,6 +185,95 @@ def test_unknown_offered_to_agent_with_bounded_real_execution(harness):
     assert all(e.details["escalation_reason"] == "unknown_scene" for e in
                h.events.of_type(EventType.DECISION_AGENT_REQUESTED))
     assert not h.events.of_type(EventType.DECISION_SYSTEMONE_COMPLETED)
+
+
+def test_controller_recovery_confirm_is_opt_in_and_bounded(harness):
+    h = harness(choices=("tap:a",), waiting=True, controller_recovery=True)
+    assert "tap:a" in h.perceiver.perceive("test").frame.chooseable_ids()
+    summary = h.runner.run()
+    assert summary.status is RunStatus.SAFE_PAUSE
+    assert h.state.actions == len(h.offers) == 3
+    assert all("tap:a" in frame.chooseable_ids() for frame, _ in h.offers)
+    assert all(len(result.input_trace) == 1 for result in h.results)
+    assert all(result.verified_outcome is True and result.progressed is False
+               for result in h.results)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"waiting": False}, {"wants_owner": True}, {"yes_no_open": True}, {"locked": True},
+    {"valid_ui": False}, {"multichoice_open": True}, {"quest_log_state": 2},
+])
+def test_controller_recovery_confirm_withheld_without_safe_text(harness, kwargs):
+    h = harness(choices=("tap:a",), controller_recovery=True, **kwargs)
+    assert "tap:a" not in h.perceiver.perceive("test").frame.chooseable_ids()
+    assert h.runner.run().status is RunStatus.SAFE_PAUSE
+    assert not h.state.actions
+
+
+def test_stale_controller_recovery_confirm_rejected_without_input(harness):
+    h = harness(waiting=True, controller_recovery=True)
+    frame = h.perceiver.perceive("test").frame
+    assert "tap:a" in frame.chooseable_ids()
+    h.state.cursor = 1
+    result = h.executor.execute(frame, "tap:a")
+    assert result.error_code is ErrorCode.E_FINGERPRINT_CHANGED
+    assert not result.input_trace and not h.state.actions
+
+
+def test_controller_recovery_timeout_or_invalid_ram_does_not_extend_the_window(harness):
+    h = harness(choices=("tap:a",), waiting=True, controller_recovery=True, invalid_after=1)
+    assert h.runner.run().status is RunStatus.SAFE_PAUSE
+    assert h.state.actions == len(h.offers) == 1
+    assert h.results[0].error_code is ErrorCode.E_SNAPSHOT_INVALID
+    h = harness(choices=("tap:a",), waiting=True, controller_recovery=True)
+    h.executor.actor.tap = lambda *args, **kwargs: 0  # the frame counter never advances
+    assert h.runner.run().status is RunStatus.SAFE_PAUSE
+    assert len(h.offers) == h.runner.config.no_progress_limit
+    assert all(result.status == "uncertain" for result in h.results)
+    assert all(result.error_code is ErrorCode.E_POSTCONDITION_NOT_MET for result in h.results)
+    assert all(len(result.input_trace) == 1 for result in h.results)
+
+
+def test_controller_recovery_confirm_rejected_on_unexpected_scene(harness):
+    h = harness(waiting=True, controller_recovery=True)
+    frame = h.perceiver.perceive("test").frame
+    assert "tap:a" in frame.chooseable_ids()
+    h.registries.detectors.register(FunctionDetector(
+        "recognized", PriorityClass.FIELD_DIALOG,
+        lambda s: SceneResult(scene_id="dialog.advance", confidence=1),
+    ))
+    result = h.executor.execute(frame, "tap:a")
+    assert result.error_code is ErrorCode.E_SCENE_CHANGED
+    assert not result.input_trace and not h.state.actions
+
+
+def test_controller_recovery_reobserves_instead_of_repeating_the_confirm(harness):
+    h = harness(choices=("tap:a",), waiting=True, controller_recovery=True)
+    h.registries.detectors.register(FunctionDetector(
+        "recognized", PriorityClass.FIELD_DIALOG,
+        lambda s: SceneResult(scene_id="dialog.advance", confidence=1) if h.state.actions else None,
+    ))
+    assert h.runner.run().status is RunStatus.SAFE_PAUSE
+    # The A tap is followed by a fresh perception of the successor scene, not another press.
+    assert h.state.actions == 1
+    assert len(h.offers) == 1
+
+
+def test_restored_state_rejects_pending_controller_recovery_choice(harness):
+    h = harness(waiting=True, controller_recovery=True)
+    frame = h.perceiver.perceive("test").frame
+    source, read_snapshot = h.perceiver.source, h.perceiver.source.read_snapshot
+    # A restore replays the saved snapshot, so the next identity is older than the frame's.
+    source.read_snapshot = lambda: read_snapshot().model_copy(update={"snapshot_seq": 0})
+    result = h.executor.execute(frame, "tap:a")
+    assert result.error_code is ErrorCode.E_STALE_SNAPSHOT
+    assert not result.input_trace and not h.state.actions
+
+
+def test_controller_recovery_interruption_sends_no_confirm(harness):
+    h = harness(choices=("tap:a",), waiting=True, controller_recovery=True, stop_wait=True)
+    assert h.runner.run().status is RunStatus.INTERRUPTED
+    assert not h.state.actions
 
 
 def test_stale_unknown_decisions_cannot_renew_agent_window(harness):
@@ -357,4 +466,24 @@ def test_unknown_config_requires_boolean(harness, tmp_path, value):
 
 def test_unknown_config_default(tmp_path):
     assert load_user_config(tmp_path / "missing", environ={})["hybrid"]["escalate_unknown_scene"]
+
+
+@pytest.mark.parametrize("value", [0, 1, "true", None])
+def test_controller_recovery_config_requires_boolean(tmp_path, value):
+    path = tmp_path / "config.yaml"
+    path.write_text("hybrid:\n  controller_recovery: " + repr(value) + "\n")
+    with pytest.raises(ValueError, match="controller_recovery"):
+        load_user_config(path, environ={})
+
+
+def test_controller_recovery_default_registry_has_no_a_executor(harness):
+    spec = harness().registries.executors.get("unknown.tap")
+    assert "A" not in (spec.args["button"].choices or ())
+    spec = harness(controller_recovery=True).registries.executors.get("unknown.tap")
+    assert "A" in (spec.args["button"].choices or ())
+
+
+def test_controller_recovery_config_defaults_off(tmp_path):
+    config = load_user_config(tmp_path / "missing", environ={})
+    assert config["hybrid"]["controller_recovery"] is False
 

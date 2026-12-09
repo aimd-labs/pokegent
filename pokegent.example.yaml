@@ -17,6 +17,7 @@ hybrid:
   override_window_s: 0
   escalate_on_no_progress: true
   escalate_unknown_scene: true
+  controller_recovery: false # opt-in single A confirm on a proven text wait; docs/controller-recovery.md
   force_agent_after_repeats: 2
 battle:
   opponent_knowledge: guide # guide | fair_play
