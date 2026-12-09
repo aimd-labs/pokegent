@@ -7,7 +7,9 @@ knowledge server, or a walkthrough route store. Related existing lanes remain
 [#137](https://github.com/aimd-labs/pokegent/issues/137) (regression evidence),
 [#133](https://github.com/aimd-labs/pokegent/issues/133) (recovery) and
 [#180](https://github.com/aimd-labs/pokegent/issues/180) (navigation incidents). Do not open a
-duplicate incident ticket for a re-diagnosed symptom.
+duplicate incident ticket for a re-diagnosed symptom. Issue #622 remains open for integrating
+this seam with an actual deterministic regression/lesson suite and independently verified lineage;
+this module records caller attestations only.
 
 This module is offline and read-only with respect to gameplay. It does not read RAM, open a
 save/ROM/screenshot, press an input, call a provider, edit source, or write a ledger row. The
@@ -26,7 +28,7 @@ executor legality always win over a note.
 | `observed` / `unknown` | Bounded facts that were observed, and facts that remain unknown. |
 | `action` / `outcome` | The attempted action and the observed result. |
 | `recovery_attempt` | What was tried after diagnosis, when anything was tried. |
-| `recovery_verified` / `resolved` | Independently verified result. Verified recovery requires a resolved incident. |
+| `recovery_verified` / `resolved` | Caller-attested result; the module records but does not independently verify it. Attested recovery requires a resolved incident. |
 | `provenance` | Inert source/event/save/segment labels, or an invented synthetic source. |
 | `related_issues` | Existing defect links; these are metadata, not evidence. |
 | `shareable` | Owner permission for the optional public projection. |
@@ -38,8 +40,10 @@ as the event log before the record is accepted.
 `record_from_ledger(db, incident_id, ...)` joins the existing `incidents` and `runs` rows only to
 copy `source_ref`, `source_event_id`, save identity and segment identity. It does not open a
 referenced path. A missing ledger incident raises `KeyError`; invalid or oversized evidence raises
-`EvidenceError`. The record's `digest()` is a stable SHA-256 of the evidence facts, action, outcome,
-recovery result and provenance, excluding owner-sharing permission and issue metadata.
+`EvidenceError`. The caller-supplied `recovery_verified` and `resolved` booleans are attestations,
+not verification performed by this module. The record's `digest()` is a stable SHA-256 of the
+evidence facts, action, outcome, recovery result and provenance, excluding owner-sharing permission
+and issue metadata.
 
 ## Regression fixtures and replay
 
@@ -50,21 +54,23 @@ fixtures.
 
 `replay_fixture(fixture, adapter)` passes the bounded action and observed/unknown facts to a
 caller-supplied deterministic adapter. The adapter may read its own current state, but this seam
-never executes input and never treats a stale result as success. A mismatch, including the
-counterexample test where the adapter reports a different outcome, returns `passed=False` with the
-expected and actual result. The test in `tests/test_incident_evidence.py` exercises one synthetic
-replayable regression and one drifted counterexample.
+never executes input and never treats a stale result as success. A replay passes only when both
+the outcome and the asserted failure class match. A differing outcome, a missing failure class or a
+differing failure class returns `passed=False` with the expected and actual result; a missing class
+is reported as unverified rather than a pass. The test in `tests/test_incident_evidence.py`
+exercises one synthetic replayable regression and controls for drifted, missing and mismatched
+fields.
 
 ## Recovery notes
 
 `RecoveryNote` is a versioned, advisory strategy plus prerequisites and evidence references.
-`build_recovery_note` refuses any incident that is not resolved and independently verified, so an
-optimistic completion message cannot become reusable knowledge. Notes are separate from current
+`build_recovery_note` refuses any incident that is not resolved and caller-attested as verified, so
+an optimistic completion message cannot become reusable knowledge. Notes are separate from current
 RAM state and never contain an action list.
 
 `eligible_recovery_notes(...)` returns a note only when it is active, matches the requested
 capability/failure class, and every evidence reference still exists with the same resolved,
-verified digest. A stale, retracted, missing or changed-evidence note is ignored. In particular a
+attested digest. A stale, retracted, missing or changed-evidence note is ignored. In particular a
 note whose underlying resolution changed after capture is ineligible. `recovery_lessons(...)`
 returns only bounded advisory text with `authority: "advisory"`; it does not mutate options,
 bypass a pause, or cause an executor call. An unverified or absent note therefore produces an empty
@@ -73,8 +79,9 @@ lesson list and no behavior change.
 ## Retention, sharing and provenance
 
 `KnowledgeBundle` is an owner-controlled local artifact with bounded record/note counts.
-`save_bundle` writes an explicit regular file atomically with mode `0600`; `load_bundle` accepts only
-a bounded regular UTF-8 JSON file, refuses symlinks and never creates or follows a reference.
+`save_bundle` writes an explicit regular file atomically with mode `0600`; `load_bundle` opens one
+no-follow descriptor, verifies it is a bounded regular file and reads at most `max_bytes + 1` bytes
+from that same descriptor. It refuses symlinks and never creates or follows a reference.
 `retain_bundle(bundle, max_records=..., max_notes=...)` keeps the newest owner-supplied entries and
 drops notes whose evidence records were removed. Retention never deletes files; the owner decides
 when to save or remove a local artifact.

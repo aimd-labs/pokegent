@@ -6,6 +6,7 @@ import json
 import stat
 from contextlib import closing
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -106,6 +107,25 @@ def test_resolved_incident_becomes_replayable_deterministic_regression(db):
     counterexample = evidence.replay_fixture(fixture, drifted_adapter)
     assert counterexample.passed is False
     assert counterexample.actual_outcome == "moved freely"
+
+    def missing_failure_adapter(action, observed, unknown):
+        return {"outcome": "blocked by unseen scripted obstacle"}
+
+    missing_failure = evidence.replay_fixture(fixture, missing_failure_adapter)
+    assert missing_failure.passed is False
+    assert missing_failure.actual_failure_class is None
+    assert "unverified" in missing_failure.reason
+
+    def mismatched_failure_adapter(action, observed, unknown):
+        return {
+            "outcome": "blocked by unseen scripted obstacle",
+            "failure_class": "scene",
+        }
+
+    mismatched_failure = evidence.replay_fixture(fixture, mismatched_failure_adapter)
+    assert mismatched_failure.passed is False
+    assert mismatched_failure.actual_failure_class == "scene"
+    assert "failure class differs" in mismatched_failure.reason
 
     with pytest.raises(evidence.FixtureError):
         evidence.regression_fixture(
@@ -283,3 +303,16 @@ def test_private_roundtrip_and_consented_public_export_strip_local_refs(db, tmp_
         evidence.load_bundle(bad)
     with pytest.raises(evidence.EvidenceError):
         evidence.load_bundle(path, max_bytes=8)
+
+
+def test_load_bundle_open_does_not_follow_a_substituted_symlink(db, tmp_path, monkeypatch):
+    bundle = evidence.KnowledgeBundle(records=(_record(db),))
+    target = tmp_path / "knowledge.json"
+    evidence.save_bundle(target, bundle)
+    link = tmp_path / "knowledge-link.json"
+    link.symlink_to(target)
+
+    # Even if a pre-check is fooled, the single open/read descriptor must not follow.
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+    with pytest.raises(evidence.EvidenceError):
+        evidence.load_bundle(link)

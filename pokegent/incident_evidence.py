@@ -7,8 +7,10 @@ lineage; unknown facts stay explicit instead of being inferred.
 
 A recovery note is advisory text only.  It cannot add, remove or reorder options, and it
 cannot override executor legality or current RAM verification.  A note becomes eligible
-only while every referenced incident still has a resolved, independently verified recovery
-and the same evidence digest.
+only while every referenced incident still has a caller-attested resolved recovery and the
+same evidence digest.  This module records caller attestations; it does not independently
+verify a recovery or integrate a deterministic regression suite (issue #622 remains open
+for that work).
 """
 
 from __future__ import annotations
@@ -213,7 +215,11 @@ class Provenance:
 
 @dataclass(frozen=True)
 class IncidentEvidence:
-    """One bounded diagnosed incident and its independently verified recovery result."""
+    """One bounded diagnosed incident and its caller-attested recovery result.
+
+    ``recovery_verified`` and ``resolved`` are caller attestations copied into the record.
+    This module does not independently verify them.
+    """
 
     incident_id: str
     capability: str
@@ -260,9 +266,9 @@ class IncidentEvidence:
         object.__setattr__(self, "related_issues", _issues(self.related_issues))
         object.__setattr__(self, "shareable", _boolean(self.shareable, "shareable"))
         if self.recovery_verified and not self.resolved:
-            raise EvidenceError("verified recovery must belong to a resolved incident")
+            raise EvidenceError("attested recovery must belong to a resolved incident")
         if self.recovery_verified and self.recovery_attempt is None:
-            raise EvidenceError("verified recovery requires a recorded recovery attempt")
+            raise EvidenceError("attested recovery requires a recorded recovery attempt")
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -365,7 +371,8 @@ def record_from_ledger(
     """Build a record from an existing ledger incident, preserving its inert lineage.
 
     The caller still supplies the diagnosed facts and result; the ledger supplies only
-    the existing incident/save/run identity and source references.
+    the existing incident/save/run identity and source references.  ``recovery_verified``
+    and ``resolved`` are caller attestations, not verification performed by this module.
     """
     row = db.execute(
         "SELECT i.id,i.segment_id,i.source_ref,i.source_event_id,r.save_id "
@@ -532,7 +539,20 @@ def replay_fixture(
     actual_failure = None if raw_failure is None else _token(raw_failure, "replay failure_class")
     expected_outcome = case["expected_outcome"]
     expected_failure = case["expected_failure_class"]
-    passed = actual_outcome == expected_outcome and actual_failure in (None, expected_failure)
+    # A fixture asserts both an outcome and a failure class.  An adapter that omits or
+    # changes the failure class is a partial or drifted replay, never a pass.
+    if actual_outcome != expected_outcome:
+        passed = False
+        reason = "observed outcome differs from the fixture"
+    elif actual_failure is None:
+        passed = False
+        reason = "adapter did not report a failure class; replay is unverified"
+    elif actual_failure != expected_failure:
+        passed = False
+        reason = "observed failure class differs from the fixture"
+    else:
+        passed = True
+        reason = None
     return ReplayResult(
         fixture_id=case["fixture_id"],
         passed=passed,
@@ -540,7 +560,7 @@ def replay_fixture(
         expected_failure_class=expected_failure,
         actual_outcome=actual_outcome,
         actual_failure_class=actual_failure,
-        reason=None if passed else "observed outcome differs from the fixture",
+        reason=reason,
     )
 
 
@@ -691,12 +711,12 @@ def build_recovery_note(
     related_issues: Sequence[int] = (),
     shareable: bool = False,
 ) -> RecoveryNote:
-    """Create an active note only from a resolved, independently verified incident."""
+    """Create an active note only from a resolved incident the caller attested as recovered."""
     if not isinstance(record, IncidentEvidence):
         raise EvidenceError("a recovery note requires an IncidentEvidence record")
     if not record.resolved or not record.recovery_verified:
         raise EvidenceError(
-            "a recovery note requires a resolved, independently verified incident"
+            "a recovery note requires a caller-attested resolved recovery"
         )
     return RecoveryNote(
         note_id=note_id,
@@ -847,19 +867,44 @@ class KnowledgeBundle:
 def load_bundle(
     path: str | os.PathLike[str], *, max_bytes: int = MAX_BUNDLE_BYTES
 ) -> KnowledgeBundle:
-    """Read a bounded regular local file; never follow a symlink or create one."""
+    """Read a bounded regular local file through one no-follow descriptor.
+
+    The open, regular-file check and bounded read all use the same descriptor, so a
+    substituted symlink or a file that grows after the check cannot be followed or read
+    without bound.
+    """
     max_bytes = _integer(max_bytes, "max_bytes", minimum=1, maximum=MAX_BUNDLE_BYTES)
-    source = Path(os.fspath(path))
-    if source.is_symlink():
-        raise EvidenceError("knowledge bundle cannot be a symlink")
-    info = source.stat()
-    if not stat.S_ISREG(info.st_mode):
-        raise EvidenceError("knowledge bundle must be a regular file")
-    if info.st_size > max_bytes:
-        raise EvidenceError("knowledge bundle exceeds its byte bound")
-    data = source.read_bytes()
-    if len(data) > max_bytes:
-        raise EvidenceError("knowledge bundle exceeds its byte bound")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    try:
+        fd = os.open(os.fspath(path), flags)
+    except OSError as exc:
+        raise EvidenceError("knowledge bundle cannot be opened safely") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise EvidenceError("knowledge bundle must be a regular file")
+        if info.st_size > max_bytes:
+            raise EvidenceError("knowledge bundle exceeds its byte bound")
+        chunks: list[bytes] = []
+        remaining = max_bytes + 1
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        if len(data) > max_bytes:
+            raise EvidenceError("knowledge bundle exceeds its byte bound")
+    except OSError as exc:
+        raise EvidenceError("knowledge bundle read failed") from exc
+    finally:
+        os.close(fd)
     try:
         parsed = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
