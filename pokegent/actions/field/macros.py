@@ -3374,7 +3374,12 @@ class FieldMacros:
                             until=lambda candidate: _left(candidate, start_map),
                             max_hold_frames=ARROW_MAX_HOLD,
                         )
-                        walk.obs = yield from self._adopt(walk, walk.obs, start_map)
+                        outcome = yield from self._adopt(
+                            walk, walk.obs, start_map, final_step=True
+                        )
+                        if outcome == "failed":
+                            reason = "step_failed"
+                            return
                 yield from self._wait_out_unknown(walk)
             if walk.phase == "interact":
                 if not took_over(walk.obs):
