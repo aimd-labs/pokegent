@@ -879,32 +879,45 @@ class FieldBuilder:
         if door_option is not None:
             options.append(door_option)
         elif (state.identity.group, state.identity.number) == cut_door.RUIN_VALLEY_MAP:
-            # pokegent #634: fail closed when no party member proves Cut (and/or the Cascade
-            # Badge is missing), but still SAY so instead of leaving only the Strength boulders.
-            # Mirror the boulder/surf missing_capability diagnostic so the decider sees a
-            # terminal reason and stops re-offering the #624 Strength loop.
-            options.append(
-                Option(
-                    id="cut_door:missing",
-                    label="Use Cut on the braille door",
-                    description=(
-                        "Not possible now: missing field move. This door opens with Cut; a "
-                        "party member must know Cut and you need the Cascade Badge. "
-                        "{render}".format(
-                            render=render_facts(
-                                {"needs": {"move": "Cut", "badge": "Cascade"}}
+            # pokegent #634: only when the door is still closed AND Cut is genuinely missing
+            # (no carrier and/or no Cascade Badge). cut_door.offer() fails closed for many
+            # reasons (already-open door, unreadable flags, unreachable braille tile), so it
+            # is NOT enough to emit the diagnostic on offer()==None alone; otherwise we would
+            # claim "missing Cut" against an already-open door. Mirror the boulder/surf
+            # missing_capability diagnostic so the decider sees a terminal reason and stops
+            # re-offering the #624 Strength loop.
+            _flags = snap.flags
+            _door_open = False
+            if _flags is not None:
+                try:
+                    _door_open = _flags.is_set(
+                        cut_door.FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE
+                    )
+                except KeyError:
+                    _door_open = False
+            if (not _door_open) and not field_capability(snap, "cut").available:
+                options.append(
+                    Option(
+                        id="cut_door:missing",
+                        label="Use Cut on the braille door",
+                        description=(
+                            "Not possible now: missing field move. This door opens with Cut; a "
+                            "party member must know Cut and you need the Cascade Badge. "
+                            "{render}".format(
+                                render=render_facts(
+                                    {"needs": {"move": "Cut", "badge": "Cascade"}}
+                                )
                             )
-                        )
-                    ),
-                    legality=Legality.UNAVAILABLE,
-                    facts={
-                        "missing_capability": "cut",
-                        "reason": "missing_capability",
-                        "needs": {"move": "Cut", "badge": "Cascade"},
-                        "field_move": "cut",
-                    },
+                        ),
+                        legality=Legality.UNAVAILABLE,
+                        facts={
+                            "missing_capability": "cut",
+                            "reason": "missing_capability",
+                            "needs": {"move": "Cut", "badge": "Cascade"},
+                            "field_move": "cut",
+                        },
+                    )
                 )
-            )
         # Icefall Cave 1F thin ice has no ROM warp row: the map-specific fall option
         # cracks the tile twice (or steps once onto a live cracked tile) to drop to B1F.
         options += thin_ice.offer(snap, state, nav, search)
