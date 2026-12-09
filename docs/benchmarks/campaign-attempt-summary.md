@@ -8,9 +8,10 @@ See [parsed manifest batch summary](manifest-batch-summary.md) for the dictionar
 ## Scope
 
 `summarize_attempts(attempts, *, enabled=False)` turns `CampaignAttempt` records into counts and
-rates. It is not a schema validator beyond its own frozen records, not a manifest loader, and not a
-runtime or persistence store. It does not validate receipts, native outcomes, independence or
-cohort comparability.
+per-gate rates. It emits `campaign_attempt_summary/2`; the required gate changed the report shape,
+so the old `/1` shape is not produced. It is not a schema validator beyond its own frozen records,
+not a manifest loader, and not a runtime or persistence store. It does not validate receipts,
+native outcomes, independence or cohort comparability.
 
 ## Attempt fields
 
@@ -30,8 +31,11 @@ Records are frozen. Invalid rows raise `CampaignAttemptRejected`; row details ar
 (`enabled: false`, `evaluated: false`, `eligibility: not_evaluated`) without touching the input
 iterable. Enabled calls materialize at most `MAX_ATTEMPTS + 1` rows (1000 + 1); a 1001st row is
 refused instead of silently truncated. Duplicate `(campaign_id, attempt_id, gate)` rows are
-refused even when the rows claim different cohorts; the same attempt id labeled for two
-different gates is not a duplicate, because each row is one gate's label for that attempt.
+refused even when the rows claim different cohorts. The same attempt id labeled for two different
+gates is not a duplicate: it is one physical attempt with separate gate labels, and it is counted
+once in `physical_attempts`. Rows for one physical attempt must agree on `cohort_id` and `status`
+across gates; conflicting metadata is refused instead of splitting one attempt across cohorts or
+outcomes.
 
 ## Denominator rules
 
@@ -39,12 +43,14 @@ Every non-`planned` status counts as started, including `failed`, `timed_out`, `
 `infrastructure_invalid`. `planned` rows stay visible in `supplied`/`planned` but not in the
 denominator. `assisted` counts started attempts with `operator_interventions > 0` and is reported
 separately. `reported_unassisted_completed` counts only `completed` rows with zero interventions.
-The rate is `reported_unassisted_completed / started`, computed globally and per
-`(campaign_id, cohort_id)`; cohorts are sorted and kept separate. The `gates` mapping holds one
-independent tally per gate, both globally and inside each cohort row; a gate tally is never
-summed into a single completion gate, and the >=90% main-story target stays a proposal the
-helper does not certify. A zero-start value, including an enabled call with no rows, yields
-`None`, never 0 or an exception.
+Every rate is `reported_unassisted_completed / started` within its own gate. The `gates` mapping
+holds one independent tally and rate per gate, both globally and inside each cohort row; each
+gate entry carries its own `started` denominator. A gate rate is never pooled into a global or
+per-cohort completion rate, and the >=90% main-story target stays a proposal the helper does not
+certify. `row_counts` counts gate-labeled rows, while `physical_attempts` counts distinct
+`(campaign_id, attempt_id)` pairs; the two differ when one attempt carries several gate labels.
+Cohorts are sorted and kept separate. A zero-start value, including an enabled call with no rows
+or a gate whose rows are all `planned`, yields `None`, never 0 or an exception.
 
 ## What the numbers do not mean
 
@@ -57,8 +63,9 @@ result.
 ## Synthetic example
 
 This invented example uses one cohort with an unassisted completion, an `infrastructure_invalid`
-start and a `planned` row. Enabled counts show `started=2`, `planned=1` and a reported unassisted
-completion rate of `0.5`; disabled is inert, empty starts report `None`, cohort and global rates match.
+start and a `planned` postgame row. Enabled row counts show `started=2` and `planned=1` across
+three physical attempts; the main-story gate reports `0.5` over its two started rows, while the
+zero-start postgame gate reports `None`. Disabled is inert and empty starts report `None` per gate.
 
 ```python
 from pokegent.evaluation_campaign import CampaignAttempt, summarize_attempts
@@ -73,19 +80,24 @@ enabled = summarize_attempts(rows, enabled=True)
 disabled = summarize_attempts(rows)
 empty = summarize_attempts([], enabled=True)
 
-print("enabled counts:", enabled["counts"])
-print("cohort rate:", enabled["cohorts"][0]["reported_unassisted_completion_rate"])
+print("enabled row counts:", enabled["row_counts"])
+print("main-story rate:", enabled["gates"]["main_story"]["reported_unassisted_completion_rate"])
 print("disabled evaluated:", disabled["evaluated"])
-print("empty enabled rate:", empty["reported_unassisted_completion_rate"])
+print("empty postgame rate:", empty["gates"]["postgame"]["reported_unassisted_completion_rate"])
 
-assert enabled["counts"]["started"] == 2
-assert enabled["counts"]["planned"] == 1
+assert enabled["row_counts"]["started"] == 2
+assert enabled["row_counts"]["planned"] == 1
+assert enabled["physical_attempts"] == 3
 assert enabled["gates"]["main_story"]["started"] == 2
+assert enabled["gates"]["main_story"]["reported_unassisted_completion_rate"] == 0.5
 assert enabled["gates"]["postgame"]["planned"] == 1
-assert enabled["reported_unassisted_completion_rate"] == 0.5
-assert enabled["cohorts"][0]["reported_unassisted_completion_rate"] == 0.5
-assert disabled == {"kind": "campaign_attempt_summary/1", "enabled": False,
+assert enabled["gates"]["postgame"]["reported_unassisted_completion_rate"] is None
+assert enabled["cohorts"][0]["gates"]["main_story"][
+    "reported_unassisted_completion_rate"] == 0.5
+assert "reported_unassisted_completion_rate" not in enabled
+assert disabled == {"kind": "campaign_attempt_summary/2", "enabled": False,
                     "evaluated": False, "eligibility": "not_evaluated"}
-assert empty["reported_unassisted_completion_rate"] is None
+assert empty["physical_attempts"] == 0
+assert empty["gates"]["main_story"]["reported_unassisted_completion_rate"] is None
 print("synthetic labels only: no native completion, independence or eligibility claim")
 ```

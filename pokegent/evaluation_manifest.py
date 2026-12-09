@@ -11,14 +11,14 @@ from pokegent.evaluation_campaign import (
     summarize_attempts,
 )
 
-SCHEMA_VERSION = "pokegent-evaluation/1"
+SCHEMA_VERSION = "pokegent-evaluation/2"
 PROJECTED = ("campaign_id", "attempt_id", "status", "gate", "operator_interventions")
 
 
 def project_attempt(
     manifest: Any, *, cohort_id: Any, enabled: bool = False
 ) -> CampaignAttempt | None:
-    """Project four caller fields into CampaignAttempt only when ``enabled is True``."""
+    """Project five caller fields into CampaignAttempt only when ``enabled is True``."""
     if type(enabled) is not bool:
         raise CampaignAttemptRejected("enabled must be a bool")
     if not enabled:

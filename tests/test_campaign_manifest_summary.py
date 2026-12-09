@@ -77,13 +77,14 @@ def test_batch_of_projected_field_manifests_matches_the_existing_summary():
         for row in rows
     ], enabled=True)
     assert report == expected
-    assert report["counts"] == {
+    assert report["row_counts"] == {
         "supplied": 5, "planned": 1, "started": 4, "completed": 2,
         "failed": 1, "timed_out": 0, "censored": 0,
         "infrastructure_invalid": 1, "assisted": 1,
         "reported_unassisted_completed": 1,
     }
-    assert report["reported_unassisted_completion_rate"] == 0.25
+    assert report["physical_attempts"] == 5
+    assert report["gates"]["main_story"]["reported_unassisted_completion_rate"] == 0.25
     assert [(row["campaign_id"], row["cohort_id"]) for row in report["cohorts"]] == [
         ("campaign-a", "cohort-1"), ("campaign-b", "cohort-1"),
     ]
@@ -119,7 +120,7 @@ def test_container_type_and_cap_are_checked_before_any_projection(monkeypatch):
 
 
 @pytest.mark.parametrize("bad", [
-    dict(EXAMPLE, schema_version="pokegent-evaluation/2"),
+    dict(EXAMPLE, schema_version="pokegent-evaluation/1"),
     {key: value for key, value in EXAMPLE.items() if key != "attempt_id"},
     dict(EXAMPLE, status="unknown"),
     dict(EXAMPLE, gate="post-credits"),

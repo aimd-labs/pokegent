@@ -28,7 +28,7 @@ def test_disabled_is_inert_and_does_not_consume_input():
 
     report = summarize_attempts(poison())
     assert report == {
-        "kind": "campaign_attempt_summary/1", "enabled": False,
+        "kind": "campaign_attempt_summary/2", "enabled": False,
         "evaluated": False, "eligibility": "not_evaluated",
     }
 
@@ -43,18 +43,23 @@ def test_mixed_statuses_prove_the_started_denominator():
         attempt(attempt_id="censor", status="censored"),
         attempt(attempt_id="infra", status="infrastructure_invalid"),
     ], enabled=True)
-    assert report["kind"] == "campaign_attempt_summary/1"
+    assert report["kind"] == "campaign_attempt_summary/2"
     assert report["enabled"] is True and report["evaluated"] is True
     assert report["eligibility"] == "not_evaluated"
     assert report["native_verification"] == "not_evaluated"
-    assert report["counts"] == {
+    assert report["row_counts"] == {
         "supplied": 7, "planned": 1, "started": 6, "completed": 2,
         "failed": 1, "timed_out": 1, "censored": 1,
         "infrastructure_invalid": 1, "assisted": 1,
         "reported_unassisted_completed": 1,
     }
-    assert report["reported_unassisted_completion_rate"] == pytest.approx(1 / 6)
-    assert report["cohorts"][0]["reported_unassisted_completion_rate"] == pytest.approx(1 / 6)
+    assert report["physical_attempts"] == 7
+    assert report["gates"]["main_story"]["reported_unassisted_completion_rate"] == (
+        pytest.approx(1 / 6))
+    assert report["cohorts"][0]["gates"]["main_story"][
+        "reported_unassisted_completion_rate"] == pytest.approx(1 / 6)
+    assert "reported_unassisted_completion_rate" not in report
+    assert "reported_unassisted_completion_rate" not in report["cohorts"][0]
     assert report["limits"]["labels"] == "caller_supplied_not_certification"
 
 
@@ -63,20 +68,22 @@ def test_zero_starts_returns_null_rates():
         attempt(attempt_id="planned-1", status="planned", interventions=1),
         attempt(attempt_id="planned-2", status="planned"),
     ], enabled=True)
-    assert report["counts"]["started"] == 0
-    assert report["counts"]["assisted"] == 0
-    assert report["reported_unassisted_completion_rate"] is None
-    assert report["cohorts"][0]["reported_unassisted_completion_rate"] is None
+    assert report["row_counts"]["started"] == 0
+    assert report["row_counts"]["assisted"] == 0
+    assert report["physical_attempts"] == 2
+    assert report["gates"]["main_story"]["reported_unassisted_completion_rate"] is None
+    assert report["cohorts"][0]["gates"]["main_story"][
+        "reported_unassisted_completion_rate"] is None
 
 
 def test_infrastructure_invalid_stays_in_denominator_and_visible():
     report = summarize_attempts([
         attempt(attempt_id="infra", status="infrastructure_invalid"),
     ], enabled=True)
-    assert report["counts"]["started"] == 1
-    assert report["counts"]["infrastructure_invalid"] == 1
-    assert report["reported_unassisted_completion_rate"] == 0.0
-    assert report["cohorts"][0]["infrastructure_invalid"] == 1
+    assert report["row_counts"]["started"] == 1
+    assert report["row_counts"]["infrastructure_invalid"] == 1
+    assert report["gates"]["main_story"]["reported_unassisted_completion_rate"] == 0.0
+    assert report["cohorts"][0]["gates"]["main_story"]["infrastructure_invalid"] == 1
 
 
 def test_duplicate_attempt_across_cohort_is_refused():
@@ -100,9 +107,11 @@ def test_cohorts_and_campaigns_stay_separate_and_ordered():
         ("campaign-a", "cohort-x"), ("campaign-a", "cohort-y"),
         ("campaign-b", "cohort-z"),
     ]
-    assert report["cohorts"][2]["supplied"] == 2
-    assert report["cohorts"][2]["started"] == 2
-    assert report["cohorts"][2]["reported_unassisted_completion_rate"] == 0.5
+    assert report["cohorts"][2]["row_counts"]["supplied"] == 2
+    assert report["cohorts"][2]["row_counts"]["started"] == 2
+    assert report["cohorts"][2]["physical_attempts"] == 2
+    assert report["cohorts"][2]["gates"]["main_story"][
+        "reported_unassisted_completion_rate"] == 0.5
 
 
 @pytest.mark.parametrize("enabled", [1, 0, "true", None])

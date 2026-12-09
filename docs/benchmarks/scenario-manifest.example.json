@@ -1,5 +1,5 @@
 {
-  "schema_version": "pokegent-evaluation/1",
+  "schema_version": "pokegent-evaluation/2",
   "attempt_id": "synthetic-example-001",
   "segment_id": "synthetic-example-001-segment-1",
   "campaign_id": "synthetic-example",

@@ -8,6 +8,7 @@ from itertools import islice
 from typing import Any
 
 MAX_ATTEMPTS, MAX_IDENTITY = 1000, 128
+SUMMARY_KIND = "campaign_attempt_summary/2"
 STATUSES = ("planned", "completed", "failed", "timed_out", "censored", "infrastructure_invalid")
 #: One row per gate: main story, postgame, general exploration and
 #: supported-action coverage stay separate and are never pooled into one gate.
@@ -99,6 +100,17 @@ def _rate(counts: dict[str, int]) -> float | None:
     return counts["reported_unassisted_completed"] / counts["started"]
 
 
+def _gate_summary(rows: Iterable[CampaignAttempt]) -> dict[str, Any]:
+    """One gate's row tally plus its own rate over that gate's started rows."""
+    counts = _tally(rows)
+    return {**counts, "reported_unassisted_completion_rate": _rate(counts)}
+
+
+def _physical_attempts(rows: Iterable[CampaignAttempt]) -> int:
+    """Count distinct campaign attempts, not gate labels."""
+    return len({(attempt.campaign_id, attempt.attempt_id) for attempt in rows})
+
+
 def summarize_attempts(
     attempts: Iterable[CampaignAttempt], *, enabled: bool = False
 ) -> dict[str, Any]:
@@ -106,10 +118,11 @@ def summarize_attempts(
     if type(enabled) is not bool:
         raise CampaignAttemptRejected("enabled must be a bool")
     if not enabled:
-        return {"kind": "campaign_attempt_summary/1", "enabled": False, "evaluated": False,
+        return {"kind": SUMMARY_KIND, "enabled": False, "evaluated": False,
                 "eligibility": "not_evaluated"}
     materialized = _collect(attempts)
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
+    physical_metadata: dict[tuple[str, str], tuple[str, str]] = {}
     grouped: dict[tuple[str, str], list[CampaignAttempt]] = {}
     for attempt in materialized:
         if not isinstance(attempt, CampaignAttempt):
@@ -120,20 +133,29 @@ def summarize_attempts(
             raise CampaignAttemptRejected(
                 "duplicate (campaign_id, attempt_id, gate) attempt")
         seen.add(key)
+        physical = (attempt.campaign_id, attempt.attempt_id)
+        metadata = (attempt.cohort_id, attempt.status)
+        previous = physical_metadata.get(physical)
+        if previous is not None and previous != metadata:
+            raise CampaignAttemptRejected(
+                "attempt metadata conflicts across gates")
+        physical_metadata[physical] = metadata
         grouped.setdefault((attempt.campaign_id, attempt.cohort_id), []).append(attempt)
-    counts = _tally(materialized)
+    row_counts = _tally(materialized)
     cohorts = []
     for key in sorted(grouped):
-        row = _tally(grouped[key])
-        cohorts.append({"campaign_id": key[0], "cohort_id": key[1], **row,
-                        "gates": {gate: _tally([item for item in grouped[key]
-                                                if item.gate == gate]) for gate in GATES},
-                        "reported_unassisted_completion_rate": _rate(row)})
+        rows = grouped[key]
+        cohorts.append({
+            "campaign_id": key[0], "cohort_id": key[1],
+            "row_counts": _tally(rows), "physical_attempts": _physical_attempts(rows),
+            "gates": {gate: _gate_summary([item for item in rows if item.gate == gate])
+                      for gate in GATES},
+        })
     return {
-        "kind": "campaign_attempt_summary/1", "enabled": True, "evaluated": True,
+        "kind": SUMMARY_KIND, "enabled": True, "evaluated": True,
         "eligibility": "not_evaluated", "native_verification": "not_evaluated",
-        "counts": counts, "reported_unassisted_completion_rate": _rate(counts),
-        "cohorts": cohorts, "gates": {gate: _tally([item for item in materialized
-                                                    if item.gate == gate]) for gate in GATES},
+        "row_counts": row_counts, "physical_attempts": _physical_attempts(materialized),
+        "cohorts": cohorts, "gates": {gate: _gate_summary(
+            [item for item in materialized if item.gate == gate]) for gate in GATES},
         "limits": dict(LIMITS), "attempt_cap": MAX_ATTEMPTS,
     }

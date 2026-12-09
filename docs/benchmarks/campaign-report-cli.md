@@ -16,7 +16,7 @@ default. Without it the command opens and consumes no paths and prints only the 
 I/O. With `--enabled`, each manifest is opened by the path you gave: no directory scan, glob,
 fetch or runtime configuration. Each file must be one UTF-8 JSON object of at most 1 MiB,
 with at most 1000 paths and 8 MiB of total manifest bytes. `schema_version` must be exactly
-`pokegent-evaluation/1` for projection-version admission. The command projects `campaign_id`,
+`pokegent-evaluation/2` for projection-version admission. The command projects `campaign_id`,
 `attempt_id`, `status`, `gate` and `operator_interventions`; `status` is one of `planned`,
 `completed`, `failed`, `timed_out`, `censored`, `infrastructure_invalid`, `gate` is one of
 `main_story`, `postgame`, `general_exploration`, `supported_action_coverage`, and
@@ -54,18 +54,22 @@ source checkout, install the optional `evaluation` extra with
 `uv pip install -e '.[evaluation]'`. The bundled `docs/benchmarks/scenario-manifest.schema.json`
 must remain present. The default and validate-off paths never import the extra.
 
-The output is one `json.dumps(..., sort_keys=True)` object of caller-label counts: `supplied`,
-`planned`, `started`, `completed`, `failed`, `timed_out`, `censored`, `infrastructure_invalid`,
-`assisted`, `reported_unassisted_completed`. `reported_unassisted_completion_rate` is
-`reported_unassisted_completed / started`, or `null` when `started` is 0. The summary repeats the
+The output is one `json.dumps(..., sort_keys=True)` object of caller-label row counts:
+`supplied`, `planned`, `started`, `completed`, `failed`, `timed_out`, `censored`,
+`infrastructure_invalid`, `assisted`, `reported_unassisted_completed`. `row_counts` counts
+gate-labeled rows; `physical_attempts` counts distinct `(campaign_id, attempt_id)` pairs, so one
+attempt with several gate labels is not multiplied into several attempts. The summary repeats the
 caller's labels; it does not validate a full schema, redact values, trust the labels, verify
 native outcomes or receipts, establish cohort independence or comparability, enforce wall-clock
 or I/O deadlines, report benchmark results, or guarantee throughput.
 
-The summary also carries a `gates` mapping with one independent tally per gate, globally and
-inside each cohort row. The four gates stay separate: main story, postgame, general exploration
-and supported-action coverage are never pooled into a single completion gate, and the >=90%
-main-story target remains a proposal these labels do not certify.
+The summary also carries a `gates` mapping with one independent tally and rate per gate, globally
+and inside each cohort row. Each gate's `reported_unassisted_completion_rate` is
+`reported_unassisted_completed / started` over that gate's `started` rows, or `null` when the
+gate has no started rows. There is no pooled global or per-cohort completion rate. The four gates
+stay separate: main story, postgame, general exploration and supported-action coverage are never
+pooled into a single completion gate, and the >=90% main-story target remains a proposal these
+labels do not certify.
 
 ## Synthetic example
 
@@ -101,10 +105,10 @@ run(FIXTURE, enabled=True)
 Expected disabled output (exit 0):
 
 ```json
-{"eligibility": "not_evaluated", "enabled": false, "evaluated": false, "kind": "campaign_attempt_summary/1"}
+{"eligibility": "not_evaluated", "enabled": false, "evaluated": false, "kind": "campaign_attempt_summary/2"}
 ```
 
 Expected output for the public fixture (exit 0), a planned synthetic attempt:
 
-{"attempt_cap": 1000, "cohorts": [{"assisted": 0, "campaign_id": "synthetic-example", "censored": 0, "cohort_id": "example-cohort", "completed": 0, "failed": 0, "gates": {"general_exploration": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "started": 0, "supplied": 0, "timed_out": 0}, "main_story": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 1, "reported_unassisted_completed": 0, "started": 0, "supplied": 1, "timed_out": 0}, "postgame": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "started": 0, "supplied": 0, "timed_out": 0}, "supported_action_coverage": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "started": 0, "supplied": 0, "timed_out": 0}}, "infrastructure_invalid": 0, "planned": 1, "reported_unassisted_completed": 0, "reported_unassisted_completion_rate": null, "started": 0, "supplied": 1, "timed_out": 0}], "counts": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 1, "reported_unassisted_completed": 0, "started": 0, "supplied": 1, "timed_out": 0}, "eligibility": "not_evaluated", "enabled": true, "evaluated": true, "gates": {"general_exploration": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "started": 0, "supplied": 0, "timed_out": 0}, "main_story": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 1, "reported_unassisted_completed": 0, "started": 0, "supplied": 1, "timed_out": 0}, "postgame": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "started": 0, "supplied": 0, "timed_out": 0}, "supported_action_coverage": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "started": 0, "supplied": 0, "timed_out": 0}}, "kind": "campaign_attempt_summary/1", "limits": {"gates": "per-row caller labels; gates never pooled; target_not_certified", "independence_and_comparable_cohorts": "not_verified", "labels": "caller_supplied_not_certification", "missing_or_invalid_rows": "rejected_not_omitted", "rate_denominator": "reported_unassisted_completed/started", "receipts_and_native_completion": "not_verified", "statistics_and_authority": "no confidence interval, reliability threshold or authority"}, "native_verification": "not_evaluated", "reported_unassisted_completion_rate": null}
+{"attempt_cap": 1000, "cohorts": [{"campaign_id": "synthetic-example", "cohort_id": "example-cohort", "gates": {"general_exploration": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "reported_unassisted_completion_rate": null, "started": 0, "supplied": 0, "timed_out": 0}, "main_story": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 1, "reported_unassisted_completed": 0, "reported_unassisted_completion_rate": null, "started": 0, "supplied": 1, "timed_out": 0}, "postgame": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "reported_unassisted_completion_rate": null, "started": 0, "supplied": 0, "timed_out": 0}, "supported_action_coverage": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "reported_unassisted_completion_rate": null, "started": 0, "supplied": 0, "timed_out": 0}}, "physical_attempts": 1, "row_counts": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 1, "reported_unassisted_completed": 0, "started": 0, "supplied": 1, "timed_out": 0}}], "eligibility": "not_evaluated", "enabled": true, "evaluated": true, "gates": {"general_exploration": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "reported_unassisted_completion_rate": null, "started": 0, "supplied": 0, "timed_out": 0}, "main_story": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 1, "reported_unassisted_completed": 0, "reported_unassisted_completion_rate": null, "started": 0, "supplied": 1, "timed_out": 0}, "postgame": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "reported_unassisted_completion_rate": null, "started": 0, "supplied": 0, "timed_out": 0}, "supported_action_coverage": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 0, "reported_unassisted_completed": 0, "reported_unassisted_completion_rate": null, "started": 0, "supplied": 0, "timed_out": 0}}, "kind": "campaign_attempt_summary/2", "limits": {"gates": "per-row caller labels; gates never pooled; target_not_certified", "independence_and_comparable_cohorts": "not_verified", "labels": "caller_supplied_not_certification", "missing_or_invalid_rows": "rejected_not_omitted", "rate_denominator": "reported_unassisted_completed/started", "receipts_and_native_completion": "not_verified", "statistics_and_authority": "no confidence interval, reliability threshold or authority"}, "native_verification": "not_evaluated", "physical_attempts": 1, "row_counts": {"assisted": 0, "censored": 0, "completed": 0, "failed": 0, "infrastructure_invalid": 0, "planned": 1, "reported_unassisted_completed": 0, "started": 0, "supplied": 1, "timed_out": 0}}
 ```

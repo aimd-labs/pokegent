@@ -75,7 +75,7 @@ def test_root_must_be_a_plain_dict(root):
         project_attempt(root, cohort_id="cohort-1", enabled=True)
 
 
-@pytest.mark.parametrize("value", [None, 1, "pokegent-evaluation/2", ["pokegent-evaluation/1"]])
+@pytest.mark.parametrize("value", [None, 1, "pokegent-evaluation/1", ["pokegent-evaluation/2"]])
 def test_schema_version_must_be_the_exact_plain_string(value):
     with pytest.raises(CampaignAttemptRejected, match="schema_version"):
         project_attempt(dict(EXAMPLE, schema_version=value), cohort_id="c-1", enabled=True)
@@ -89,7 +89,7 @@ def test_missing_schema_version_is_rejected():
 
 
 @pytest.mark.parametrize("name", [
-    "campaign_id", "attempt_id", "status", "operator_interventions",
+    "campaign_id", "attempt_id", "status", "gate", "operator_interventions",
 ])
 def test_missing_projected_field_is_rejected_not_defaulted(name):
     manifest = dict(EXAMPLE)

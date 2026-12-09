@@ -38,7 +38,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "pokegent-evaluation/1"
+      "const": "pokegent-evaluation/2"
     },
     "attempt_id": {
       "type": "string",
