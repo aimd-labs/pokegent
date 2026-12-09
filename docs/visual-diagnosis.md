@@ -48,6 +48,7 @@ present, the already-served frame gains one top-level `diagnosis` object:
   "schema_version": "visual_diagnosis_request/1",
   "decision_id": "dec-...",
   "frame_id": "external-...",
+  "run_id": "run-...",
   "snapshot_seq": 123,
   "state_fingerprint": "sha256:...",
   "scene_id": "scene.unknown",
@@ -69,10 +70,16 @@ present, the already-served frame gains one top-level `diagnosis` object:
 }
 ```
 
-`image` is present only when a decision-bound image record is available for this exact decision,
-snapshot, and state fingerprint. The record names the image digest, dimensions, emulator frame
-and binding. The normal `/screenshot` endpoint remains a request-time observation: a fresh
+`image` is present only when the same read-only capture seam as `GET /capture` proves a coherent pair
+for this exact decision, snapshot, state fingerprint and run. The record names the image digest,
+dimensions, emulator frame, restore epoch and binding. A stale capture, a changed snapshot or
+restore epoch, an unsupported backend or a missing pair leaves `image` as `null`; the request then
+stays text-only. The normal `/screenshot` endpoint remains a request-time observation: a fresh
 screenshot by itself is not decision-bound evidence and cannot be echoed as one.
+
+When `image` is present, `GET /capture?png=1` serves those same bound bytes rather than taking a
+second capture that could belong to a later instant. The existing `?decision=` and scale rules are
+unchanged.
 
 `recent_actions` contains at most six compact action/outcome rows from the existing feedback.
 `unavailable` is the same bounded read-only diagnostics view as `GET /frame?diagnostics=1`.
@@ -112,9 +119,13 @@ legality, writing RAM, or claiming durable success.
 
 The `frame_id` must match the current served token. `evidence` must match the decision id,
 snapshot sequence, state fingerprint and, when present, the decision-bound image digest. A stale
-token returns HTTP 409; a malformed, unsupported or mismatched advisory returns HTTP 400. Neither
-response changes the pending choice or offers an alternate action. Exactly one advisory is
-recorded per request.
+token returns HTTP 409; a malformed, unsupported or mismatched advisory returns HTTP 400. Validation
+errors are constant and never echo submitted values. Neither response changes the pending choice
+or offers an alternate action. Exactly one advisory is recorded per request.
+
+`POST /diagnose` and `POST /choose` accept at most 16 KiB of JSON with an
+`application/json` content type. The request body limit is checked from `Content-Length` before
+the body is read; an oversized request returns HTTP 413 and no part of it is parsed.
 
 ## Deterministic fallback
 

@@ -66,8 +66,10 @@ class ImageEvidence(_Frozen):
     height: int = Field(ge=1, le=4096)
     emulator_frame: int = Field(ge=0)
     decision_id: str = Field(min_length=1, max_length=64)
+    run_id: str | None = Field(default=None, max_length=64)
     snapshot_seq: int = Field(ge=0)
     state_fingerprint: str = Field(pattern=FINGERPRINT_RE.pattern)
+    restore_epoch: int | None = Field(default=None, ge=0)
     binding: Literal["decision_bound"] = "decision_bound"
 
 
@@ -102,6 +104,7 @@ class DiagnosisRequest(_Frozen):
     schema_version: Literal["visual_diagnosis_request/1"] = REQUEST_SCHEMA
     decision_id: str = Field(min_length=1, max_length=64)
     frame_id: str | None = Field(default=None, max_length=64)
+    run_id: str | None = Field(default=None, max_length=64)
     snapshot_seq: int = Field(ge=0)
     state_fingerprint: str = Field(pattern=FINGERPRINT_RE.pattern)
     scene_id: str = Field(min_length=1, max_length=80)
@@ -129,6 +132,11 @@ class DiagnosisRequest(_Frozen):
                 self.image.decision_id != self.decision_id
                 or self.image.snapshot_seq != self.snapshot_seq
                 or self.image.state_fingerprint != self.state_fingerprint
+                or (
+                    self.run_id is not None
+                    and self.image.run_id is not None
+                    and self.image.run_id != self.run_id
+                )
             ):
                 raise ValueError("image evidence identity does not match the decision")
         if len(set(self.triggers)) != len(self.triggers):
@@ -317,6 +325,7 @@ def build_diagnosis_request(
     return DiagnosisRequest(
         decision_id=frame.decision_id,
         frame_id=frame_id,
+        run_id=frame.run_id or None,
         snapshot_seq=frame.snapshot_seq,
         state_fingerprint=frame.state_fingerprint,
         scene_id=frame.scene_id,
@@ -344,12 +353,52 @@ def with_frame_id(
     )
 
 
+def with_image_evidence(request: DiagnosisRequest, evidence: Any) -> DiagnosisRequest:
+    """Attach one already-bound capture to a request, or leave the request text-only.
+
+    ``evidence`` is an opt-in ``capture-evidence/1`` value from the same read-only seam as
+    ``GET /capture``. Only a usable record whose decision identity matches this request can become
+    image evidence; a stale, mismatched or unavailable capture adds no image and never raises.
+    """
+    try:
+        if not evidence.usable():
+            return request
+        if (
+            evidence.decision_id != request.decision_id
+            or evidence.snapshot_seq != request.snapshot_seq
+            or evidence.state_fingerprint != request.state_fingerprint
+            or (
+                request.run_id is not None and evidence.run_id and evidence.run_id != request.run_id
+            )
+        ):
+            return request
+        public = evidence.public()
+        summary = public.get("png")
+        if not isinstance(summary, Mapping):
+            return request
+        image = ImageEvidence(
+            sha256=f"sha256:{summary['sha256']}",
+            width=int(summary["width"]),
+            height=int(summary["height"]),
+            emulator_frame=int(public["emulator_frame"]),
+            decision_id=request.decision_id,
+            run_id=request.run_id,
+            snapshot_seq=request.snapshot_seq,
+            state_fingerprint=request.state_fingerprint,
+            restore_epoch=public.get("restore_epoch"),
+        )
+    except Exception:
+        return request
+    return request.model_copy(update={"image": image})
+
+
 def validate_advisory(body: Mapping[str, Any], request: DiagnosisRequest) -> DiagnosisAdvisory:
     """Validate one advisory against exactly the served request; raise on any mismatch."""
     try:
         advisory = DiagnosisAdvisory.model_validate(dict(body))
-    except Exception as exc:  # pydantic's message is enough; never echo free-form payloads
-        raise DiagnosisRejected("invalid_advisory", f"invalid diagnosis body: {exc}") from None
+    except Exception:
+        # Never include Pydantic's exception: its input_value text can echo submitted values.
+        raise DiagnosisRejected("invalid_advisory", "invalid diagnosis body") from None
     if request.frame_id is None:
         raise DiagnosisRejected("stale_request", "diagnosis request has no served frame")
     if advisory.frame_id != request.frame_id:

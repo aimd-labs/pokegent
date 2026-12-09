@@ -142,12 +142,14 @@ def _png_size(png: Optional[bytes]) -> Optional[dict[str, int]]:
     header = b"\x89PNG\r\n\x1a\n"
     if not png or not png.startswith(header) or len(png) < len(header) + 16:
         return None
-    if png[len(header) : len(header) + 4] != b"IHDR":
+    # PNG: signature (8), IHDR chunk length (4), chunk type "IHDR" (4), width (4), height (4).
+    chunk = len(header)
+    if png[chunk + 4 : chunk + 8] != b"IHDR":
         return None
     try:
         import struct
 
-        width, height = struct.unpack(">II", png[len(header) + 8 : len(header) + 16])
+        width, height = struct.unpack(">II", png[chunk + 8 : chunk + 16])
     except Exception:
         return None
     if not 0 < width <= 4096 or not 0 < height <= 4096:

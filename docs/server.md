@@ -145,8 +145,9 @@ context, and a `png` digest (sha256, byte length, width, height). Pixels are ser
 `match`, only on request, and only to the loopback same-origin client; nothing is written to disk,
 persisted in run output, or sent anywhere else. A stale, mismatched, missing, unsupported or
 interrupted capture returns `409` or `503` with the reason and no image, and `?decision=` refuses a
-request whose decision has been superseded. `/screenshot`, `/frame` and the default provider payload
-are unchanged.
+request whose decision has been superseded. When an opt-in visual diagnosis request has already
+bound a capture image, `/capture` serves that same image instead of reading a second instant.
+`/screenshot`, `/frame` and the default provider payload are unchanged.
 
 ## System One and hybrid modes
 

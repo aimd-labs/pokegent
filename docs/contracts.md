@@ -628,3 +628,25 @@ The optional `GET /capture` route serves the record, or `?png=1` the bound image
 `/frame`, `/briefing`, the choice SDK and the provider payload are unchanged; text-only clients
 keep the existing contract. No ROM, save, native backend, network or provider dependency is
 involved.
+
+## 22. visual_diagnosis_request/1 (additive): advisory image diagnosis on the same capture seam
+
+The opt-in visual diagnosis request (#620, another slice of #617) consumes section 21 rather than
+inventing a second image source. When a hybrid handoff carries a diagnosis request, the server
+attempts one `capture_pair()`/`bind_evidence()` binding for that exact decision and attaches the
+result as `image_evidence/1` only when the record is `match` and fresh. The request image carries
+the capture digest, dimensions, emulator frame, restore epoch, decision id, run id, snapshot
+sequence and state fingerprint. A stale, mismatched, unavailable or unsupported capture yields
+`image: null` and a text-only request; nothing is inferred from the decision.
+
+The advisory `POST /diagnose` must echo the current frame id, decision id, snapshot sequence,
+state fingerprint and, when the request carried an image, its sha256 digest. It remains
+`advisory_only`: validation can reject stale or mismatched evidence but cannot set `_choice`,
+change legality, add an action or make the executor accept an unoffered option. Exactly one
+advisory is accepted per request. Malformed validation errors are constant and do not echo the
+submitted payload. The `/capture` route serves the image already bound to the pending diagnosis
+when one exists; otherwise its section 21 behavior is unchanged.
+
+Both `POST /diagnose` and `POST /choose` cap the JSON body at 16 KiB, require
+`application/json`, and check `Content-Length` before reading the body. Text-only clients keep the
+existing behavior and receive no pixels and no image requirement.

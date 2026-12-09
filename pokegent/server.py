@@ -34,6 +34,7 @@ from pokegent.visual_diagnosis import (
     diagnosis_record,
     prepare_request,
     validate_advisory,
+    with_image_evidence,
 )
 
 FILTERED_REASONS = frozenset(
@@ -49,6 +50,8 @@ BLOCKED_DIALOG_PREFIX = "blocked by the same dialog "
 _SERVED_DIAGNOSTICS_KEY = "_served_diagnostics"
 #: Private, never-served identity used to bind optional image evidence to one decision (#619).
 _CAPTURE_IDENTITY_KEY = "_capture_identity"
+#: Private, never-served image already bound to the pending diagnosis (#619 + #620).
+_DIAGNOSIS_EVIDENCE_KEY = "_diagnosis_evidence"
 _DEFAULT_WAIT = object()
 
 
@@ -92,7 +95,9 @@ def _filtered_reason(option: Any) -> str:
     )
 
 
-MAX_OBJECTIVE_BODY = 16 * 1024
+MAX_REQUEST_BODY = 16 * 1024
+#: Backwards-compatible name used by objective callers and tests.
+MAX_OBJECTIVE_BODY = MAX_REQUEST_BODY
 BODY_READ_TIMEOUT = 5.0
 
 
@@ -258,6 +263,8 @@ class ExternalDecider:
         self._diagnosis_frame: DecisionFrame | None = None
         self._diagnosis_served_at: float | None = None
         self._diagnosis_advisory: Any = None
+        self._diagnosis_evidence: Any = None
+        self._diagnosis_restore_epoch: int | None = None
         self._planning_lock = threading.RLock()
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -328,19 +335,22 @@ class ExternalDecider:
                     raise ValueError("Content-Length must be an integer") from None
                 if length < 0:
                     raise ValueError("Content-Length must not be negative")
-                if length > MAX_OBJECTIVE_BODY:
-                    raise OverflowError("objective body is too large")
+                if length > MAX_REQUEST_BODY:
+                    raise OverflowError("request body is too large")
                 content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
                 if content_type != "application/json":
                     raise ValueError("Content-Type must be application/json")
-                previous_timeout = self.connection.gettimeout()
-                self.connection.settimeout(BODY_READ_TIMEOUT)
+                connection = getattr(self, "connection", None)
+                previous_timeout = connection.gettimeout() if connection is not None else None
+                if connection is not None:
+                    connection.settimeout(BODY_READ_TIMEOUT)
                 try:
                     body = self.rfile.read(length)
                 except (OSError, TimeoutError) as exc:
                     raise ValueError(f"request body read timed out: {exc}") from None
                 finally:
-                    self.connection.settimeout(previous_timeout)
+                    if connection is not None:
+                        connection.settimeout(previous_timeout)
                 return json.loads(body)
 
             def do_GET(self) -> None:  # noqa: N802
@@ -388,7 +398,7 @@ class ExternalDecider:
                     want_png = query.get("png") == ["1"]
                     asked = query.get("decision", [None])[0]
                     with owner._condition:
-                        pending = dict(self._frame) if self._frame is not None else None
+                        pending = dict(owner._frame) if owner._frame is not None else None
                     if pending is None:
                         self._send(409, {"error": "no pending decision to bind image evidence to"})
                         return
@@ -402,7 +412,10 @@ class ExternalDecider:
                         return
                     try:
                         code, body, content_type = owner.capture_response(
-                            pending, scale=scale, png=want_png
+                            pending,
+                            scale=scale,
+                            png=want_png,
+                            evidence=pending.get(_DIAGNOSIS_EVIDENCE_KEY),
                         )
                     except Exception as exc:  # noqa: BLE001 - never escape as an HTML 500
                         logging.getLogger(__name__).debug("capture evidence failed: %s", exc)
@@ -503,13 +516,15 @@ class ExternalDecider:
                 if not self._authorized():
                     return
                 try:
-                    length = int(self.headers.get("Content-Length", "0"))
-                    body = json.loads(self.rfile.read(length))
+                    body = self._read_json_body()
                     result = (
                         owner.diagnose(body)
                         if self.path == "/diagnose"
                         else owner.choose(body)
                     )
+                except OverflowError as exc:
+                    self._send(413, {"error": str(exc)})
+                    return
                 except ValueError as exc:
                     self._send(400, {"error": str(exc)})
                     return
@@ -635,11 +650,18 @@ class ExternalDecider:
                 served_frame["handoff"] = _handoff_record(
                     served_frame, frame, handoff, deadline, time.monotonic()
                 )
+            self._diagnosis_restore_epoch = None
             diagnosis_request, diagnosis_served_at = prepare_request(
                 diagnosis, frame, frame_id, feedback=self._feedback
             )
+            diagnosis_evidence = None
             if diagnosis_request is not None:
+                diagnosis_request, diagnosis_evidence = self._bind_diagnosis_capture(
+                    diagnosis_request, frame
+                )
                 served_frame["diagnosis"] = diagnosis_request.model_dump(mode="json")
+                if diagnosis_evidence is not None:
+                    served_frame[_DIAGNOSIS_EVIDENCE_KEY] = diagnosis_evidence
             self._frame = served_frame
             self._interrupt_requested.clear()
             self._macro_running = False
@@ -650,6 +672,7 @@ class ExternalDecider:
             self._diagnosis_frame = frame if diagnosis_request is not None else None
             self._diagnosis_served_at = diagnosis_served_at if diagnosis_request else None
             self._diagnosis_advisory = None
+            self._diagnosis_evidence = diagnosis_evidence
             self._status = "waiting_for_choice"
             self._interruptible_wait = interruptible_wait
             self._condition.notify_all()
@@ -769,12 +792,20 @@ class ExternalDecider:
                         diagnosis_request, diagnosis_served_at = prepare_request(
                             diagnosis, frame, new_frame_id, feedback=self._feedback
                         )
+                        diagnosis_evidence = None
                         if diagnosis_request is not None:
+                            diagnosis_request, diagnosis_evidence = (
+                                self._bind_diagnosis_capture(diagnosis_request, frame)
+                            )
                             self._frame["diagnosis"] = diagnosis_request.model_dump(
                                 mode="json"
                             )
                         else:
                             self._frame.pop("diagnosis", None)
+                        if diagnosis_evidence is not None:
+                            self._frame[_DIAGNOSIS_EVIDENCE_KEY] = diagnosis_evidence
+                        else:
+                            self._frame.pop(_DIAGNOSIS_EVIDENCE_KEY, None)
                         self._diagnosis_request = diagnosis_request
                         self._diagnosis_frame = (
                             frame if diagnosis_request is not None else None
@@ -783,6 +814,7 @@ class ExternalDecider:
                             diagnosis_served_at if diagnosis_request else None
                         )
                         self._diagnosis_advisory = None
+                        self._diagnosis_evidence = diagnosis_evidence
                         self._condition.notify_all()
                         self._condition.release()
                         try:
@@ -799,6 +831,8 @@ class ExternalDecider:
             self._diagnosis_frame = None
             self._diagnosis_served_at = None
             self._diagnosis_advisory = None
+            self._diagnosis_evidence = None
+            self._diagnosis_restore_epoch = None
             self._status = "running"
             self._interruptible_wait = False
             return ChoiceResult(
@@ -845,6 +879,8 @@ class ExternalDecider:
             self._diagnosis_frame = None
             self._diagnosis_served_at = None
             self._diagnosis_advisory = None
+            self._diagnosis_evidence = None
+            self._diagnosis_restore_epoch = None
             self._interruptible_wait = False
             self._status = "running"
             self._condition.notify_all()
@@ -968,12 +1004,43 @@ class ExternalDecider:
             diagnosis=diagnosis,
         )
 
+    def _bind_diagnosis_capture(self, request: Any, frame: DecisionFrame) -> tuple[Any, Any]:
+        """Attach one #619-bound image to a diagnosis request, or keep it text-only."""
+        source = self._capture_source
+        if source is None:
+            return request, None
+        identity = _capture_identity(frame)
+        goal_id, goal_revision = identity.get("goal_id"), identity.get("goal_revision")
+        objective = (
+            None
+            if goal_id is None or type(goal_revision) is not int
+            else (str(goal_id), goal_revision)
+        )
+        try:
+            evidence = bind_evidence(
+                capture_pair(source),
+                decision_id=str(identity["decision_id"]),
+                run_id=str(identity.get("run_id") or ""),
+                snapshot_seq=int(identity["snapshot_seq"]),
+                state_fingerprint=str(identity.get("state_fingerprint") or ""),
+                restore_epoch=self._diagnosis_restore_epoch,
+                objective=objective,
+            )
+        except Exception:
+            return request, None
+        bound = with_image_evidence(request, evidence)
+        if bound.image is None:
+            return request, None
+        self._diagnosis_restore_epoch = evidence.restore_epoch
+        return bound, evidence
+
     def capture_response(
         self,
         pending: Mapping[str, Any],
         *,
         scale: int = 1,
         png: bool = False,
+        evidence: Any = None,
     ) -> tuple[int, Any, str]:
         """Bind optional game-only image evidence to one served decision identity.
 
@@ -985,6 +1052,15 @@ class ExternalDecider:
         """
         if type(scale) is not int or not 1 <= scale <= 4:
             return 400, {"error": "scale must be an integer from 1 to 4"}, "application/json"
+        if evidence is not None:
+            # The diagnosis request already bound this exact image at serve time. Serve those
+            # bytes rather than taking a second capture that could belong to a later instant.
+            if not evidence.usable():
+                return 409, evidence.public(), "application/json"
+            evidence = evidence.scaled(scale) if png else evidence
+            if png:
+                return 200, evidence.png or b"", "image/png"
+            return 200, evidence.public(), "application/json"
         source = self._capture_source
         if source is None:
             return 503, {"error": "image evidence is unavailable"}, "application/json"
@@ -1035,6 +1111,7 @@ class ExternalDecider:
                 result = dict(self._frame)
                 diagnostic_rows = result.pop(_SERVED_DIAGNOSTICS_KEY, None)
                 result.pop(_CAPTURE_IDENTITY_KEY, None)
+                result.pop(_DIAGNOSIS_EVIDENCE_KEY, None)
                 if not all_options:
                     result.pop("all_options", None)
                 else:
@@ -1158,6 +1235,8 @@ class ExternalDecider:
             self._diagnosis_frame = None
             self._diagnosis_served_at = None
             self._diagnosis_advisory = None
+            self._diagnosis_evidence = None
+            self._diagnosis_restore_epoch = None
             self._condition.notify_all()
             return {
                 "accepted": True,

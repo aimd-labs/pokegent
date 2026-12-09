@@ -157,6 +157,7 @@ def test_same_frame_pair_is_bound_with_typed_ram_context_and_bounded_identity():
     public = evidence.public()
     assert public["association"] == MATCH and public["png"]["bytes"] == len(evidence.png)
     assert public["png"]["sha256"] == hashlib.sha256(evidence.png).hexdigest()
+    assert (public["png"]["width"], public["png"]["height"]) == (240, 160)
     assert "pixels" not in public and not any(isinstance(v, bytes) for v in public.values())
 
 
