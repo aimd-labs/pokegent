@@ -16,8 +16,9 @@ native outcomes, independence or cohort comparability.
 ## Attempt fields
 
 - `campaign_id`, `attempt_id`, `cohort_id`: nonblank strings of at most 128 characters.
-- `status`: one of `planned`, `completed`, `failed`, `timed_out`, `censored`,
-  `infrastructure_invalid`.
+- `status`: the row's gate outcome, one of `planned`, `completed`, `failed`, `timed_out`,
+  `censored`, `infrastructure_invalid`. The same physical attempt may have different gate
+  outcomes; `status` is not required to be a single physical-run status.
 - `gate`: one of `main_story`, `postgame`, `general_exploration`,
   `supported_action_coverage`; the gates stay separate and are never pooled into one
   gate. There is no default: a missing `gate` is a rejected row.
@@ -33,9 +34,10 @@ iterable. Enabled calls materialize at most `MAX_ATTEMPTS + 1` rows (1000 + 1); 
 refused instead of silently truncated. Duplicate `(campaign_id, attempt_id, gate)` rows are
 refused even when the rows claim different cohorts. The same attempt id labeled for two different
 gates is not a duplicate: it is one physical attempt with separate gate labels, and it is counted
-once in `physical_attempts`. Rows for one physical attempt must agree on `cohort_id` and `status`
-across gates; conflicting metadata is refused instead of splitting one attempt across cohorts or
-outcomes.
+once in `physical_attempts`. Rows for one physical attempt must agree on `cohort_id` across
+gates; conflicting cohort metadata is refused instead of splitting one attempt across cohorts.
+Gate outcomes may differ: a run that completes main story and fails or times out in postgame is
+one physical attempt with independent gate outcomes, not conflicting metadata.
 
 ## Denominator rules
 

@@ -105,18 +105,30 @@ def test_one_physical_attempt_across_gates_counts_rows_not_attempts():
         assert report["gates"][gate]["reported_unassisted_completion_rate"] == 1.0
 
 
-@pytest.mark.parametrize(("cohort_id", "status"), [
-    ("cohort-2", "completed"),
-    ("cohort-1", "failed"),
-])
-def test_one_attempt_with_conflicting_metadata_across_gates_is_refused(
-        cohort_id, status):
+def test_same_attempt_allows_distinct_gate_outcomes_without_double_counting():
+    report = summarize_attempts([
+        attempt(attempt_id="shared", gate="main_story", status="completed"),
+        attempt(attempt_id="shared", gate="postgame", status="failed"),
+    ], enabled=True)
+    assert report["physical_attempts"] == 1
+    assert report["cohorts"][0]["physical_attempts"] == 1
+    assert report["row_counts"]["completed"] == 1
+    assert report["row_counts"]["failed"] == 1
+    assert report["gates"]["main_story"]["completed"] == 1
+    assert report["gates"]["main_story"][
+        "reported_unassisted_completion_rate"] == 1.0
+    assert report["gates"]["postgame"]["failed"] == 1
+    assert report["gates"]["postgame"][
+        "reported_unassisted_completion_rate"] == 0.0
+
+
+def test_one_attempt_with_conflicting_cohort_across_gates_is_refused():
     with pytest.raises(CampaignAttemptRejected, match="conflict"):
         summarize_attempts([
             attempt(attempt_id="shared", gate="main_story", cohort_id="cohort-1",
                     status="completed"),
-            attempt(attempt_id="shared", gate="postgame", cohort_id=cohort_id,
-                    status=status),
+            attempt(attempt_id="shared", gate="postgame", cohort_id="cohort-2",
+                    status="completed"),
         ], enabled=True)
 
 

@@ -31,9 +31,11 @@ from the frozen list, a `gate` from the frozen gate list (`main_story`, `postgam
 `general_exploration`, `supported_action_coverage`; the gates stay separate) and an
 integer `operator_interventions >= 0`; booleans are refused.
 Duplicate `(campaign_id, attempt_id, gate)` rows are refused. One attempt may carry several gate
-labels with the same cohort and status, but rows for one physical attempt with conflicting
-cohort or status metadata across gates are refused. Any bad row rejects the whole batch: there
-is no partial count, skipped row or best-effort report. Rejections never echo row contents.
+labels with the same cohort but different outcomes; rows for one physical attempt with conflicting
+cohort metadata across gates are refused. A main-story completion and a postgame failure or
+timeout therefore remain distinct gate outcomes for one physical attempt, not a metadata
+conflict. Any bad row rejects the whole batch: there is no partial count, skipped row or
+best-effort report. Rejections never echo row contents.
 
 ## Counts and rates
 

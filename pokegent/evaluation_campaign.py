@@ -122,7 +122,7 @@ def summarize_attempts(
                 "eligibility": "not_evaluated"}
     materialized = _collect(attempts)
     seen: set[tuple[str, str, str]] = set()
-    physical_metadata: dict[tuple[str, str], tuple[str, str]] = {}
+    physical_cohorts: dict[tuple[str, str], str] = {}
     grouped: dict[tuple[str, str], list[CampaignAttempt]] = {}
     for attempt in materialized:
         if not isinstance(attempt, CampaignAttempt):
@@ -134,12 +134,11 @@ def summarize_attempts(
                 "duplicate (campaign_id, attempt_id, gate) attempt")
         seen.add(key)
         physical = (attempt.campaign_id, attempt.attempt_id)
-        metadata = (attempt.cohort_id, attempt.status)
-        previous = physical_metadata.get(physical)
-        if previous is not None and previous != metadata:
+        previous_cohort = physical_cohorts.get(physical)
+        if previous_cohort is not None and previous_cohort != attempt.cohort_id:
             raise CampaignAttemptRejected(
-                "attempt metadata conflicts across gates")
-        physical_metadata[physical] = metadata
+                "attempt cohort conflicts across gates")
+        physical_cohorts[physical] = attempt.cohort_id
         grouped.setdefault((attempt.campaign_id, attempt.cohort_id), []).append(attempt)
     row_counts = _tally(materialized)
     cohorts = []
