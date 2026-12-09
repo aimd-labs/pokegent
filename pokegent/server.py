@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from pokegent.capture_evidence import UNAVAILABLE, bind_evidence, capture_pair
+from pokegent.capture_evidence import MATCH, UNAVAILABLE, Evidence, bind_evidence, capture_pair
 from pokegent.dashboard.stream.frames import FrameHub
 from pokegent.options.diagnostics import served_diagnostics
 from pokegent.options.models import (
@@ -43,6 +43,8 @@ BLOCKED_DIALOG_PREFIX = "blocked by the same dialog "
 _SERVED_DIAGNOSTICS_KEY = "_served_diagnostics"
 #: Private, never-served identity used to bind optional image evidence to one decision (#619).
 _CAPTURE_IDENTITY_KEY = "_capture_identity"
+#: A consumer may attach an already bound image to this pending frame.
+_CAPTURE_EVIDENCE_KEY = "_capture_evidence"
 _DEFAULT_WAIT = object()
 
 
@@ -56,10 +58,34 @@ def _capture_identity(frame: DecisionFrame) -> dict[str, Any]:
         "decision_id": frame.decision_id,
         "run_id": frame.run_id,
         "snapshot_seq": frame.snapshot_seq,
+        "restore_epoch": frame.restore_epoch,
         "state_fingerprint": frame.state_fingerprint,
         "goal_id": frame.goal_id,
         "goal_revision": frame.goal_revision,
     }
+
+
+def _capture_objective(identity: Mapping[str, Any]) -> tuple[str, int] | None:
+    goal_id, revision = identity.get("goal_id"), identity.get("goal_revision")
+    if isinstance(goal_id, str) and type(revision) is int:
+        return goal_id, revision
+    return None
+
+
+def _evidence_matches_identity(evidence: Evidence, identity: Mapping[str, Any]) -> bool:
+    """Compare cached pixels with the independently published observation."""
+    objective = evidence.objective or {}
+    epoch = identity.get("restore_epoch")
+    return (
+        type(epoch) is int
+        and evidence.restore_epoch == epoch
+        and evidence.decision_id == identity.get("decision_id")
+        and evidence.run_id == identity.get("run_id")
+        and evidence.snapshot_seq == identity.get("snapshot_seq")
+        and evidence.state_fingerprint == identity.get("state_fingerprint")
+        and objective.get("id") == identity.get("goal_id")
+        and objective.get("revision") == identity.get("goal_revision")
+    )
 
 
 def _filtered_reason(option: Any) -> str:
@@ -236,6 +262,7 @@ class ExternalDecider:
         self._sequence = 0
         self._frames = FrameHub(None)
         self._capture_source: Any = None
+        self._capture_identity: dict[str, Any] | None = None
         self._server = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
         self.port = self._server.server_address[1]
         self._briefing: dict[str, Any] = {"schema": "briefing/1", "summary": "No game frame yet."}
@@ -377,7 +404,7 @@ class ExternalDecider:
                     want_png = query.get("png") == ["1"]
                     asked = query.get("decision", [None])[0]
                     with owner._condition:
-                        pending = dict(self._frame) if self._frame is not None else None
+                        pending = dict(owner._frame) if owner._frame is not None else None
                     if pending is None:
                         self._send(409, {"error": "no pending decision to bind image evidence to"})
                         return
@@ -555,6 +582,7 @@ class ExternalDecider:
                 {"id": option_id, "criterion": criterion}
                 for option_id, criterion in payload["criteria"].items()
             ]
+            self._capture_identity = _capture_identity(frame)
             served_frame = {
                 "frame_id": frame_id,
                 "scene": payload["state"].get("scene"),
@@ -567,7 +595,7 @@ class ExternalDecider:
                 _SERVED_DIAGNOSTICS_KEY: served_diagnostics(frame),
                 # Private identity for the optional bound-capture endpoint (#619): never part of
                 # the served frame and never of the provider payload.
-                _CAPTURE_IDENTITY_KEY: _capture_identity(frame),
+                _CAPTURE_IDENTITY_KEY: dict(self._capture_identity),
             }
             if frame.all_options:
                 all_frame = frame.model_copy(
@@ -720,7 +748,10 @@ class ExternalDecider:
                     if still_waiting:
                         frame = updated
                         self._sequence += 1
+                        self._capture_identity = _capture_identity(frame)
                         self._frame["frame_id"] = f"external-{self._sequence}"
+                        self._frame[_CAPTURE_IDENTITY_KEY] = dict(self._capture_identity)
+                        self._frame.pop(_CAPTURE_EVIDENCE_KEY, None)
                         self._frame["objective"] = updated_payload["state"].get("objective")
                         self._frame["state"] = updated_payload["state"]
                         self._frame["question"] = updated_payload["state"].get("prompt")
@@ -912,6 +943,25 @@ class ExternalDecider:
             handoff=handoff,
         )
 
+    def _pending_capture_current(self, token: Any, identity: Any) -> bool:
+        """Validate a capture request while holding the decider condition."""
+        return (
+            self._frame is not None
+            and isinstance(token, str)
+            and self._frame.get("frame_id") == token
+            and self._frame.get(_CAPTURE_IDENTITY_KEY) == self._capture_identity == identity
+            and self._choice is None
+            and not self._stale_decision
+            and (self._decision_valid is None or self._decision_valid())
+        )
+
+    def _capture_superseded(self) -> tuple[int, dict[str, Any], str]:
+        current = self._capture_identity if self._frame is not None else None
+        return 409, {
+            "error": "decision_superseded",
+            "pending_decision_id": current.get("decision_id") if current else None,
+        }, "application/json"
+
     def capture_response(
         self,
         pending: Mapping[str, Any],
@@ -925,56 +975,51 @@ class ExternalDecider:
         both the RAM snapshot and the framebuffer, so fetching evidence never advances gameplay and
         never becomes a second writer. The image is served only when the pair proves the decision's
         live boundary (emulator frame plus restore epoch); otherwise the record says which fact is
-        missing and carries no pixels. The pending decision is rechecked after that asynchronous
-        read: a decision refreshed or superseded meanwhile never inherits the older bytes.
+        missing and carries no pixels. The read and image encoding happen outside the condition.
+        The final check covers the pending token, decision validity and pixel age.
         """
         if type(scale) is not int or not 1 <= scale <= 4:
             return 400, {"error": "scale must be an integer from 1 to 4"}, "application/json"
-        source = self._capture_source
-        if source is None:
-            return 503, {"error": "image evidence is unavailable"}, "application/json"
         identity = pending.get(_CAPTURE_IDENTITY_KEY)
         if not isinstance(identity, Mapping):
             return 409, {"error": "this decision has no capture identity"}, "application/json"
-        pair = capture_pair(source)
+        token = pending.get("frame_id")
         with self._condition:
-            current = self._frame
-            if not isinstance(current, Mapping) or (
-                current.get("frame_id") != pending.get("frame_id")
-                or current.get(_CAPTURE_IDENTITY_KEY) != identity
-            ):
-                latest = current.get(_CAPTURE_IDENTITY_KEY) if isinstance(current, Mapping) else {}
-                return 409, {
-                    "error": "decision_superseded",
-                    "pending_decision_id": (
-                        latest.get("decision_id") if isinstance(latest, Mapping) else None
-                    ),
-                }, "application/json"
-        goal_id, goal_revision = identity.get("goal_id"), identity.get("goal_revision")
-        # The decision's own objective, at the boundary this same-frame pair just re-proved. The
-        # pair proves no typed game fact, so the capture does not invent a different objective; it
-        # can only agree with the immutable decision identity it was bound to.
-        objective = None if goal_id is None or type(goal_revision) is not int else (
-            str(goal_id), goal_revision)
-        evidence = bind_evidence(
-            pair,
-            decision_id=str(identity["decision_id"]),
-            run_id=str(identity.get("run_id") or ""),
-            snapshot_seq=int(identity["snapshot_seq"]),
-            state_fingerprint=str(identity.get("state_fingerprint") or ""),
-            objective=objective,
-            proven_objective=objective,
-        )
-        evidence = evidence.scaled(scale) if png else evidence
-        if not evidence.usable():
-            return (
-                503 if evidence.association == UNAVAILABLE else 409,
-                evidence.public(),
-                "application/json",
+            if not self._pending_capture_current(token, identity):
+                return self._capture_superseded()
+            # Use server-owned identity for binding, including the original objective revision.
+            identity = self._capture_identity
+            evidence = self._frame.get(_CAPTURE_EVIDENCE_KEY)
+            source = self._capture_source
+        if evidence is not None:
+            if not _evidence_matches_identity(evidence, identity):
+                return 409, {"error": "snapshot_changed", "png": None}, "application/json"
+        else:
+            epoch = identity.get("restore_epoch")
+            known_epoch = type(epoch) is int and epoch >= 0
+            if source is None and known_epoch:
+                return 503, {"error": "image evidence is unavailable"}, "application/json"
+            objective = _capture_objective(identity)
+            evidence = bind_evidence(
+                capture_pair(source) if known_epoch else None,
+                decision_id=identity["decision_id"],
+                run_id=identity["run_id"],
+                snapshot_seq=identity["snapshot_seq"],
+                restore_epoch=epoch,
+                state_fingerprint=identity["state_fingerprint"],
+                objective=objective,
+                proven_objective=objective,
             )
         if png:
-            return 200, evidence.png or b"", "image/png"
-        return 200, evidence.public(), "application/json"
+            evidence = evidence.scaled(scale)
+        with self._condition:
+            if not self._pending_capture_current(token, identity):
+                return self._capture_superseded()
+            if png and evidence.usable():
+                return 200, evidence.png, "image/png"
+            record = evidence.public()
+            status = {MATCH: 200, UNAVAILABLE: 503}.get(record["association"], 409)
+            return status, record, "application/json"
 
     def frame_response(
         self,
@@ -995,7 +1040,6 @@ class ExternalDecider:
             if self._frame is not None:
                 result = dict(self._frame)
                 diagnostic_rows = result.pop(_SERVED_DIAGNOSTICS_KEY, None)
-                result.pop(_CAPTURE_IDENTITY_KEY, None)
                 if not all_options:
                     result.pop("all_options", None)
                 else:
@@ -1010,6 +1054,23 @@ class ExternalDecider:
                 status_result = None
         if status_result is not None:
             self._refresh_objective_status()
+            evidence = result.pop(_CAPTURE_EVIDENCE_KEY, None)
+            diagnosis = result.get("diagnosis")
+            if isinstance(diagnosis, Mapping) and diagnosis.get("image") is not None:
+                with self._condition:
+                    image_current = (
+                        evidence is not None
+                        and self._pending_capture_current(
+                            result.get("frame_id"), result.get(_CAPTURE_IDENTITY_KEY)
+                        )
+                        and _evidence_matches_identity(evidence, self._capture_identity)
+                        and evidence.usable()
+                    )
+                if not image_current:
+                    # Preserve the issued request for advisory validation. This view only
+                    # reports whether its image is still available to a reader of /frame.
+                    result["diagnosis"] = {**diagnosis, "image": None}
+            result.pop(_CAPTURE_IDENTITY_KEY, None)
             return status_result
         self._refresh_objective_status()
         with self._condition:

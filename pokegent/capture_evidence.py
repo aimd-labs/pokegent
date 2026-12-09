@@ -22,6 +22,7 @@ capture seam*:
 from __future__ import annotations
 
 import hashlib
+import math
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -68,6 +69,8 @@ class Evidence:
     fresh: Optional[bool] = None
     max_age_s: float = MAX_AGE_S
     age_s: Optional[float] = None
+    captured_at: Optional[float] = field(default=None, repr=False)
+    _clock: Optional[Callable[[], float]] = field(default=None, repr=False, compare=False)
     context: Mapping[str, Any] = field(default_factory=dict)
     png: Optional[bytes] = field(default=None, repr=False)
 
@@ -76,18 +79,32 @@ class Evidence:
         return SCHEMA_VERSION
 
     def usable(self) -> bool:
-        """True only when this record may be used as evidence for the bound decision."""
-        return self.association == MATCH and self.fresh is True and bool(self.png)
+        """True while the bound pixels are still fresh."""
+        if self.association != MATCH or not self.png:
+            return False
+        age = self._age()
+        return age is not None and 0.0 <= age <= self.max_age_s
+
+    def _age(self) -> Optional[float]:
+        if self.captured_at is None:
+            return None
+        tick = time.monotonic if self._clock is None else self._clock
+        try:
+            age = float(tick()) - float(self.captured_at)
+        except Exception:
+            return None
+        return age if math.isfinite(age) else None
 
     def png_sha256(self) -> Optional[str]:
-        return None if not self.png else hashlib.sha256(self.png).hexdigest()
+        return hashlib.sha256(self.png).hexdigest() if self.usable() and self.png else None
 
     def public(self) -> dict[str, Any]:
         """JSON-safe identity: no pixels, no raw RAM, bounded size."""
+        evidence = self.at_serving_time()
         return {
             "schema": SCHEMA_VERSION,
-            "association": self.association,
-            "reason": self.reason,
+            "association": evidence.association,
+            "reason": evidence.reason,
             "decision_id": self.decision_id,
             "run_id": self.run_id,
             "snapshot_seq": self.snapshot_seq,
@@ -96,12 +113,27 @@ class Evidence:
             "objective": self.objective,
             "proven_objective": self.proven_objective,
             "emulator_frame": self.emulator_frame,
-            "fresh": self.fresh,
+            "fresh": evidence.fresh,
             "max_age_s": self.max_age_s,
-            "age_s": self.age_s,
+            "age_s": evidence.age_s,
             "context": dict(self.context),
-            "png": _image_summary(self.png),
+            "png": _image_summary(evidence.png) if evidence.association == MATCH else None,
         }
+
+    def at_serving_time(self) -> "Evidence":
+        """Update age and drop expired pixels using the original capture timestamp."""
+        if self.association != MATCH:
+            return self
+        age = self._age()
+        if age is None or not 0.0 <= age <= self.max_age_s:
+            return replace(
+                self, association=STALE, reason="capture_too_old", fresh=False,
+                age_s=None if age is None else round(age, 3), png=None,
+            )
+        if not self.png:
+            return replace(self, association=UNAVAILABLE, reason="encode_failed",
+                           fresh=False, png=None)
+        return replace(self, fresh=True, age_s=round(age, 3))
 
     def png_at(self, scale: int = 1) -> Optional[bytes]:
         """The bound image enlarged by nearest neighbour, or ``None`` when it is not bound.
@@ -109,14 +141,22 @@ class Evidence:
         Only a bound record (``usable()``) ever produces pixels; the bytes stay in memory and no
         disk write, upload or default payload is involved.
         """
-        if not self.usable():
-            return None
-        return self.png if scale == 1 else encode_png(self.png, scale)
+        evidence = self.scaled(scale)
+        return evidence.png if evidence.association == MATCH else None
 
     def scaled(self, scale: int) -> "Evidence":
-        """A copy of this record with its image enlarged; unbound records are returned as-is."""
-        image = self.png_at(scale)
-        return self if image is None else replace(self, png=image)
+        """Enlarge a current image, or return a refusal without pixels."""
+        evidence = self.at_serving_time()
+        if evidence.association != MATCH or scale == 1:
+            return evidence
+        image = encode_png(evidence.png, scale)
+        evidence = evidence.at_serving_time()
+        if evidence.association != MATCH:
+            return evidence
+        if image is None:
+            return replace(evidence, association=UNAVAILABLE, reason="encode_failed",
+                           fresh=False, png=None)
+        return replace(evidence, png=image)
 
 
 class CaptureUnavailable(ValueError):
@@ -268,7 +308,6 @@ def bind_evidence(
         goal, revision = value
         if not (isinstance(goal, str) and goal.strip()) or type(revision) is not int:
             raise CaptureUnavailable(f"{name} must be a (non-empty id, int revision) pair")
-    tick = time.monotonic if clock is None else clock
     base: dict[str, Any] = {
         "decision_id": decision_id,
         "run_id": run_id if isinstance(run_id, str) else "",
@@ -277,11 +316,14 @@ def bind_evidence(
         "objective": _as_objective(objective),
         "proven_objective": _as_objective(proven_objective),
         "max_age_s": max_age_s,
+        "_clock": clock,
     }
+    if type(restore_epoch) is not int or restore_epoch < 0:
+        return Evidence(association=MISMATCH, reason="unknown_restore_epoch", fresh=False, **base)
     if pair is None:
         return Evidence(association=UNAVAILABLE, reason="no_coherent_pair", **base)
     epoch = pair.screen.load_epoch
-    if restore_epoch is not None and restore_epoch != epoch:
+    if restore_epoch != epoch:
         return Evidence(
             association=MISMATCH, reason="restore_epoch_changed", restore_epoch=epoch, **base
         )
@@ -289,7 +331,11 @@ def bind_evidence(
     # ``pair.snapshot.seq`` is the actor's private allocation order and changes on every read,
     # even when a paused actor is read twice at the same boundary. Comparing it would reject a
     # real same-frame pairing and force callers to relabel a new read with an old sequence.
-    if pair.snapshot.frame + pair.snapshot.load_epoch != snapshot_seq:
+    if (
+        pair.snapshot.frame != pair.screen.frame
+        or pair.snapshot.load_epoch != epoch
+        or pair.snapshot.frame + pair.snapshot.load_epoch != snapshot_seq
+    ):
         return Evidence(
             association=MISMATCH, reason="snapshot_changed", restore_epoch=epoch, **base
         )
@@ -309,30 +355,15 @@ def bind_evidence(
             emulator_frame=pair.screen.frame,
             **base,
         )
-    try:
-        age = float(tick()) - float(pair.snapshot.taken_at)
-    except Exception:
-        age = None
-    fresh = None if age is None else 0.0 <= age <= max_age_s
-    if fresh is False:
-        return Evidence(
-            association=STALE,
-            reason="capture_too_old",
-            restore_epoch=epoch,
-            emulator_frame=pair.screen.frame,
-            fresh=fresh,
-            **base,
-        )
     return Evidence(
         association=MATCH,
         restore_epoch=epoch,
         emulator_frame=pair.screen.frame,
-        fresh=fresh,
         context=_bounded_context(pair.snapshot),
-        age_s=None if age is None else round(age, 3),
+        captured_at=pair.snapshot.taken_at,
         png=png,
         **base,
-    )
+    ).at_serving_time()
 
 
 __all__ = [

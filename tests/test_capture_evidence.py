@@ -12,14 +12,18 @@ import re
 import textwrap
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
 from PIL import Image
+from test_intro_save_validation import synthetic_save
 from test_probe_primitives import snapshot as probe_snapshot
 
+import pokegent.capture_evidence as capture
+import pokegent.server as server
 from pokegent.capture_evidence import (
     MATCH,
     MISMATCH,
@@ -43,6 +47,7 @@ from pokegent.options.models import Legality, Option, fingerprint
 from pokegent.options.registry import BuilderRegistry, FrameDraft
 from pokegent.pipeline import Perceiver
 from pokegent.server import (
+    _CAPTURE_EVIDENCE_KEY,
     _CAPTURE_IDENTITY_KEY,
     _SERVED_DIAGNOSTICS_KEY,
     ExternalDecider,
@@ -120,6 +125,7 @@ def identity(**overrides):
         # A decision sequence names the live boundary (frame + restore epoch), not the actor's
         # private read order. The synthetic pair's own ``seq`` is deliberately different.
         "snapshot_seq": 11,
+        "restore_epoch": 0,
         "state_fingerprint": FINGERPRINT,
     }
     base.update(overrides)
@@ -231,6 +237,13 @@ def test_a_changed_objective_breaks_the_binding_instead_of_inheriting_the_image(
         bind_evidence(captured, objective=("goal-1", "2"), **identity())
 
 
+def test_unknown_observation_epoch_cannot_bind_an_equal_sequence():
+    evidence = bind_evidence(pair(10, epoch=1), **identity(restore_epoch=None))
+    assert (evidence.association, evidence.reason, evidence.png) == (
+        MISMATCH, "unknown_restore_epoch", None
+    )
+
+
 def test_binding_arguments_are_validated_before_any_image_is_served():
     with pytest.raises(CaptureUnavailable):
         bind_evidence(pair(11), **{**identity(), "decision_id": "  "})
@@ -256,9 +269,20 @@ def bridge(*, source=None, frame=None):
     """A decider with no sockets: only the fields the capture path touches."""
     instance = ExternalDecider.__new__(ExternalDecider)
     instance._capture_source = source
-    instance._frame = frame
     instance._condition = threading.Condition()
+    instance._choice = None
+    instance._stale_decision = False
+    instance._decision_valid = None
+    instance.frame_wait_timeout = 0.1
+    instance._refresh_objective_status = lambda: None
+    publish(instance, frame)
     return instance
+
+
+def publish(instance, frame):
+    with instance._condition:
+        instance._frame = frame
+        instance._capture_identity = dict(frame[_CAPTURE_IDENTITY_KEY]) if frame else None
 
 
 def served(**overrides):
@@ -286,7 +310,7 @@ def test_capture_endpoint_binds_pixels_to_the_pending_decision_and_not_to_a_late
     assert source.reads == 1
     # A second decision rebinds to the same backend state only while it is still the same state;
     # an identity the capture cannot prove is refused instead of served.
-    instance._frame = served(snapshot_seq=12, state_fingerprint="sha256:" + "1" * 64)
+    publish(instance, served(snapshot_seq=12, state_fingerprint="sha256:" + "1" * 64))
     code, body, mime = instance.capture_response(instance._frame)
     assert (code, mime) == (409, "application/json")
     assert body["association"] == MISMATCH and body["reason"] == "snapshot_changed"
@@ -304,11 +328,11 @@ def test_capture_rechecks_the_pending_decision_after_the_asynchronous_read():
 
     class Refreshing(Source):
         def paired_read_screen(self):
-            instance._frame = served(decision_id="dec-2", goal_revision=1)
+            publish(instance, served(decision_id="dec-2", goal_revision=1))
             return super().paired_read_screen()
 
     instance._capture_source = Refreshing(pair(11, taken_at=time.monotonic()))
-    instance._frame = served()
+    publish(instance, served())
     code, body, mime = instance.capture_response(instance._frame)
     assert (code, mime) == (409, "application/json")
     assert body == {"error": "decision_superseded", "pending_decision_id": "dec-2"}
@@ -352,6 +376,111 @@ def test_capture_response_validates_scale_before_reading_the_backend():
     assert source.reads == 0
 
 
+def test_capture_rejects_an_equal_sequence_from_a_different_restore():
+    instance = bridge(source=Source(pair(10, epoch=1)), frame=served(restore_epoch=0))
+    code, body, mime = instance.capture_response(instance._frame, png=True)
+    assert (code, mime) == (409, "application/json")
+    assert (body["reason"], body["png"]) == ("restore_epoch_changed", None)
+
+
+def test_capture_rejects_identity_changed_in_the_caller_copy():
+    source = Source(pair(11))
+    instance = bridge(source=source, frame=served(restore_epoch=0))
+    forged = dict(instance._frame)
+    forged[_CAPTURE_IDENTITY_KEY]["state_fingerprint"] = "sha256:" + "1" * 64
+    code, _, mime = instance.capture_response(forged, png=True)
+    assert (code, mime, source.reads) == (409, "application/json", 0)
+
+
+@pytest.mark.parametrize(("phase", "change"), [
+    ("read", "choice"),
+    ("encode", "choice"),
+    ("encode", "refresh"),
+    ("encode", "stale"),
+    ("encode", "invalid"),
+    ("scale", "choice"),
+])
+def test_capture_refuses_a_decision_superseded_during_work(monkeypatch, phase, change):
+    entered, release = threading.Event(), threading.Event()
+
+    def block():
+        entered.set()
+        assert release.wait(5)
+
+    class BlockingSource(Source):
+        def paired_read_screen(self):
+            if phase == "read":
+                block()
+            return super().paired_read_screen()
+
+    real_encode = capture.encode_png
+
+    def encode(image, scale=1):
+        if (phase, scale) in (("encode", 1), ("scale", 2)):
+            block()
+        return real_encode(image, scale)
+
+    monkeypatch.setattr(capture, "encode_png", encode)
+    instance = bridge(source=BlockingSource(pair(11)), frame=served(restore_epoch=0))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        result = executor.submit(
+            instance.capture_response, dict(instance._frame), png=True, scale=2
+        )
+        try:
+            assert entered.wait(5)
+            # Acquiring here proves the blocked read/encoder did not hold the condition.
+            with instance._condition:
+                if change == "choice":
+                    instance.choose({"frame_id": "external-1", "option_id": "sign"})
+                elif change == "refresh":
+                    instance._frame["frame_id"] = "external-2"
+                elif change == "stale":
+                    instance._stale_decision = True
+                else:
+                    instance._decision_valid = lambda: False
+        finally:
+            release.set()
+        code, body, mime = result.result(timeout=5)
+    assert (code, mime) == (409, "application/json")
+    assert body["error"] == "decision_superseded"
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("failure", ["expired", "encode"])
+def test_scaling_refusal_never_returns_unscaled_pixels(monkeypatch, cached, failure):
+    now = [100.0]
+    monkeypatch.setattr(capture.time, "monotonic", lambda: now[0])
+    captured = pair(11, taken_at=now[0])
+    source = Source(captured)
+    instance = bridge(source=source, frame=served(restore_epoch=0))
+    if cached:
+        instance._frame[_CAPTURE_EVIDENCE_KEY] = bind_evidence(
+            captured, **identity(restore_epoch=0)
+        )
+    real_encode = capture.encode_png
+
+    def encode(image, scale=1):
+        if scale == 2:
+            if failure == "encode":
+                return None
+            now[0] += 3.0
+        return real_encode(image, scale)
+
+    monkeypatch.setattr(capture, "encode_png", encode)
+    code, body, mime = instance.capture_response(instance._frame, png=True, scale=2)
+    assert mime == "application/json"
+    assert body["png"] is None
+    if failure == "expired":
+        assert (code, body["association"], body["reason"], body["fresh"]) == (
+            409, STALE, "capture_too_old", False
+        )
+    else:
+        assert (code, body["association"], body["reason"]) == (
+            503, UNAVAILABLE, "encode_failed"
+        )
+    assert source.reads == (0 if cached else 1)
+
+
 # -- the real HTTP handler, without sockets ---------------------------------------------------
 
 
@@ -372,7 +501,6 @@ def request_for(instance, replies, *, path="/capture", host="127.0.0.1:19770"):
         path=path,
         query=path.split("?", 1)[1] if "?" in path else "",
         headers={"Host": host},
-        _frame=instance._frame,
         _write_response=lambda code, body, mime: replies.items.append((code, body, mime)),
         _send=lambda code, value: replies.items.append((code, value, "application/json")),
     )
@@ -380,8 +508,7 @@ def request_for(instance, replies, *, path="/capture", host="127.0.0.1:19770"):
 
 def test_handler_serves_the_bound_png_and_the_identity_record():
     source = Source(pair(11, taken_at=time.monotonic()))
-    instance = bridge(source=source)
-    instance._frame = served()
+    instance = bridge(source=source, frame=served())
     handler = instance._handler()
     identity_replies = Replies()
     handler.do_GET(request_for(instance, identity_replies))
@@ -396,8 +523,7 @@ def test_handler_serves_the_bound_png_and_the_identity_record():
 
 def test_handler_refuses_a_foreign_origin_and_an_unbound_decision_without_reading():
     source = Source(pair(11, taken_at=time.monotonic()))
-    instance = bridge(source=source)
-    instance._frame = served()
+    instance = bridge(source=source, frame=served())
     handler = instance._handler()
     foreign = Replies()
     handler.do_GET(request_for(instance, foreign, host="elsewhere.invalid"))
@@ -410,8 +536,7 @@ def test_handler_refuses_a_foreign_origin_and_an_unbound_decision_without_readin
 
 def test_handler_refuses_a_superseded_decision_and_serves_the_current_one():
     source = Source(pair(11, taken_at=time.monotonic()))
-    instance = bridge(source=source)
-    instance._frame = served()
+    instance = bridge(source=source, frame=served())
     handler = instance._handler()
     old = Replies()
     handler.do_GET(request_for(instance, old, path="/capture?decision=dec-0"))
@@ -439,6 +564,56 @@ def test_default_frame_endpoint_never_leaks_the_private_capture_identity():
     assert set(instance.frame_response()[1]) == {"frame_id"}
 
 
+def test_late_frame_and_capture_stop_advertising_the_cached_image(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(capture.time, "monotonic", lambda: now[0])
+    captured = pair(11, taken_at=now[0])
+    evidence = bind_evidence(captured, **identity(restore_epoch=0))
+    source = Source(None)
+    instance = bridge(source=source, frame=served(restore_epoch=0))
+    diagnosis = {"decision_id": "dec-1", "frame_id": "external-1",
+                 "image": {"sha256": evidence.png_sha256()}}
+    instance._frame.update(diagnosis=diagnosis, _capture_evidence=evidence)
+    handler = instance._handler()
+
+    def get(path):
+        replies = Replies()
+        handler.do_GET(request_for(instance, replies, path=path))
+        return replies.items[0]
+
+    assert get("/frame")[1]["diagnosis"] == diagnosis
+    now[0] += 3.0
+    late = get("/frame")[1]
+    assert late["diagnosis"] == {**diagnosis, "image": None}
+    assert _CAPTURE_EVIDENCE_KEY not in late
+    assert diagnosis["image"] is not None
+    code, body, mime = get("/capture")
+    assert (code, mime) == (409, "application/json")
+    assert (body["association"], body["reason"], body["fresh"], body["png"]) == (
+        STALE, "capture_too_old", False, None
+    )
+    assert source.reads == 0
+
+
+def test_cached_capture_scales_without_another_actor_read():
+    captured = pair(11)
+    instance = bridge(source=Source(None), frame=served(restore_epoch=0))
+    instance._frame[_CAPTURE_EVIDENCE_KEY] = bind_evidence(
+        captured, **identity(restore_epoch=0)
+    )
+    code, body, mime = instance.capture_response(instance._frame, png=True, scale=2)
+    assert (code, mime) == (200, "image/png")
+    with Image.open(io.BytesIO(body)) as image:
+        assert image.size == (480, 320)
+    assert instance._capture_source.reads == 0
+
+
+def test_live_reader_preserves_the_original_restore_epoch_in_the_observation():
+    original = synthetic_save("unknown_callback", active=True).read().snapshot
+    assert original.restore_epoch == 1
+    assert original.with_ui(None).with_map(None).restore_epoch == 1
+
+
 # -- actor -> perceiver -> server, with a goal and real successive actor reads ---------------
 
 
@@ -456,6 +631,7 @@ class _ActorSource:
         return probe_snapshot().model_copy(update={
             "snapshot_seq": self.atomic.frame + self.atomic.load_epoch,
             "emulator_frame": self.atomic.frame,
+            "restore_epoch": self.atomic.load_epoch,
         })
 
     def paired_read_screen(self):
@@ -506,14 +682,10 @@ def _perception_fixture(actor):
 
 
 def _capture_bridge(source, frame):
-    instance = ExternalDecider.__new__(ExternalDecider)
-    instance._capture_source = source
-    instance._condition = threading.Condition()
-    instance._frame = {
+    return bridge(source=source, frame={
         "frame_id": "external-live",
         _CAPTURE_IDENTITY_KEY: _capture_identity(frame),
-    }
-    return instance
+    })
 
 
 def test_real_actor_perceiver_and_server_bind_a_goal_bearing_same_frame_capture(real_actor):
@@ -538,6 +710,46 @@ def test_real_actor_perceiver_and_server_bind_a_goal_bearing_same_frame_capture(
     assert actor.frames_run == 0
 
 
+def test_offer_republishes_capture_identity_with_the_refreshed_token(monkeypatch, real_actor):
+    actor, _backend = real_actor
+    source, perception = _perception_fixture(actor)
+    monkeypatch.setattr(server, "ThreadingHTTPServer", lambda address, _handler: SimpleNamespace(
+        server_address=address, serve_forever=lambda: None,
+    ))
+    instance = ExternalDecider()
+    instance._capture_source = source
+    refreshed = perception.frame.model_copy(
+        update={"decision_id": "dec-live-2", "goal_revision": 4}
+    )
+    instance.bind_pending_frame(
+        lambda frame: refreshed if frame.decision_id == "dec-live" else None
+    )
+    results = []
+    published = []
+
+    def observe(token, _frame):
+        if token != "external-2":
+            return
+        published.append(instance._frame[_CAPTURE_IDENTITY_KEY]["decision_id"])
+        replies = Replies()
+        try:
+            instance._handler().do_GET(request_for(
+                instance, replies, path="/capture?decision=dec-live-2"
+            ))
+            results.extend(replies.items)
+        finally:
+            instance.choose({"frame_id": token, "option_id": "wait"})
+
+    instance.bind_agent_request(observe)
+    choice = instance.offer(perception.frame, interruptible_wait=True, wait_timeout=1.0)
+    assert choice.decision_id == "dec-live-2"
+    assert published == ["dec-live-2"]
+    code, body, mime = results[0]
+    assert (code, mime) == (200, "application/json")
+    assert body["decision_id"] == "dec-live-2"
+    assert body["objective"] == {"id": "goal-live", "revision": 4}
+
+
 def test_real_actor_perception_refresh_during_capture_returns_no_old_bytes(real_actor):
     actor, _backend = real_actor
     source, perception = _perception_fixture(actor)
@@ -547,7 +759,7 @@ def test_real_actor_perception_refresh_during_capture_returns_no_old_bytes(real_
     ))
 
     def refresh():
-        instance._frame = {"frame_id": "external-live-2", _CAPTURE_IDENTITY_KEY: refreshed}
+        publish(instance, {"frame_id": "external-live-2", _CAPTURE_IDENTITY_KEY: refreshed})
 
     source.before_capture = refresh
     code, body, mime = instance.capture_response(instance._frame)
@@ -565,7 +777,7 @@ def test_real_actor_restore_during_capture_refuses_the_old_boundary(real_actor):
     source.before_capture = lambda: backend.load_state_bytes(saved)
     code, body, mime = instance.capture_response(instance._frame)
     assert (code, mime) == (409, "application/json")
-    assert (body["association"], body["reason"]) == ("mismatch", "snapshot_changed")
+    assert (body["association"], body["reason"]) == ("mismatch", "restore_epoch_changed")
     assert body["png"] is None
 
 
@@ -580,6 +792,7 @@ def test_framebufferless_backend_never_serves_capture_evidence():
             decision_id="dec-live",
             run_id="synthetic",
             snapshot_seq=source.atomic.frame + source.atomic.load_epoch,
+            restore_epoch=source.atomic.load_epoch,
             state_fingerprint=fingerprint("field.free"),
             goal_id="goal-live",
             goal_revision=3,

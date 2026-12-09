@@ -616,8 +616,9 @@ identity is reported unknown, never invented.
 
 `bind_evidence()` associates a pair with a decision's identity and reports exactly one
 association: `match` (same live boundary and objective, fresh within `max_age_s`), `stale`
-(`capture_too_old`), `mismatch` (`restore_epoch_changed`, `objective_changed` or
-`snapshot_changed`), or `unavailable` (`no_coherent_pair`, `encode_failed`). A decision's snapshot
+(`capture_too_old`), `mismatch` (`unknown_restore_epoch`, `restore_epoch_changed`,
+`objective_changed` or `snapshot_changed`), or `unavailable` (`no_coherent_pair`,
+`encode_failed`). A decision's snapshot
 sequence names its live boundary (emulator frame plus restore epoch); the actor's private read
 counter is not identity and changes on every read, including a second read of the same paused
 frame. The record (`Evidence.public()`) is JSON-safe identity only: schema
@@ -626,11 +627,14 @@ revision, the capture's own emulator frame and restore epoch, `fresh`/`age_s`/`m
 bounded known/unknown RAM context (values that are `"unknown"` stay unknown; nothing is filled in
 from the decision), and a `png` summary of sha256, byte length and dimensions. Pixels are served
 only for a `match`, only on request, at most 4x nearest-neighbour enlargement, and are never
-written to disk, persisted in run output or logged.
+written to disk, persisted in run output or logged. The bound record retains the monotonic capture
+time so delayed reads and scales enforce the same freshness limit. Expired metadata reports no
+available image and failed scaling cannot fall back to the original bytes.
 
 The optional `GET /capture` route serves the record, or `?png=1` the bound image, and refuses with
 `409`/`503` (no image) when the decision has no capture identity, has been superseded
-(`?decision=`), was refreshed or replaced while the backend read was in flight, the evidence is not
-a match, or the backend cannot supply it. `/screenshot`, `/frame`, `/briefing`, the choice SDK and
+(`?decision=`), was refreshed, invalidated or chosen during the read or encoding, the evidence is
+not a match, or the backend cannot supply it. `/screenshot`, ordinary `/frame` payloads,
+`/briefing`, the choice SDK and
 the provider payload are unchanged; text-only clients keep the existing contract. No ROM, save,
 native backend, network or provider dependency is involved.
