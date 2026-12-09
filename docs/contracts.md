@@ -100,13 +100,7 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
    fresh scene, fingerprint, option, input-budget and RAM/frame verification gates. This uses
    rule 10's single bounded agent window (including wait choices), even when no-progress
    escalation is disabled. A screen requiring A may still exhaust the window and SAFE_PAUSE.
-   A second opt-in, `hybrid.controller_recovery` (default false), adds one A tap only when the
-   same snapshot proves valid UI, unlocked controls, a text printer waiting for a button, and no
-   open prompt or selection UI; it is still one bounded primitive, never a sequence. No A is
-   offered for YES/NO, multichoice, list, START/party/bag/PC/shop/storage, summary or quest-log
-   screens. The primitive verifies healthy RAM and frame progress, not objective completion or a
-   game-specific effect. Other deciders and invalid/unsupported-state handling are unchanged.
-   See [controller recovery](controller-recovery.md).
+   Other deciders and invalid/unsupported-state handling are unchanged.
 9. A singleton chooseable set is not a general bypass: the runner directly executes only a
    non-unknown-scene forced pure wait (deterministic or autoplay-safe executor, or `inputs == 0`).
    The legacy `decision.forced` EventType is not emitted by this path. In hybrid mode one

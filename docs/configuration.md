@@ -65,16 +65,8 @@ past the bounded settle retries is offered directly to the agent with
 `escalation_reason=unknown_scene`, the current decision frame, and the existing `/screenshot`
 endpoint. System One is bypassed. The generic set contains a 30-frame wait and, with valid UI
 evidence and no reported input lock, one short B/UP/DOWN/LEFT/RIGHT tap. No game-specific effects
-are inferred. A/START and other confirmation inputs are withheld by default: an unknown screen
-requiring A may still end in bounded SAFE_PAUSE and needs supervisor review.
-
-`hybrid.controller_recovery: true` (default `false`) opts into one additional bounded primitive:
-a single A tap, offered only while a text box is provably waiting and no YES/NO, multichoice,
-list, START/party/bag/PC/shop/storage, summary or quest-log UI is open. Missing evidence, busy
-scenes and locked controls withhold A. It is still one executor action with the same fresh
-snapshot, fingerprint, option and RAM/frame checks; it cannot request a sequence or a semantic
-outcome. The observed effect does not count as objective completion or renew the recovery window.
-See [bounded controller recovery](controller-recovery.md).
+are inferred. A/START and other confirmation inputs are withheld: an unknown screen requiring A
+may still end in bounded SAFE_PAUSE and needs supervisor review.
 
 Unknown-scene handling shares the no-progress agent window: at most `runner.no_progress_limit`
 agent decisions without executor-verified durable progress, including wait-only decisions.

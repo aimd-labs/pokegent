@@ -950,10 +950,7 @@ def build_runner(
     if allow_unknown_scene:
         from pokegent.actions.unknown import register_unknown_recovery
 
-        register_unknown_recovery(
-            registries,
-            controller_recovery=getattr(decider, "controller_recovery", False) is True,
-        )
+        register_unknown_recovery(registries)
     world = getattr(getattr(field_family, "builder", None), "world", None)
     source_factory = (
         plugin_services.snapshot_source_factory
@@ -1286,7 +1283,6 @@ def build_decider(
                 override_window_s=float(settings.get("override_window_s", 0.0)),
                 escalate_on_no_progress=settings.get("escalate_on_no_progress", True),
                 escalate_unknown_scene=settings.get("escalate_unknown_scene", True),
-                controller_recovery=settings.get("controller_recovery", False),
                 force_agent_after_repeats=settings.get("force_agent_after_repeats", 2),
                 events=events,
                 shadow=shadow,
