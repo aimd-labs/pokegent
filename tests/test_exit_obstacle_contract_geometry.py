@@ -1,16 +1,19 @@
 """Exit/obstacle contract: the goal-warp demote fires ONLY on a proven relaxed-route boulder cut.
 
-Reviewer (artguerilla/Carlos) P1 on #650/#651: *proximity* to any unreachable door is NOT proof of
-a causal boulder gate -- a wall-separated / elevation-separated side-pocket boulder, an open
+Reviewer (artguerilla/Carlos) P1 on #650/#651: *proximity* to any unreachable door is NOT proof
+of a causal boulder gate -- a wall-separated / elevation-separated side-pocket boulder, an open
 step-warp, a Cut-only door and an unrelated displaced boulder all satisfy "a visible boulder near
 an unreachable door" without the boulder gating that door.  The demote predicate must be a real
 solver/geometry proof: re-running the live walkable region with ONE specific boulder taken out of
-the way must reconnect the *exact* door tile.  And it must reconcile with merged #637's Cut gate
-(unrelated boulder plans stay under the closed Cut gate; a Cut-only door is NOT a boulder gate).
+the way must reconnect the *same typed exit the solver actually tests*.
 
-These tests drive ``boulder_options`` (and its geometry helper) against a real ``BoulderWorld``
-built from a real MapState with physical walls, so reachability is the actual solver region, not an
-invented adjacency.
+The solver's own exit predicate (``map_boulders._reach_goal``) is ``goal.key[0] in region.warps``
+for a warp and ``goal.key[0] in region.edges`` for an edge -- NOT a counterfactual door pixel in
+the walkable ``dist`` set.  A door is entered from the adjacent stand/facing tile and directional
+(arrow/stairs) and step triggers have distinct semantics, so the geometry proof must compare the
+same typed exit predicate before and after removal, never an invented XY tile.  These tests drive
+``boulder_options`` (and its geometry helper) against a real ``BoulderWorld`` built from a real
+MapState, so reachability is the actual solver region.
 
 Only invented map data: no ROM layout, save, capture or generated game data is read.
 """
@@ -37,6 +40,7 @@ from pokegent.options.models import Legality, Option
 
 W = H = 16
 FLOOR = MB["MB_NORMAL"]
+DOOR = (9, 10)  # the door tile on the far side of the wall
 
 
 def _object(local_id, x, y):
@@ -53,12 +57,25 @@ def _object(local_id, x, y):
     )  # fmt: skip
 
 
-def _walled_state(*, player=(3, 10), boulder=(7, 10), wall_gap=(7, 10), side_pocket=(), no_wall=False):
+def _warp(index=0, x=DOOR[0], y=DOOR[1]):
+    return WarpInfo(
+        index=index, x=x, y=y, elevation=3, dest_group=91, dest_number=8,
+        dest_name="InventedOtherSide", dest_warp_id=0, dynamic=False,
+        tile_behavior=MB["MB_NORMAL"], tile_kind="cave_door", trigger="step",
+        trigger_direction=None,
+    )  # fmt: skip
+
+
+def _walled_state(
+    *, player=(3, 10), boulder=(7, 10), wall_gap=(7, 10), side_pocket=(), no_wall=False
+):
     """Two chambers split by a vertical wall whose ONLY gap is ``wall_gap``.
 
     ``boulder`` occupies that gap (or is elsewhere via ``side_pocket``).  The door tile sits on the
     far side so the only way to reach it is through the gap.  A side-pocket boulder lives in a wall
-    pocket on the player side, within view of the door but separated from the approach.
+    pocket on the player side, within view of the door but separated from the approach.  The door is
+    a real ``index=0`` step-warp, so the solver's typed exit predicate (``0 in region.warps``) is
+    what each geometry check exercises.
     """
     blocks = [0x3FF] * ((W + 14) * (H + 14))
 
@@ -98,6 +115,7 @@ def _walled_state(*, player=(3, 10), boulder=(7, 10), wall_gap=(7, 10), side_poc
             forced=False, moving=False, tile_transition_state=0, running_state=0,
         ),  # fmt: skip
         objects=tuple(objects),
+        warps=(_warp(),),
         strength_active=False,
     )
 
@@ -111,7 +129,7 @@ def _warp_option(std_id="warp:91:7:0"):
         facts={
             "target": {
                 "kind": "warp", "map": (91, 7), "index": 0,
-                "x": 9, "y": 10,  # the door tile on the far side of the wall gap
+                "x": DOOR[0], "y": DOOR[1],  # the door tile on the far side of the wall gap
                 "dest": (91, 8), "dest_name": "InventedOtherSide",
             },
             "destination": "Other Side",
@@ -128,10 +146,8 @@ def _plans(results, world):
     return SimpleNamespace(plans=lambda st, w, e: results, world=lambda st: world)
 
 
-def _gating(*, world, positions, mask, start, **kw):
-    return bo._exit_gating_boulder(
-        Goal("warp", (0,)), kw.get("state"), world, positions, mask, start, [_warp_option()]
-    )
+def _gating(*, world, positions, mask, start):
+    return bo._exit_gating_boulder(Goal("warp", (0,)), world, positions, mask, start)
 
 
 # --- Positive: the boulder in the wall gap IS the only cut to the door ----------------
@@ -140,9 +156,9 @@ def test_boulder_occupying_the_only_gap_is_a_proven_gate():
     world = BoulderPlans().world(state)
     positions, mask = world.initial()
     start = world.start_node()
-    live = {n[:2] for n in world.region(mask, positions, start).dist}
-    assert (9, 10) not in live  # door is unreachable live
-    assert (7, 10) in live or (7, 10) not in live  # the boulder tile itself may be blocked
+    # The solver's typed exit predicate is `0 in region.warps`, NOT the door pixel in dist:
+    # the door is unreachable live, so warp 0 is not in the live region's warp set.
+    assert 0 not in world.region(mask, positions, start).warps
 
 
 def test_exit_gating_boulder_reports_proven_cut_for_gap_boulder():
@@ -150,44 +166,43 @@ def test_exit_gating_boulder_reports_proven_cut_for_gap_boulder():
     world = BoulderPlans().world(state)
     positions, mask = world.initial()
     start = world.start_node()
-    assert _gating(world=world, positions=positions, mask=mask, start=start, state=state)
+    assert _gating(world=world, positions=positions, mask=mask, start=start)
 
 
 def test_exit_gating_boulder_false_when_no_geometry():
     # No live region geometry (positions/mask/start unknown): unknown evidence must leave the
-    # warp legal.  The predate guard returns before ``_exit_tile`` so ``state`` is never reached.
-    state = _walled_state()
-    assert _gating(world=None, positions=None, mask=None, start=None, state=state) is False
-    assert _gating(world=None, positions=(), mask=0, start=(0, 0, 0), state=state) is False
+    # warp legal.  The predate guard returns before any region solve.
+    assert _gating(world=None, positions=None, mask=None, start=None) is False
+    assert _gating(world=None, positions=(), mask=0, start=(0, 0, 0)) is False
 
 
 def test_open_door_is_not_a_boulder_gate():
-    # The door tile is already reachable with the wall absent: not a boulder gate.
+    # The door is already reachable with the wall absent: warp 0 is in the live region's set.
     state = _walled_state(no_wall=True).model_copy(update={"objects": tuple()})
     world = BoulderPlans().world(state)
     positions, mask = world.initial()
     start = world.start_node()
-    live = {n[:2] for n in world.region(mask, positions, start).dist}
-    assert (9, 10) in live  # no wall: the door is reachable
-    assert _gating(world=world, positions=positions, mask=mask, start=start, state=state) is False
+    assert 0 in world.region(mask, positions, start).warps  # no wall: the warp is reachable
+    assert _gating(world=world, positions=positions, mask=mask, start=start) is False
 
 
 # --- Review's rejected case: a boulder NEAR the door, but NOT on its approach ----------
 def test_unrelated_nearby_boulder_does_not_reconnect_door():
-    """The exact #651 rejection: a boulder within view of the door but not blocking its only
-    approach must not demote.  The wall (not the boulder) is what keeps the door unreachable, so
-    clearing the boulder never reconnects the door tile."""
+    """A boulder within view of the door but not blocking its only approach must not demote.
+
+    The wall (not the boulder) is what keeps the door unreachable, so clearing the boulder never
+    brings warp 0 into the relaxed region's warp set.
+    """
     # wall fully sealed (no gap); a boulder sits on the player side, right beside the door's row
     state = _walled_state(wall_gap=(), side_pocket=(5, 10))
     world = BoulderPlans().world(state)
     positions, mask = world.initial()
     start = world.start_node()
-    # live: player side reachable; far side (door at 9,10) is walled off
-    live = {n[:2] for n in world.region(mask, positions, start).dist}
-    assert (9, 10) not in live
+    # live: warp 0 (the far-side door) is walled off
+    assert 0 not in world.region(mask, positions, start).warps
     # the boulder hugs the axis between the player's region and the door but the wall (not the
-    # boulder) is what keeps the door unreachable: clearing it must NOT prove a cut.
-    assert _gating(world=world, positions=positions, mask=mask, start=start, state=state) is False
+    # boulder) is what keeps the warp unreachable: clearing it must NOT prove a cut.
+    assert _gating(world=world, positions=positions, mask=mask, start=start) is False
 
 
 # --- Integration: boulder_options demotes the goal-serving warp end-to-end -------------
@@ -196,7 +211,7 @@ def test_integration_proven_gate_demotes_goal_warp(monkeypatch):
     world = BoulderPlans().world(state)
     positions, mask = world.initial()
     start = world.start_node()
-    assert _gating(world=world, positions=positions, mask=mask, start=start, state=state) is True
+    assert _gating(world=world, positions=positions, mask=mask, start=start) is True
     results = {Goal("warp", (0,)): NoPlan(goal=Goal("warp", (0,)), reason="unsolvable")}
     plans = SimpleNamespace(
         # boulder_options recomputes geometry itself through world.initial/start_node

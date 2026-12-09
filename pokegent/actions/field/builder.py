@@ -59,7 +59,7 @@ from pokegent.actions.field.surf.targets import movement_tiles
 from pokegent.actions.items import ItemCatalog, ItemOptionBuilder
 from pokegent.actions.menu.start_party.builder import _training_targets
 from pokegent.actions.team_review import team_review
-from pokegent.frozen import FrozenDict, FrozenMap
+from pokegent.frozen import FrozenDict
 from pokegent.games.gen3 import mechanics_ids as I
 from pokegent.games.gen3.firered.maps import map_constants as K
 from pokegent.games.gen3.firered.maps.map_boulders import puzzles
@@ -189,19 +189,22 @@ def _mark_teach_options_serving_objective(
 
 
 def _gated_exit_conditional_options(options) -> list[Option]:
-    """Upgrade a clearable field-move-gated ``warp``/``edge`` exit to a CONDITIONAL route exit.
+    """Attach ADVISORY prerequisite facts to a clearable gated ``warp``/``edge`` exit.
 
-    Follow-up to PR #648 (live-0677, One Island Kindle Road, WARP_PINGPONG): #648 stopped a map
-    whose only exit is gated by a CLEARABLE field obstacle (Rock Smash / Strength / Cut) from
-    being reported ``sealed:true``, and the legal ``smash:*`` option IS surfaced.  But the
-    un-gated exit itself was still built only as an UNSUPPORTED diagnostic (``reason =
-    needs_field_move``), so the child was handed the smash option with no explicit CONDITIONAL
-    route exit telling it the way out opens once the rocks clear.
+    Follow-up to PR #648 (a map whose only exit is gated by a CLEARABLE field obstacle - Rock
+    Smash / Strength / Cut): the map is not ``sealed`` and the legal ``smash:*`` option IS
+    surfaced, but the blocked exit itself stays an UNSUPPORTED ``needs_field_move`` diagnostic.
+    A blocked exit is not legal input today: CONDITIONAL means "input legal now, outcome
+    uncertain" (options.models.Legality), never a future prerequisite.  An unrelated breakable
+    obstacle cannot prove it clears *this* exit (sorting clearable moves cannot establish a
+    causal link to a specific door), so the exit must NOT be upgraded to a chooseable route and
+    no executor may be admitted before the obstacle is cleared.
 
     When a selectable (LEGAL/CONDITIONAL) clearable field-move obstacle option is present, each
-    such gated ``warp``/``edge`` exit becomes a real route exit and is offered as CONDITIONAL with
-    a typed reason naming the move to clear first.  No legality check loosened: the exit stays out
-    of the LEGAL set and the smash option remains the immediate action.
+    such gated ``warp``/``edge`` exit keeps its UNSUPPORTED legality but gains ADVISORY
+    target-specific facts naming the move to clear first.  The real clearing action remains the
+    immediate ``smash:*`` option; after the rocks clear, the next observe builds the normal typed
+    exit.
     """
 
     clearable_moves = {
@@ -219,7 +222,7 @@ def _gated_exit_conditional_options(options) -> list[Option]:
     if not clearable_moves:
         return []
     gate_reason = _typed_gate_reason(sorted(clearable_moves)[0])
-    limit = []
+    flagged = []
     for option in options:
         target = option.facts.get("target", {})
         if target.get("kind") not in ("warp", "edge"):
@@ -228,66 +231,45 @@ def _gated_exit_conditional_options(options) -> list[Option]:
             continue
         if option.facts.get("reason") != "needs_field_move":
             continue
-        executor_args = _exit_executor_args(target)
-        limit.append(
+        flagged.append(
             option.model_copy(
                 update={
-                    "legality": Legality.CONDITIONAL,
                     "description": (
                         (option.description or option.label)
-                        + f" Conditional: {gate_reason}."
+                        + f" Advisory: {gate_reason}."
                     ),
                     "facts": FrozenDict(
                         {
                             **dict(option.facts),
-                            "reason": "gated_clearable_exit",
+                            "reason": "needs_field_move",
+                            "prereq_move": sorted(clearable_moves),
                             "typed_reason": gate_reason,
                         }
                     ),
-                    "executor_ref": (
-                        ENTER_WARP if target.get("kind") == "warp" else TRAVEL_EDGE
-                    ),
-                    "executor_args": executor_args,
-                    "verb": option.verb or VERBS[target.get("kind")],
                 }
             )
         )
-    return limit
-
-
-def _exit_executor_args(target: dict[str, Any]) -> FrozenMap:
-    """Rebuild ``executor_args`` for a gated ``warp``/``edge`` from its target facts.
-
-    The gated exit was demoted by ``_unavailable`` which drops the args; the same facts
-    ``_target_facts`` kept (warp/dest/dest_warp, or direction/dest) let us restore them so the
-    upgraded CONDITIONAL exit is actually executable (kwargs mirror :meth:`_executor`).
-    """
-
-    if target.get("kind") == "warp":
-        dest = target.get("dest") or (-1, -1)
-        return FrozenDict(
-            {
-                "warp": target.get("warp"),
-                "dest_group": dest[0],
-                "dest_number": dest[1],
-                "dest_warp": target.get("dest_warp"),
-            }
-        )
-    dest = target.get("dest") or (-1, -1)
-    args = {
-        "heading": target.get("direction"),
-        "dest_group": dest[0],
-        "dest_number": dest[1],
-    }
-    if isinstance(target.get("seam_x"), int) and isinstance(target.get("seam_y"), int):
-        args["seam_x"] = target["seam_x"]
-        args["seam_y"] = target["seam_y"]
-    return FrozenDict(args)
+    return flagged
 
 
 def _typed_gate_reason(move: str) -> str:
     """Prose naming the field move the player must clear before the exit opens."""
     return f"clear the {move} rocks first"
+
+
+def _cut_approach_legal(nav: N.Navigator, search: N.Search) -> bool:
+    """The braille tile's approach is reachable right now (a plan exists to stand and face).
+
+    Only claim "missing Cut" when the door tiles are actually reachable: an unreachable
+    approach is a reachability blocker, not proof Cut is missing.  Absence of a plan (or a
+    plan-construction failure) is UNKNOWN, so this returns False and no diagnostic is emitted.
+    This is the reachable-approach gate of the merged #637 carrier path.
+    """
+    option_id = f"cut_door:{cut_door.RUIN_VALLEY_MAP[0]}:{cut_door.RUIN_VALLEY_MAP[1]}"
+    try:
+        return T.plan_target(nav, search, cut_door.target(option_id)) is not None
+    except Exception:
+        return False
 
 
 def _objective_order_key(option: Option, objective: object | None) -> tuple[int, int, str]:
@@ -1034,49 +1016,19 @@ class FieldBuilder:
         door_option = cut_door.offer(snap, state, nav, search)
         if door_option is not None:
             options.append(door_option)
-        elif (state.identity.group, state.identity.number) == cut_door.RUIN_VALLEY_MAP:
-            # Consolidated #636: only when the door is STILL closed AND Cut is genuinely missing
-            # (no carrier and/or no Cascade Badge). cut_door.offer() fails closed for many reasons
-            # (already-open door, unreadable flags, unreachable braille tile), so it is NOT enough
-            # to emit the diagnostic on offer()==None alone -- that would claim "missing Cut"
-            # against an already-open door. Mirror the boulder/surf missing_capability diagnostic
-            # so the decider sees a terminal reason and stops re-offering the #624 Strength loop.
-            _flags = snap.flags
-            _door_open = False
-            if _flags is not None:
-                try:
-                    _door_open = _flags.is_set(
-                        cut_door.FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE
-                    )
-                except KeyError:
-                    _door_open = False
-            if (not _door_open) and not field_capability(snap, "cut").available:
-                options.append(
-                    Option(
-                        id="cut_door:missing",
-                        label="Use Cut on the braille door",
-                        description=(
-                            "Not possible now: missing field move. This door opens with Cut; a "
-                            "party member must know Cut and you need the Cascade Badge. "
-                            "{render}".format(
-                                render=render_facts(
-                                    {"needs": {"move": "Cut", "badge": "Cascade"}}
-                                )
-                            )
-                        ),
-                        legality=Legality.UNAVAILABLE,
-                        facts={
-                            "missing_capability": "cut",
-                            "reason": "missing_capability",
-                            "needs": {"move": "Cut", "badge": "Cascade"},
-                            "field_move": "cut",
-                        },
-                    )
-                )
+        # consolidated #637 gate/carrier path with the P1 reachable-approach and objective gates
+        # below; see needs_cut.  no bespoke duplicate diagnostic is emitted here.
         cut_gate = cut_door.gate_closed(snap, state) and cut_door.serves_objective(
             resolved or objective
         )
         cut_step = door_option if cut_gate else None
+        # Only claim "missing Cut" when the door is provably the current blocker:
+        #  * the gate is closed AND the objective actually serves the Dotted Hole door
+        #    (a closed door elsewhere is UNKNOWN, not a proven missing capability),
+        #  * the flags were readable (gate_closed returns False on unreadable flags -> UNKNOWN).
+        # The "missing Cut" *diagnostic* additionally needs the braille approach reachable now
+        # (an unreachable approach is a reachability blocker, not proof Cut is missing); a
+        # chooseable teach lesson is an independent prep action and stays regardless.
         needs_cut = cut_gate and (
             not field_capability(snap, "cut").available or cut_door.carrier_slot(snap) is None
         )
@@ -1090,7 +1042,8 @@ class FieldBuilder:
                 snap, self.tables, menu_openable=menu_openable,
                 teaching_allowed="tm" not in (*ctx.forbid, *objective.forbid),
             )
-            options.append(cut_step)
+            if cut_step.chooseable or _cut_approach_legal(nav, search):
+                options.append(cut_step)
         # Icefall Cave 1F thin ice has no ROM warp row: the map-specific fall option
         # cracks the tile twice (or steps once onto a live cracked tile) to drop to B1F.
         options += thin_ice.offer(snap, state, nav, search)
@@ -1269,11 +1222,11 @@ class FieldBuilder:
             )
         options += blocked
         # Consolidated #649 (PR #648 follow-up): a clearable field-move-gated exit (Rock Smash /
-        # Strength / Cut clearing the road out) is a real route exit, not just a blocked
-        # diagnostic.  Upgrade the UNSUPPORTED ``needs_field_move`` warp/edge to a CONDITIONAL exit
-        # with a typed reason naming the move to clear first, so the child leaves once the rocks
-        # clear (live-0677 Kindle Road WARP_PINGPONG).  Ids are preserved; only the
-        # legality/facts change.
+        # Strength / Cut clearing the road out) is a real route exit, not just a blocked diagnostic.
+        # The UNSUPPORTED ``needs_field_move`` warp/edge stays NON-chooseable (a blocked exit is not
+        # legal input today) but gains ADVISORY facts naming the move to clear first; the child
+        # takes the legal ``smash:*`` clearing action, re-observes, and gets the normal typed
+        # exit. Ids are preserved; only advisory facts are added - no executor before clearing.
         gated_exits = _gated_exit_conditional_options(options)
         if gated_exits:
             upgraded_ids = {o.id for o in gated_exits}

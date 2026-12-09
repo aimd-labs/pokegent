@@ -175,72 +175,55 @@ def _objective_target_xy(
     return (obj.x, obj.y) if obj is not None else None
 
 
-def _exit_tile(goal: Goal, state: MapState, options: list[Option]) -> Tile2 | None:
-    """The overworld tile of the exit ``goal`` (a step-warp door / edge), or ``None`` when unknown.
-
-    A warp option only carries its door tile when the builder emitted it (``facts["target"]["x"]``
-    / ``["y"]``, resolved from the warp event).  When we cannot locate the exact exit we must NOT
-    claim its gate is a proven boulder gate: absence is unknown evidence, not proof.
-    """
-    ident = state.identity
-    if goal.kind == "warp":
-        oid = f"warp:{ident.group}:{ident.number}:{goal.key[0]}"
-    elif goal.kind == "edge":
-        conn = next((c for c in state.connections if c.direction == goal.key[0]), None)
-        oid = f"edge:{goal.key[0]}:{conn.dest_group}:{conn.dest_number}" if conn else ""
-    else:
-        return None
-    for o in options:
-        if o.id != oid:
-            continue
-        t = o.facts.get("target", {})
-        if isinstance(t, dict) and "x" in t and "y" in t:
-            try:
-                return (int(t["x"]), int(t["y"]))
-            except (TypeError, ValueError):
-                return None
-    return None
-
-
 def _exit_gating_boulder(
     goal: Goal,
-    state: MapState,
     world: Any,
     positions: tuple[int, ...] | None,
     mask: int | None,
     start: Any,
-    options: list[Option],
 ) -> bool:
-    """Whether ``goal`` is a *proven* boulder gate, proven by real solver geometry.
+    """Whether ``goal`` is a *proven* boulder gate, proven by the solver's own typed predicate.
 
-    ``NoPlan(reason="unsolvable")`` is NOT by itself proof that the gate is a boulder puzzle: an
-    open step-warp, a Cut-only door, or an unrelated displaced boulder can all return the same
-    verdict from the solver.  So this is a relaxed-route proof: we re-run the live region with one
-    boulder taken out of the way (its ``positions`` entry set absent) and ask whether the *exact*
-    exit tile then becomes reachable.  Clearing exactly the boulder that stands between the
-    player's walkable region and this one door is the only thing that reconnects it; clearing an
-    unrelated boulder (an elevation / impassable-separated pocket, or a side boulder not on the
-    approach) changes nothing and the predicate stays False.  Absence of such a provable single
-    cut is unknown/conflicting evidence, so the warp must stay legal (preserve independently
-    verified legal exits).  A fake world without geometry returns False.
+    ``NoPlan(reason="unsolvable")`` is NOT by itself proof that the gate is a boulder puzzle:
+    an open step-warp, a Cut-only door, or an unrelated displaced boulder can all return the
+    same verdict from the solver.  So this is a relaxed-route proof using the SAME typed exit
+    predicate the solver's ``_reach_goal`` uses -- ``goal.key[0] in region.warps`` for a warp
+    and ``goal.key[0] in region.edges`` for an edge -- NOT a counterfactual door pixel in the
+    walkable ``dist`` set.  A door is entered from the adjacent stand/facing tile, and
+    directional (arrow/stairs) and step triggers have distinct semantics, so only the warp/edge
+    id membership the planner itself tests is the correct predicate to compare.
+
+    We re-run the live region with one boulder absent (its ``positions`` entry set ``-1``) and
+    ask whether the typed predicate flips from false to true.  Clearing exactly the boulder that
+    reconnects this one exit id is the only thing that reconnects it; clearing an unrelated
+    boulder (an elevation / impassable-separated pocket, or a side boulder not on the approach)
+    cannot make ``goal.key[0]`` enter the region's warp/edge set, so the predicate stays false.
+    Absence of such a provable single cut is unknown/conflicting evidence, so the exit stays
+    legal (preserve independently verified legal exits).  A fake world without solver geometry
+    (no ``.warps``/``.edges``) returns False.  The extra region work is bounded: at most one
+    region solve per non-hidden boulder slot, never a fresh plan.
     """
-    if goal.kind not in ("warp", "edge"):
+    if goal.kind == "warp":
+        def reached(r) -> bool:
+            return goal.key[0] in r.warps
+    elif goal.kind == "edge":
+        def reached(r) -> bool:
+            return goal.key[0] in r.edges
+    else:
         return False
     if world is None or positions is None or mask is None or start is None:
         return False  # no region geometry -> evidence unknown, not proven
-    tile = _exit_tile(goal, state, options)
-    if tile is None:
-        return False  # exact door tile unknown -> cannot prove a target-specific cut
-    live = {n[:2] for n in world.region(mask, positions, start).dist}
-    if tile in live:
-        return False  # the exit is already reachable: not a boulder gate
-    for i, pos in enumerate(positions):
-        if pos < 0:
-            continue  # hidden / fallen: nothing on this slot to move out of the way
-        cleared = positions[:i] + (-1,) + positions[i + 1 :]
-        relaxed = {n[:2] for n in world.region(mask, cleared, start).dist}
-        if tile in relaxed:
-            return True  # taking this one boulder off the only path reconnects this exact door
+    try:
+        if reached(world.region(mask, positions, start)):
+            return False  # the exit is already reachable: not a boulder gate
+        for i, pos in enumerate(positions):
+            if pos < 0:
+                continue  # hidden / fallen: nothing on this slot to move out of the way
+            cleared = positions[:i] + (-1,) + positions[i + 1 :]
+            if reached(world.region(mask, cleared, start)):
+                return True  # taking this one boulder off the only path reconnects this exit
+    except (AttributeError, TypeError, KeyError, IndexError):
+        return False  # fake world without geometry: evidence unknown, not proven
     return False
 
 
@@ -382,7 +365,7 @@ def boulder_options(
             if (
                 result.reason == "unsolvable"
                 and _warp_serves_cross_map_goal(goal, options, state, objective)
-                and _exit_gating_boulder(goal, state, world, positions, mask, start, options)
+                and _exit_gating_boulder(goal, world, positions, mask, start)
             ):
                 _demote_warp_on_unsolvable_gate(goal, options, state, capability, objective)
             if reason in ("unsolvable", "search_bound") and _serves(
