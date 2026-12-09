@@ -413,3 +413,34 @@ def test_registry_binds_goal_revision_from_the_frame_build_context():
         "dec-2",
     )
     assert unknown is not None and unknown.goal_revision is None
+
+
+def test_registry_binds_restore_epoch_from_the_emulator_observation():
+    class Builder:
+        def build(self, ctx):
+            return FrameDraft(
+                options=(_option("sign"),),
+                state_fingerprint=fingerprint("field.free"),
+            )
+
+    registry = BuilderRegistry()
+    registry.register_scenes(("field.free",), Builder())
+    scene = SimpleNamespace(scene_id="field.free", confidence=1.0)
+    observed = registry.build(
+        BuildContext(
+            snapshot=SimpleNamespace(
+                run_id="synthetic", snapshot_seq=12, emulator_frame=11
+            ),
+            scene=scene,
+        ),
+        "dec-1",
+    )
+    assert observed is not None and observed.restore_epoch == 1
+    unknown = registry.build(
+        BuildContext(
+            snapshot=SimpleNamespace(run_id="synthetic", snapshot_seq=12),
+            scene=scene,
+        ),
+        "dec-2",
+    )
+    assert unknown is not None and unknown.restore_epoch is None

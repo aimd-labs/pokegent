@@ -68,6 +68,9 @@ class Evidence:
     fresh: Optional[bool] = None
     max_age_s: float = MAX_AGE_S
     age_s: Optional[float] = None
+    #: The capture boundary's monotonic timestamp. ``usable()`` re-evaluates age against it at
+    #: serving time; a frozen ``fresh`` flag alone must never keep an old image usable.
+    captured_at: Optional[float] = field(default=None, repr=False)
     context: Mapping[str, Any] = field(default_factory=dict)
     png: Optional[bytes] = field(default=None, repr=False)
 
@@ -76,8 +79,20 @@ class Evidence:
         return SCHEMA_VERSION
 
     def usable(self) -> bool:
-        """True only when this record may be used as evidence for the bound decision."""
-        return self.association == MATCH and self.fresh is True and bool(self.png)
+        """True only when this record may be used as evidence *now*.
+
+        Freshness is an age property, not a fact frozen at bind time: a cached record can become
+        stale while it waits to be served. Unknown or negative age fails closed.
+        """
+        if self.association != MATCH or self.fresh is not True or not self.png:
+            return False
+        if self.captured_at is None:
+            return False
+        try:
+            age = time.monotonic() - float(self.captured_at)
+        except Exception:
+            return False
+        return 0.0 <= age <= self.max_age_s
 
     def png_sha256(self) -> Optional[str]:
         return None if not self.png else hashlib.sha256(self.png).hexdigest()
@@ -291,9 +306,14 @@ def bind_evidence(
             restore_epoch=epoch,
             **base,
         )
-    # The decision's own snapshot sequence must be the one the capture proves; otherwise the
-    # image belongs to an older state and is refused rather than attached.
-    if pair.snapshot.seq != snapshot_seq:
+    # The decision's own snapshot sequence must be the one the capture proves. The canonical
+    # gen3 sequence is ``emulator frame + restore epoch`` (not the snapshot's own ``seq`` field,
+    # which is a reader convention); both halves of the pair must state the same boundary.
+    if (
+        pair.snapshot.frame != pair.screen.frame
+        or pair.snapshot.load_epoch != pair.screen.load_epoch
+        or pair.snapshot.frame + pair.snapshot.load_epoch != snapshot_seq
+    ):
         return Evidence(
             association=MISMATCH, reason="snapshot_changed", restore_epoch=epoch, **base
         )
@@ -327,6 +347,7 @@ def bind_evidence(
         fresh=fresh,
         context=_bounded_context(pair.snapshot),
         age_s=None if age is None else round(age, 3),
+        captured_at=pair.snapshot.taken_at,
         png=png,
         **base,
     )

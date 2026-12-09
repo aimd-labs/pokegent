@@ -221,6 +221,14 @@ class BuilderRegistry:
         forbidden_hidden = tuple(
             option for option in forbidden_hidden if option.id not in diagnostic_ids
         )
+        emulator_frame = getattr(ctx.snapshot, "emulator_frame", None)
+        restore_epoch = (
+            ctx.snapshot.snapshot_seq - emulator_frame
+            if type(emulator_frame) is int
+            and emulator_frame >= 0
+            and ctx.snapshot.snapshot_seq >= emulator_frame
+            else None
+        )
         return DecisionFrame.from_options(
             (*options, *forbidden_hidden),
             decision_id=decision_id,
@@ -231,6 +239,7 @@ class BuilderRegistry:
             state_fingerprint=draft.state_fingerprint,
             goal_id=ctx.goal_id,
             goal_revision=ctx.goal_revision,
+            restore_epoch=restore_epoch,
             deadline_ms=draft.deadline_ms,
             context=context,
             all_options=all_options,

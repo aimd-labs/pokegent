@@ -101,8 +101,9 @@ def identity(**overrides):
     base = {
         "decision_id": "dec-1",
         "run_id": "run-synthetic",
-        "snapshot_seq": 12,
+        "snapshot_seq": 11,
         "state_fingerprint": FINGERPRINT,
+        "restore_epoch": 0,
     }
     base.update(overrides)
     return base
@@ -152,7 +153,7 @@ def test_same_frame_pair_is_bound_with_typed_ram_context_and_bounded_identity():
     assert evidence.association == MATCH and evidence.fresh is True
     assert evidence.usable()
     assert (evidence.emulator_frame, evidence.restore_epoch) == (11, 0)
-    assert evidence.decision_id == "dec-1" and evidence.snapshot_seq == 12
+    assert evidence.decision_id == "dec-1" and evidence.snapshot_seq == 11
     assert evidence.context["ram"] == "unknown"  # an atomic snapshot proves no typed game facts
     public = evidence.public()
     assert public["association"] == MATCH and public["png"]["bytes"] == len(evidence.png)
@@ -225,8 +226,20 @@ def bridge(*, source=None, frame=None):
     instance = ExternalDecider.__new__(ExternalDecider)
     instance._capture_source = source
     instance._frame = frame
+    instance._capture_identity = (
+        frame.get(_CAPTURE_IDENTITY_KEY) if isinstance(frame, dict) else None
+    )
     instance._condition = threading.Condition()
     return instance
+
+
+def publish(instance, frame):
+    """Publish a frame and its independent identity as ``_wait_for_choice`` does."""
+    instance._frame = frame
+    instance._capture_identity = (
+        frame.get(_CAPTURE_IDENTITY_KEY) if isinstance(frame, dict) else None
+    )
+    return frame
 
 
 def served(**overrides):
@@ -254,7 +267,8 @@ def test_capture_endpoint_binds_pixels_to_the_pending_decision_and_not_to_a_late
     assert source.reads == 1
     # A second decision rebinds to the same backend state only while it is still the same state;
     # an identity the capture cannot prove is refused instead of served.
-    instance._frame = served(snapshot_seq=13, state_fingerprint="sha256:" + "1" * 64)
+    later = served(snapshot_seq=12, state_fingerprint="sha256:" + "1" * 64)
+    publish(instance, later)
     code, body, mime = instance.capture_response(instance._frame)
     assert (code, mime) == (409, "application/json")
     assert body["association"] == MISMATCH and body["reason"] == "snapshot_changed"
@@ -283,6 +297,35 @@ def test_capture_endpoint_reports_refusal_as_json_and_keeps_the_default_payload_
     result.pop(_CAPTURE_IDENTITY_KEY)
     result.pop(_SERVED_DIAGNOSTICS_KEY)
     assert set(result) == {"frame_id"}
+
+
+def test_capture_response_rejects_a_same_sequence_identity_not_published_by_the_server():
+    source = Source(pair(11, taken_at=time.monotonic()))
+    # The caller copy changes only run/fingerprint; the snapshot sequence is still 11.
+    forged = served(run_id="run-forged", state_fingerprint="sha256:" + "9" * 64)
+    instance = bridge(source=source, frame=forged)
+    # The server's independent observation identity is the original one, never the caller copy.
+    instance._capture_identity = identity()
+    code, body, mime = instance.capture_response(instance._frame, png=True)
+    assert (code, body, mime) == (
+        409, {"error": "pending decision identity changed"}, "application/json"
+    )
+    assert source.reads == 0
+
+
+def test_expired_cached_image_is_not_served_even_though_it_was_fresh_when_bound():
+    evidence = bind_evidence(
+        pair(11, taken_at=time.monotonic()), **identity(), max_age_s=0.01
+    )
+    assert evidence.association == MATCH and evidence.fresh is True
+    time.sleep(0.03)
+    # ``fresh`` is still frozen True, but age at serving time has made the record unusable.
+    assert evidence.fresh is True and not evidence.usable()
+    source = Source(pair(11, taken_at=time.monotonic()))
+    instance = bridge(source=source, frame=served())
+    code, body, mime = instance.capture_response(instance._frame, png=True, evidence=evidence)
+    assert (code, mime) == (409, "application/json")
+    assert body["association"] == MATCH and source.reads == 0
 
 
 def test_capture_response_validates_scale_before_reading_the_backend():
@@ -321,7 +364,7 @@ def request_for(instance, replies, *, path="/capture", host="127.0.0.1:19770"):
 def test_handler_serves_the_bound_png_and_the_identity_record():
     source = Source(pair(11, taken_at=time.monotonic()))
     instance = bridge(source=source)
-    instance._frame = served()
+    publish(instance, served())
     handler = instance._handler()
     identity_replies = Replies()
     handler.do_GET(request_for(instance, identity_replies))
@@ -337,12 +380,12 @@ def test_handler_serves_the_bound_png_and_the_identity_record():
 def test_handler_refuses_a_foreign_origin_and_an_unbound_decision_without_reading():
     source = Source(pair(11, taken_at=time.monotonic()))
     instance = bridge(source=source)
-    instance._frame = served()
+    publish(instance, served())
     handler = instance._handler()
     foreign = Replies()
     handler.do_GET(request_for(instance, foreign, host="elsewhere.invalid"))
     assert foreign.items[0][0] == 403 and source.reads == 0
-    instance._frame = None
+    publish(instance, None)
     idle = Replies()
     handler.do_GET(request_for(instance, idle))
     assert idle.items[0][0] == 409 and source.reads == 0
@@ -351,7 +394,7 @@ def test_handler_refuses_a_foreign_origin_and_an_unbound_decision_without_readin
 def test_handler_refuses_a_superseded_decision_and_serves_the_current_one():
     source = Source(pair(11, taken_at=time.monotonic()))
     instance = bridge(source=source)
-    instance._frame = served()
+    publish(instance, served())
     handler = instance._handler()
     old = Replies()
     handler.do_GET(request_for(instance, old, path="/capture?decision=dec-0"))

@@ -68,7 +68,26 @@ def _capture_identity(frame: DecisionFrame) -> dict[str, Any]:
         "state_fingerprint": frame.state_fingerprint,
         "goal_id": frame.goal_id,
         "goal_revision": frame.goal_revision,
+        "restore_epoch": frame.restore_epoch,
     }
+
+
+def _evidence_matches_identity(evidence: Any, identity: Mapping[str, Any]) -> bool:
+    """Whether a cached capture still describes the currently published observation."""
+    objective = getattr(evidence, "objective", None) or {}
+    expected_epoch = identity.get("restore_epoch")
+    return (
+        getattr(evidence, "decision_id", None) == identity.get("decision_id")
+        and (getattr(evidence, "run_id", "") or "") == (identity.get("run_id") or "")
+        and getattr(evidence, "snapshot_seq", None) == identity.get("snapshot_seq")
+        and getattr(evidence, "state_fingerprint", "") == identity.get("state_fingerprint")
+        and (
+            expected_epoch is None
+            or getattr(evidence, "restore_epoch", None) == expected_epoch
+        )
+        and objective.get("id") == identity.get("goal_id")
+        and objective.get("revision") == identity.get("goal_revision")
+    )
 
 
 def _filtered_reason(option: Any) -> str:
@@ -264,7 +283,9 @@ class ExternalDecider:
         self._diagnosis_served_at: float | None = None
         self._diagnosis_advisory: Any = None
         self._diagnosis_evidence: Any = None
-        self._diagnosis_restore_epoch: int | None = None
+        #: The identity of the currently published frame, set with ``_frame`` under the
+        #: condition. A caller's pending copy is never trusted as capture identity by itself.
+        self._capture_identity: dict[str, Any] | None = None
         self._planning_lock = threading.RLock()
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -586,6 +607,7 @@ class ExternalDecider:
                 {"id": option_id, "criterion": criterion}
                 for option_id, criterion in payload["criteria"].items()
             ]
+            capture_identity = _capture_identity(frame)
             served_frame = {
                 "frame_id": frame_id,
                 "scene": payload["state"].get("scene"),
@@ -598,7 +620,7 @@ class ExternalDecider:
                 _SERVED_DIAGNOSTICS_KEY: served_diagnostics(frame),
                 # Private identity for the optional bound-capture endpoint (#619): never part of
                 # the served frame and never of the provider payload.
-                _CAPTURE_IDENTITY_KEY: _capture_identity(frame),
+                _CAPTURE_IDENTITY_KEY: capture_identity,
             }
             if frame.all_options:
                 all_frame = frame.model_copy(
@@ -650,19 +672,19 @@ class ExternalDecider:
                 served_frame["handoff"] = _handoff_record(
                     served_frame, frame, handoff, deadline, time.monotonic()
                 )
-            self._diagnosis_restore_epoch = None
             diagnosis_request, diagnosis_served_at = prepare_request(
                 diagnosis, frame, frame_id, feedback=self._feedback
             )
             diagnosis_evidence = None
             if diagnosis_request is not None:
                 diagnosis_request, diagnosis_evidence = self._bind_diagnosis_capture(
-                    diagnosis_request, frame
+                    diagnosis_request, frame, capture_identity
                 )
                 served_frame["diagnosis"] = diagnosis_request.model_dump(mode="json")
                 if diagnosis_evidence is not None:
                     served_frame[_DIAGNOSIS_EVIDENCE_KEY] = diagnosis_evidence
             self._frame = served_frame
+            self._capture_identity = capture_identity
             self._interrupt_requested.clear()
             self._macro_running = False
             self._choice = None
@@ -688,12 +710,14 @@ class ExternalDecider:
                     self._decision_valid is not None and not self._decision_valid()
                 ):
                     self._frame = None
+                    self._capture_identity = None
                     self._status = "running"
                     self._interruptible_wait = False
                     self._condition.notify_all()
                     raise StaleDecision("observable state changed during decision idle")
                 if self._stop_requested.is_set():
                     self._frame = None
+                    self._capture_identity = None
                     self._status = "stopped"
                     self._stop_reason = (
                         "external choice interrupted"
@@ -708,12 +732,14 @@ class ExternalDecider:
                     if default is not None:
                         self._status = "running"
                         self._frame = None
+                        self._capture_identity = None
                         self._interruptible_wait = False
                         self._condition.notify_all()
                         return default
                     self._status = "safe_pause"
                     self._stop_reason = "external choice timed out"
                     self._frame = None
+                    self._capture_identity = None
                     self._interruptible_wait = False
                     self._condition.notify_all()
                     if handoff_timeout:
@@ -767,6 +793,9 @@ class ExternalDecider:
                     )
                     if still_waiting:
                         frame = updated
+                        capture_identity = _capture_identity(frame)
+                        self._capture_identity = capture_identity
+                        self._frame[_CAPTURE_IDENTITY_KEY] = capture_identity
                         self._sequence += 1
                         self._frame["frame_id"] = f"external-{self._sequence}"
                         self._frame["objective"] = updated_payload["state"].get("objective")
@@ -795,7 +824,9 @@ class ExternalDecider:
                         diagnosis_evidence = None
                         if diagnosis_request is not None:
                             diagnosis_request, diagnosis_evidence = (
-                                self._bind_diagnosis_capture(diagnosis_request, frame)
+                                self._bind_diagnosis_capture(
+                                    diagnosis_request, frame, capture_identity
+                                )
                             )
                             self._frame["diagnosis"] = diagnosis_request.model_dump(
                                 mode="json"
@@ -827,12 +858,12 @@ class ExternalDecider:
             self._agent_choice_pending = True
             self._has_external_decision = True
             self._frame = None
+            self._capture_identity = None
             self._diagnosis_request = None
             self._diagnosis_frame = None
             self._diagnosis_served_at = None
             self._diagnosis_advisory = None
             self._diagnosis_evidence = None
-            self._diagnosis_restore_epoch = None
             self._status = "running"
             self._interruptible_wait = False
             return ChoiceResult(
@@ -874,13 +905,13 @@ class ExternalDecider:
             self._agent_choice_pending = False
             self._autoplay_pending = None
             self._frame = None
+            self._capture_identity = None
             self._choice = None
             self._diagnosis_request = None
             self._diagnosis_frame = None
             self._diagnosis_served_at = None
             self._diagnosis_advisory = None
             self._diagnosis_evidence = None
-            self._diagnosis_restore_epoch = None
             self._interruptible_wait = False
             self._status = "running"
             self._condition.notify_all()
@@ -1004,12 +1035,18 @@ class ExternalDecider:
             diagnosis=diagnosis,
         )
 
-    def _bind_diagnosis_capture(self, request: Any, frame: DecisionFrame) -> tuple[Any, Any]:
-        """Attach one #619-bound image to a diagnosis request, or keep it text-only."""
+    def _bind_diagnosis_capture(
+        self, request: Any, frame: DecisionFrame, identity: Mapping[str, Any]
+    ) -> tuple[Any, Any]:
+        """Attach one #619-bound image to a diagnosis request, or keep it text-only.
+
+        ``identity`` is the snapshot/actor epoch/objective identity bound when this observation
+        was published. The capture must prove that same boundary; a later capture is never used
+        to restamp the identity.
+        """
         source = self._capture_source
         if source is None:
             return request, None
-        identity = _capture_identity(frame)
         goal_id, goal_revision = identity.get("goal_id"), identity.get("goal_revision")
         objective = (
             None
@@ -1023,15 +1060,17 @@ class ExternalDecider:
                 run_id=str(identity.get("run_id") or ""),
                 snapshot_seq=int(identity["snapshot_seq"]),
                 state_fingerprint=str(identity.get("state_fingerprint") or ""),
-                restore_epoch=self._diagnosis_restore_epoch,
+                restore_epoch=identity.get("restore_epoch"),
                 objective=objective,
+                # The observation identity is what the capture is required to prove. Passing the
+                # decision objective here as well would merely copy the caller's claim.
+                proven_objective=objective,
             )
         except Exception:
             return request, None
         bound = with_image_evidence(request, evidence)
         if bound.image is None:
             return request, None
-        self._diagnosis_restore_epoch = evidence.restore_epoch
         return bound, evidence
 
     def capture_response(
@@ -1052,10 +1091,20 @@ class ExternalDecider:
         """
         if type(scale) is not int or not 1 <= scale <= 4:
             return 400, {"error": "scale must be an integer from 1 to 4"}, "application/json"
+        identity = pending.get(_CAPTURE_IDENTITY_KEY)
+        if not isinstance(identity, Mapping):
+            return 409, {"error": "this decision has no capture identity"}, "application/json"
+        # Compare the caller's copy with the identity published by this server at the observation
+        # boundary. A caller-supplied (or mutated) run id/fingerprint is never trusted as identity,
+        # even when its snapshot sequence happens to be unchanged.
+        published = self._capture_identity
+        if published is None or dict(identity) != published:
+            return 409, {"error": "pending decision identity changed"}, "application/json"
         if evidence is not None:
             # The diagnosis request already bound this exact image at serve time. Serve those
-            # bytes rather than taking a second capture that could belong to a later instant.
-            if not evidence.usable():
+            # bytes rather than taking a second capture that could belong to a later instant, but
+            # re-check identity and age now: both can change while the image waits to be served.
+            if not evidence.usable() or not _evidence_matches_identity(evidence, identity):
                 return 409, evidence.public(), "application/json"
             evidence = evidence.scaled(scale) if png else evidence
             if png:
@@ -1064,12 +1113,9 @@ class ExternalDecider:
         source = self._capture_source
         if source is None:
             return 503, {"error": "image evidence is unavailable"}, "application/json"
-        identity = pending.get(_CAPTURE_IDENTITY_KEY)
-        if not isinstance(identity, Mapping):
-            return 409, {"error": "this decision has no capture identity"}, "application/json"
         goal_id, goal_revision = identity.get("goal_id"), identity.get("goal_revision")
-        # The decision's own objective. The capture proves no typed game fact, so nothing about the
-        # proven objective is filled in here: an unknown stays unknown.
+        # The decision's own objective, proven by the observation identity. The capture proves no
+        # typed game fact, so nothing about the proven objective is invented.
         objective = None if goal_id is None or type(goal_revision) is not int else (
             str(goal_id), goal_revision)
         evidence = bind_evidence(
@@ -1078,7 +1124,9 @@ class ExternalDecider:
             run_id=str(identity.get("run_id") or ""),
             snapshot_seq=int(identity["snapshot_seq"]),
             state_fingerprint=str(identity.get("state_fingerprint") or ""),
+            restore_epoch=identity.get("restore_epoch"),
             objective=objective,
+            proven_objective=objective,
         )
         evidence = evidence.scaled(scale) if png else evidence
         if not evidence.usable():
@@ -1236,7 +1284,6 @@ class ExternalDecider:
             self._diagnosis_served_at = None
             self._diagnosis_advisory = None
             self._diagnosis_evidence = None
-            self._diagnosis_restore_epoch = None
             self._condition.notify_all()
             return {
                 "accepted": True,

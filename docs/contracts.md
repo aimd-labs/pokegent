@@ -610,11 +610,18 @@ advances no frame, writes no input and is never a second writer. A backend witho
 one that fails, or one whose two halves disagree on frame counter or restore epoch yields no pair;
 identity is reported unknown, never invented.
 
+The decision identity is bound when its frame is published, not recaptured when evidence is
+requested: snapshot sequence (the canonical gen3 `emulator frame + restore epoch`, not the
+snapshot's own reader `seq`), restore epoch, state fingerprint and objective id/revision are
+fixed at that observation boundary. A caller-supplied run id/fingerprint is never trusted as
+identity by itself.
+
 `bind_evidence()` associates a pair with a decision's identity and reports exactly one
 association: `match` (same snapshot sequence, restore epoch and objective, fresh within
 `max_age_s`), `stale` (`capture_too_old`), `mismatch` (`restore_epoch_changed`,
 `objective_changed` or `snapshot_changed`), or `unavailable` (`no_coherent_pair`,
-`encode_failed`). The record (`Evidence.public()`) is JSON-safe identity only: schema
+`encode_failed`). Freshness is re-evaluated against `max_age_s` whenever cached evidence is
+served, not frozen at bind time. The record (`Evidence.public()`) is JSON-safe identity only: schema
 `capture-evidence/1`, decision id/run id, snapshot sequence, state fingerprint, objective id and
 revision, the capture's own emulator frame and restore epoch, `fresh`/`age_s`/`max_age_s`, a
 bounded known/unknown RAM context (values that are `"unknown"` stay unknown; nothing is filled in
@@ -624,7 +631,8 @@ written to disk, persisted in run output or logged.
 
 The optional `GET /capture` route serves the record, or `?png=1` the bound image, and refuses with
 `409`/`503` (no image) when the decision has no capture identity, has been superseded
-(`?decision=`), the evidence is not a match, or the backend cannot supply it. `/screenshot`,
+(`?decision=`), the cached record no longer matches the published identity or age, the evidence is
+not a match, or the backend cannot supply it. `/screenshot`,
 `/frame`, `/briefing`, the choice SDK and the provider payload are unchanged; text-only clients
 keep the existing contract. No ROM, save, native backend, network or provider dependency is
 involved.
@@ -636,8 +644,9 @@ inventing a second image source. When a hybrid handoff carries a diagnosis reque
 attempts one `capture_pair()`/`bind_evidence()` binding for that exact decision and attaches the
 result as `image_evidence/1` only when the record is `match` and fresh. The request image carries
 the capture digest, dimensions, emulator frame, restore epoch, decision id, run id, snapshot
-sequence and state fingerprint. A stale, mismatched, unavailable or unsupported capture yields
-`image: null` and a text-only request; nothing is inferred from the decision.
+sequence and state fingerprint. A stale, mismatched, unavailable or unsupported capture, or one
+whose proven objective id/revision differs from the request's, yields `image: null` and a
+text-only request; nothing is inferred from the decision.
 
 The advisory `POST /diagnose` must echo the current frame id, decision id, snapshot sequence,
 state fingerprint and, when the request carried an image, its sha256 digest. It remains

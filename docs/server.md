@@ -139,14 +139,16 @@ curl -H 'Host: 127.0.0.1:19760' 'http://127.0.0.1:19760/capture?png=1&scale=2&de
 
 The JSON record carries the schema `capture-evidence/1`, an `association` of `match`, `stale`,
 `mismatch` or `unavailable`, the decision identity it was bound to (`decision_id`, `run_id`,
-`snapshot_seq`, `state_fingerprint`, objective id/revision), the capture's own `emulator_frame` and
+`snapshot_seq`, `state_fingerprint`, objective id/revision, all bound at frame publication), the
+capture's own `emulator_frame` and
 `restore_epoch`, its `fresh` flag with `age_s` and `max_age_s`, a bounded known/unknown RAM
 context, and a `png` digest (sha256, byte length, width, height). Pixels are served only for a
 `match`, only on request, and only to the loopback same-origin client; nothing is written to disk,
 persisted in run output, or sent anywhere else. A stale, mismatched, missing, unsupported or
 interrupted capture returns `409` or `503` with the reason and no image, and `?decision=` refuses a
 request whose decision has been superseded. When an opt-in visual diagnosis request has already
-bound a capture image, `/capture` serves that same image instead of reading a second instant.
+bound a capture image, `/capture` serves that same image instead of reading a second instant,
+but only after re-checking it against the current published identity and freshness.
 `/screenshot`, `/frame` and the default provider payload are unchanged.
 
 ## System One and hybrid modes

@@ -363,6 +363,7 @@ def with_image_evidence(request: DiagnosisRequest, evidence: Any) -> DiagnosisRe
     try:
         if not evidence.usable():
             return request
+        objective = evidence.objective or {}
         if (
             evidence.decision_id != request.decision_id
             or evidence.snapshot_seq != request.snapshot_seq
@@ -370,6 +371,8 @@ def with_image_evidence(request: DiagnosisRequest, evidence: Any) -> DiagnosisRe
             or (
                 request.run_id is not None and evidence.run_id and evidence.run_id != request.run_id
             )
+            or objective.get("id") != request.goal_id
+            or objective.get("revision") != request.goal_revision
         ):
             return request
         public = evidence.public()
@@ -491,6 +494,13 @@ def prepare_request(
             request.decision_id != frame.decision_id
             or request.snapshot_seq != frame.snapshot_seq
             or request.state_fingerprint != frame.state_fingerprint
+            or request.goal_id != frame.goal_id
+            or request.goal_revision != frame.goal_revision
+            or (
+                request.run_id is not None
+                and frame.run_id
+                and request.run_id != frame.run_id
+            )
         ):
             return None, 0.0
         return with_frame_id(request, frame_id, feedback=feedback), (

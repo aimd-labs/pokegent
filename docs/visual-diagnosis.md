@@ -71,14 +71,16 @@ present, the already-served frame gains one top-level `diagnosis` object:
 ```
 
 `image` is present only when the same read-only capture seam as `GET /capture` proves a coherent pair
-for this exact decision, snapshot, state fingerprint and run. The record names the image digest,
-dimensions, emulator frame, restore epoch and binding. A stale capture, a changed snapshot or
+for this exact decision, snapshot, state fingerprint, objective revision and run. The record names
+the image digest, dimensions, emulator frame, restore epoch and binding. A stale capture, a changed
+snapshot, a re-scoped objective or
 restore epoch, an unsupported backend or a missing pair leaves `image` as `null`; the request then
 stays text-only. The normal `/screenshot` endpoint remains a request-time observation: a fresh
 screenshot by itself is not decision-bound evidence and cannot be echoed as one.
 
 When `image` is present, `GET /capture?png=1` serves those same bound bytes rather than taking a
-second capture that could belong to a later instant. The existing `?decision=` and scale rules are
+second capture that could belong to a later instant, after re-checking that record against the
+current published identity and age. The existing `?decision=` and scale rules are
 unchanged.
 
 `recent_actions` contains at most six compact action/outcome rows from the existing feedback.
