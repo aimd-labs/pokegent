@@ -143,6 +143,18 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
     the run SAFE_PAUSEs regardless of the sink answer, CONTINUE or STOP included (a terminal
     verdict never becomes `RunStatus.STOPPED`). Transient `STALE_CODES` (incl. `E_SCENE_BUSY`)
     and `E_POSTCONDITION_NOT_MET` keep their existing counters, keys and shapes.
+    Additive (#133): every bounded no-progress verdict carries a typed `recovery_reason` in its
+    `progress.stuck` details, escalation details and `summary.stop_details`: `map_cycle` for the
+    verified loop guards (`decision_limit`, `option_loop`, `alternating_without_progress`,
+    `exit_cycle`), `no_effect_action` for the exhausted per-option attempt guard, a named error
+    code (`rejected_choice`, or `emulator_failure` when the code is `E_EMULATOR`) for a repeated
+    permanent rejection, `postcondition_failed` for its own guard, `blocked_path` for a field
+    `no_legal_option` verdict, `scene_unknown` / `prompt_unsupported` for the matching scene
+    escalations, `no_legal_option` for a non-field no-options verdict and `scene_busy_stuck` for
+    a busy streak. The reason names only the observed failure class; prerequisites and
+    replacement goals stay with the supervising agent, and no unverified fact is ever recorded.
+    Executor-verified durable progress (`result.progressed is True`) remains the one success
+    signal that retires failure evidence and ends a recovery window.
 11. No randomness, no wall clock in decisions. Event ids and decision ids are sequential. The only
     non-replayable field is `details.measured_ms` of `decision.systemone.completed`.
 12. Secrets are redacted before an event is written; one flush per event; rotation never overwrites.

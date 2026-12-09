@@ -132,6 +132,37 @@ PERMANENT_REJECTED_CODES = frozenset(
 #: the second-exhausted-window rule); the terminal policy is the existing SAFE_PAUSE one.
 PERMANENT_REJECTED_LIMIT = 3
 
+#: Typed recovery reasons for no-progress verdicts (issue #133). Every bounded recovery stop or
+#: pause names one of these reasons in the ``progress.stuck`` details, the escalation request and
+#: ``summary.stop_details`` (key ``recovery_reason``). A typed reason states only what the run
+#: actually observed; prerequisite or replacement suggestions stay with the supervising agent.
+RECOVERY_REASON_NO_EFFECT = "no_effect_action"
+RECOVERY_REASON_BLOCKED = "blocked_path"
+RECOVERY_REASON_MAP_CYCLE = "map_cycle"
+RECOVERY_REASON_EMULATOR = "emulator_failure"
+RECOVERY_REASON_UNKNOWN_SCENE = "scene_unknown"
+RECOVERY_REASON_UNSUPPORTED = "prompt_unsupported"
+
+
+def _blocked_path_reason(kind: EscalationKind, scene_id: str | None, details: Mapping) -> str:
+    """Typed recovery reason for an escalation: an explicit reason wins, then the kind."""
+    explicit = details.get("recovery_reason")
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    if kind is EscalationKind.NO_PROGRESS:
+        # The no-progress detectors already name their verified class in details; anything
+        # reaching the escalation without one is an unproductive action.
+        return RECOVERY_REASON_NO_EFFECT
+    if kind is EscalationKind.BUSY_STUCK:
+        return "scene_busy_stuck"
+    if kind is EscalationKind.UNKNOWN_SCENE:
+        return RECOVERY_REASON_UNKNOWN_SCENE
+    if kind is EscalationKind.UNSUPPORTED_SCENE or kind is EscalationKind.ESCALATE_SCENE:
+        return RECOVERY_REASON_UNSUPPORTED
+    if scene_id is not None and scene_id.startswith("field."):
+        return RECOVERY_REASON_BLOCKED
+    return "no_legal_option"
+
 
 def _executor_args_key(option) -> tuple:
     """Hashable identity of an option's executor arguments for the permanent rejection key.
@@ -1105,6 +1136,9 @@ class Runner:
             "reason": reason,
             "decisions_since_progress": self._progress.decisions_since_progress,
             "last_progress_iteration": self._progress.last_progress_iteration,
+            # Verified detector verdicts are the typed reasons of issue #133: the loop guards
+            # already prove the closed return, so the verdict names the map cycle itself.
+            "recovery_reason": RECOVERY_REASON_MAP_CYCLE,
             **self._objective_ids(),
         }
         self._stop_reason_override = ("no_progress", {"reason": reason, **details})
@@ -1258,7 +1292,7 @@ class Runner:
                 EscalationKind.BUSY_STUCK,
                 perception.scene.scene_id,
                 ErrorCode.E_BUSY_STUCK,
-                {"waited_frames": outcome.frames},
+                {"waited_frames": outcome.frames, "recovery_reason": "scene_busy_stuck"},
             )
         return None
 
@@ -2399,6 +2433,7 @@ class Runner:
                 "reason": result.reason,
                 "option_id": option_id,
                 "repeats": warp_repeats,
+                "recovery_reason": RECOVERY_REASON_BLOCKED,
                 **self._objective_ids(),
             }
             self.counters.stuck += 1
@@ -2448,6 +2483,11 @@ class Runner:
                 # the escalation carry the real failure code, not generic E_NO_PROGRESS
                 # (issue #133). Transient STALE_CODES keep their shape and their counter.
                 details["error_code"] = result.error_code.value
+                details["recovery_reason"] = (
+                    RECOVERY_REASON_EMULATOR
+                    if result.error_code is ErrorCode.E_EMULATOR
+                    else "rejected_choice"
+                )
                 details["reason"] = (
                     f"repeated rejected action {option_id}: "
                     f"{result.error_code.value} ({repeats} repeats)"
@@ -2519,6 +2559,7 @@ class Runner:
                         "option_id": option_id,
                         "repeats": self.config.no_progress_limit,
                         "scope": "objective+map",
+                        "recovery_reason": "postcondition_failed",
                         **self._objective_ids(),
                     },
                 )
@@ -2532,7 +2573,8 @@ class Runner:
                     EscalationKind.NO_PROGRESS,
                     frame.scene_id,
                     ErrorCode.E_NO_PROGRESS,
-                    {"option_id": option_id, "repeats": self.config.no_progress_limit},
+                    {"option_id": option_id, "repeats": self.config.no_progress_limit,
+                     "recovery_reason": "postcondition_failed"},
                 )
         elif result.status is ActionStatus.APPLIED:
             self._postcondition_attempts.pop((frame.scene_id, option_id), None)
@@ -2578,6 +2620,7 @@ class Runner:
                         "fingerprint": frame.state_fingerprint,
                         "repeats": self.config.no_progress_limit,
                         "window": self.config.no_progress_window,
+                        "recovery_reason": RECOVERY_REASON_NO_EFFECT,
                         **self._objective_ids(),
                     },
                 )
@@ -2589,7 +2632,8 @@ class Runner:
                     EscalationKind.NO_PROGRESS,
                     frame.scene_id,
                     ErrorCode.E_NO_PROGRESS,
-                    {"option_id": option_id, "repeats": self.config.no_progress_limit},
+                    {"option_id": option_id, "repeats": self.config.no_progress_limit,
+                     "recovery_reason": RECOVERY_REASON_NO_EFFECT},
                 )
         return None
 
@@ -2786,6 +2830,9 @@ class Runner:
                 return review_status
         self.counters.escalations += 1
         self.coverage.escalated(scene_id or "scene.unknown")
+        # Every escalation the sink answers names its typed recovery reason (issue #133): a
+        # recorded failure recovers or pauses with a clear reason instead of an untyped kind.
+        details = {**details, "recovery_reason": _blocked_path_reason(kind, scene_id, details)}
         self._emit(
             EventType.ESCALATION_REQUESTED,
             scene_id=scene_id,
