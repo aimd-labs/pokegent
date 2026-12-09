@@ -33,6 +33,14 @@ class Encounter:
 def read_wild_slots(image: bytes, profile) -> dict[
     tuple[int, int], tuple[tuple[str, int, float, int, int, int], ...]
 ]:
+    """Read the pinned FireRed ``gWildMonHeaders`` layout.
+
+    Each 20-byte header is ``(map group, map number, pad, land, water, rock smash, fishing)`` as in
+    pret/pokefirered at commit 037335f4c725d7c9aecdac87066f2002b4bd7e14. A duplicate map key is an
+    alternate live table whose RAM selector is not modelled here, so the map is dropped instead of
+    guessing; zero, out-of-ROM and slot-crossing pointers are bounds-checked and contribute no rows.
+    The per-slot weights are the static table rates, not a live-selection or capture-rate proof.
+    """
     table = profile.rom_table("gWildMonHeaders")
     start = table.address - 0x0800_0000
     if not 0 <= start <= len(image) - table.size:

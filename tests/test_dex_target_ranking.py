@@ -197,6 +197,42 @@ def test_private_cache_keeps_each_rod_table(monkeypatch):
     ]
 
 
+def test_alternate_wild_headers_and_invalid_pointers_contribute_no_rows():
+    import struct
+
+    from pokegent.games.gen3.firered.rom.wild import read_wild_slots
+
+    base = 0x0800_0000
+    data = bytearray(512)
+    # The pinned 20-byte header is (group, number, pad, land, water, rock_smash, fishing).
+    struct.pack_into("<BBHIIII", data, 0, 3, 0, 0, base + 200, 0, 0, 0)
+    # A second header for the same map is an alternate live table (e.g. Altering Cave): its rows
+    # need a RAM selector, so the whole map is dropped rather than merged or first-wins.
+    struct.pack_into("<BBHIIII", data, 20, 3, 0, 0, base + 300, 0, 0, 0)
+    # Null, out-of-ROM and nearly-out-of-ROM pointers are invalid, not zero-row tables.
+    struct.pack_into("<BBHIIII", data, 40, 3, 1, 0, 0, 0, 0, 0)
+    struct.pack_into("<BBHIIII", data, 60, 3, 2, 0, base + len(data) + 100, 0, 0, 0)
+    struct.pack_into("<BBHIIII", data, 80, 3, 3, 0, base + len(data) - 4, 0, 0, 0)
+    # A later valid header still contributes rows: bad neighbours are skipped, not fatal.
+    struct.pack_into("<BBHIIII", data, 100, 3, 4, 0, base + 400, 0, 0, 0)
+    struct.pack_into("<BB", data, 120, 255, 255)
+    struct.pack_into("<B3xI", data, 200, 25, base + 208)
+    struct.pack_into("<B3xI", data, 300, 25, base + 308)
+    struct.pack_into("<B3xI", data, 400, 30, base + 408)
+    for slot in range(12):
+        struct.pack_into("<BBH", data, 208 + 4 * slot, 2, 5, 1 + slot)
+        struct.pack_into("<BBH", data, 308 + 4 * slot, 2, 5, 20 + slot)
+        struct.pack_into("<BBH", data, 408 + 4 * slot, 2, 5, 30 + slot)
+    profile = NS(rom_table=lambda name: NS(address=base, size=120))
+
+    rows = read_wild_slots(bytes(data), profile)
+
+    assert set(rows) == {(3, 0), (3, 1), (3, 2), (3, 3), (3, 4)}
+    assert all(rows[key] == () for key in ((3, 0), (3, 1), (3, 2), (3, 3)))
+    valid = [(method, species, rate) for method, species, _p, _lo, _hi, rate in rows[(3, 4)]]
+    assert valid == [("land", 30 + slot, 30) for slot in range(12)]
+
+
 def test_boxed_stone_evolution_uses_reachable_pc_with_party_space(state):
     snapshot, navigation = state
     snapshot.storage = NS(boxes=((NS(is_egg=False, species=12, held_item=0),),))
