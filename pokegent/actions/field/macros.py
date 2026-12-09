@@ -2392,7 +2392,7 @@ class FieldMacros:
         yield from self._use_party_item(ctx, record)
 
     def fish(self, ctx):
-        """Use the rod through the bag, then wait input-free for the task's real terminal."""
+        """Use the rod through the bag and own the cast through its verified terminal."""
         if self.item_catalog is None:
             raise RuntimeError("item catalog is unavailable")
         record = self.item_catalog.item(int(ctx.args["item_id"]))
