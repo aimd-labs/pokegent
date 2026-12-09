@@ -1,6 +1,6 @@
 schema_version: 1
 status: proposed_initial_taxonomy
-baseline_commit: c73774285e5e164d01629ca14a5e8e551e03493f
+baseline_commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
 scope:
   core: Ordinary gameplay and reusable agent/runtime capabilities; game-specific execution belongs to adapters.
     Core does not imply hardcoded strategy.

@@ -1,0 +1,790 @@
+schema_version: 1
+status: initial_baseline
+baseline_commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+audited_on: '2026-12-09'
+evidence_definitions:
+  report: A tracked issue/PR report or the commit that carries the reproduction note.
+  static_inspection: A source or contract path inspected at the named commit; no runtime claim.
+  synthetic: A ROM-free test or invented fixture exercising the recorded signals.
+  native: A live emulator/game observation with its own receipt; never inferred from a test.
+failure_layers:
+  observation_missing_or_invalid: No trustworthy current observation; downstream decisions may not use it.
+  scene_recognition: The observation is usable but no supported scene/owner claims it.
+  option_missing_or_filtered: The expected legal action was not offered by the current frame.
+  prerequisite_unavailable: A producer-proven badge, carrier, item or story prerequisite is absent.
+  model_choice_wrong: A valid frame offered the expected action, but the selected legal option differed.
+  executor_or_transition: The action/transition did not execute, complete or reach the expected state.
+  outcome_verification: The expected state was observed (or the action applied) but the verifier did not accept it.
+  timing_stale: A stale frame, scene change, busy scene or old decision invalidated the attempt.
+  unknown_or_ambiguous: The recorded signals do not establish a layer; missing data is not proof.
+scenarios:
+- id: warp.step_entrance.final_press
+  title: Typed step-warp approach loses the final press and raises the executor error
+  issue: 571
+  outcome: failure
+  capability_ids:
+  - world.navigation
+  - runtime.execution
+  expected:
+    expected_legal_action: field.enter_warp at the named step entrance
+    expected_option_id: 'warp:13:0:1'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'warp:13:0:1'
+    offered: true
+    offered_option_ids:
+    - 'warp:13:0:1'
+    - 'tile:4:1'
+    selected_option_id: 'warp:13:0:1'
+    prerequisite_available: true
+    status: rejected
+    error_code: E_EMULATOR
+    verified_outcome: false
+    expected_state_observed: false
+    stale: false
+  primary_layer: executor_or_transition
+  evidence:
+  - kind: report
+    issue: 571
+    commit: 209ad07f10d34d1a14a442e68615679284919539
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/field/macros.py
+    commit: 209ad07f10d34d1a14a442e68615679284919539
+  - kind: synthetic
+    tests:
+    - tests/test_reach_step_warp_typed.py::test_step_entrance_approach_executes_and_verifies_arrival
+    commit: 209ad07f10d34d1a14a442e68615679284919539
+  notes: >-
+    Before the fix the final press assigned the adoption outcome string to the walk
+    observation and the next scene dereference raised E_EMULATOR; after the fix the
+    same executor presses once and verifies arrival. The synthetic seam is not a native run.
+- id: warp.e4_door.map_unchanged
+  title: Impassable E4 cave door reports map_unchanged after the approach
+  issue: 573
+  outcome: failure
+  capability_ids:
+  - world.navigation
+  - runtime.execution
+  expected:
+    expected_legal_action: step off the adjacent tile onto the door warp tile
+    expected_option_id: 'tile:2:3'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'tile:2:3'
+    offered: true
+    offered_option_ids:
+    - 'tile:2:3'
+    selected_option_id: 'tile:2:3'
+    prerequisite_available: true
+    status: timed_out
+    error_code: E_POSTCONDITION_NOT_MET
+    verified_outcome: false
+    expected_state_observed: false
+    stale: false
+  primary_layer: executor_or_transition
+  secondary_layers:
+  - outcome_verification
+  evidence:
+  - kind: report
+    issue: 573
+    commit: da801c9be2c59f9923815cc98af398027970db5e
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/field/targets.py
+    - pokegent/actions/field/macros.py
+    commit: da801c9be2c59f9923815cc98af398027970db5e
+  - kind: synthetic
+    tests:
+    - tests/test_step_warp_trigger_map_unchanged.py::test_impassable_door_still_plans_a_warp_trigger_step_from_the_adjacent_tile
+    commit: da801c9be2c59f9923815cc98af398027970db5e
+  notes: >-
+    The report records the live next-90c0e8b / live-0653 door. The checked-in test
+    is synthetic planner/executor evidence; it does not replay the live capture.
+- id: warp.reach.impassable_door
+  title: Coordinate reach onto an impassable cave door has no executable approach
+  issue: 599
+  outcome: failure
+  capability_ids:
+  - world.navigation
+  - world.exploration
+  expected:
+    expected_legal_action: reach the cave-door tile from an adjacent stand
+    expected_option_id: 'tile:2:3'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'tile:2:3'
+    offered: false
+    offered_option_ids: []
+    selected_option_id: null
+    prerequisite_available: true
+    status: null
+    error_code: null
+    verified_outcome: null
+    expected_state_observed: null
+    stale: false
+  primary_layer: option_missing_or_filtered
+  secondary_layers:
+  - executor_or_transition
+  evidence:
+  - kind: report
+    issue: 599
+    commit: f21bdab0ce5b50768782ca1b100b04dfdf518aaf
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/field/targets.py
+    commit: f21bdab0ce5b50768782ca1b100b04dfdf518aaf
+  - kind: synthetic
+    tests:
+    - tests/test_step_warp_trigger_map_unchanged.py::test_reach_walk_to_impassable_door_plans_an_adjacent_approach
+    commit: f21bdab0ce5b50768782ca1b100b04dfdf518aaf
+  notes: >-
+    Before the fix tile_target produced only a stand on the impassable door, so
+    plan_target could not build the final step. The synthetic test proves the
+    adjacent stand-and-face approach exists; it is not a ROM execution.
+- id: warp.battle_interrupt.capped
+  title: An accepted warp is interrupted by repeated wild battles and stops bounded
+  issue: 611
+  outcome: failure
+  capability_ids:
+  - world.navigation
+  - battle.formats
+  - runtime.objectives
+  expected:
+    expected_legal_action: 'field.enter_warp (replanned after each battle)'
+    expected_option_id: 'warp:1:2:1'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'warp:1:2:1'
+    offered: true
+    offered_option_ids:
+    - 'warp:1:2:1'
+    selected_option_id: 'warp:1:2:1'
+    prerequisite_available: true
+    status: interrupted
+    error_code: E_INTERRUPTED_SCENE
+    verified_outcome: false
+    expected_state_observed: false
+    stale: false
+  primary_layer: executor_or_transition
+  evidence:
+  - kind: report
+    issue: 611
+    commit: ab3a2e4a5b1daa9fc0b8ae58ef4ab7a592dede68
+  - kind: static_inspection
+    sources:
+    - pokegent/loop.py
+    commit: 4388b04190dbdf68a571325b36c0a440575178d4
+  - kind: synthetic
+    tests:
+    - tests/test_warp_battle_interrupt.py::test_typed_warp_replans_after_battle_but_bounded_on_repeat
+    - tests/test_warp_battle_interrupt.py::test_capped_warp_reaches_terminal_gate_even_when_sink_continues
+    commit: 4388b04190dbdf68a571325b36c0a440575178d4
+  notes: >-
+    Battles are a normal interruption; the repeat cap is the executor/recovery
+    boundary. The tests drive the production builder/executor through a synthetic
+    map and battle scene, without a ROM.
+- id: decision.external_stale_frame
+  title: An external answer from an older frame is rejected without input
+  issue: 609
+  outcome: failure
+  capability_ids:
+  - runtime.agent
+  - runtime.execution
+  expected:
+    expected_legal_action: choose from the currently served decision frame
+    expected_option_id: 'walk:east'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'walk:east'
+    offered: true
+    offered_option_ids:
+    - 'walk:east'
+    selected_option_id: 'walk:east'
+    prerequisite_available: true
+    status: rejected
+    error_code: E_STALE_DECISION
+    verified_outcome: null
+    expected_state_observed: null
+    stale: true
+  primary_layer: timing_stale
+  evidence:
+  - kind: report
+    issue: 609
+    commit: a9e375a4d5a287f1033d5472bd86d34d3065e5f0
+  - kind: static_inspection
+    sources:
+    - pokegent/loop.py
+    - pokegent/options/models.py
+    commit: a9e375a4d5a287f1033d5472bd86d34d3065e5f0
+  - kind: synthetic
+    tests:
+    - tests/test_realtime_decision_idle.py::test_external_stale_choice_uses_http_409_and_unblocks_for_fresh_decision
+    - tests/test_hybrid_stuck_escalation.py::test_stales_cannot_renew_no_progress_agent_window
+    commit: a9e375a4d5a287f1033d5472bd86d34d3065e5f0
+  notes: >-
+    The stale answer sent no input. The layer is the stale frame, not a model-quality
+    judgement; a missing decision id remains unknown in the classifier.
+- id: fishing.result_dialog.held_avatar
+  title: Fishing result dialog waits for a button while the rod task holds the avatar
+  issue: 614
+  outcome: failure
+  capability_ids:
+  - world.fishing
+  - world.encounters
+  expected:
+    expected_legal_action: field.fish cast settles on the post-cast result dialog
+    expected_option_id: 'item:rod:field.fish'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'item:rod:field.fish'
+    offered: true
+    offered_option_ids:
+    - 'item:rod:field.fish'
+    selected_option_id: 'item:rod:field.fish'
+    prerequisite_available: true
+    status: timed_out
+    error_code: E_WAIT_TIMEOUT_FRAMES
+    verified_outcome: false
+    expected_state_observed: true
+    stale: false
+  primary_layer: outcome_verification
+  secondary_layers:
+  - executor_or_transition
+  evidence:
+  - kind: report
+    issue: 614
+    commit: 093e80cb9060c19eb3e17cbd5de2fea2b0ca2635
+  - kind: static_inspection
+    available_in_baseline: false
+    sources:
+    - pokegent/actions/field/fishing.py
+    commit: 093e80cb9060c19eb3e17cbd5de2fea2b0ca2635
+  - kind: synthetic
+    available_in_baseline: false
+    tests:
+    - tests/test_field_fishing.py::test_result_dialog_is_terminal_while_the_rod_task_holds_the_avatar
+    commit: 093e80cb9060c19eb3e17cbd5de2fea2b0ca2635
+  notes: >-
+    The reproduction lives on the #614 salvage branch, not this baseline. The result
+    dialog was already observed; the terminal verifier rejected it. It is not a
+    missing-observation or fishing-offer failure.
+- id: travel.fly.repeated_executor_failure
+  title: A broken Fly executor keeps winning the off-island route
+  issue: 586
+  outcome: failure
+  capability_ids:
+  - world.transport
+  - world.field_moves
+  - world.navigation
+  expected:
+    expected_legal_action: use the proven walk/Surf corridor after Fly failures
+    expected_option_id: 'fly:DemoExit'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'fly:DemoExit'
+    offered: true
+    offered_option_ids:
+    - 'fly:DemoExit'
+    - 'walk:corridor'
+    selected_option_id: 'fly:DemoExit'
+    prerequisite_available: true
+    status: rejected
+    error_code: E_EXECUTOR_FAILED
+    verified_outcome: false
+    expected_state_observed: false
+    stale: false
+  primary_layer: executor_or_transition
+  evidence:
+  - kind: report
+    issue: 586
+    commit: fbf4b6b623c73091aaf637b80da8ca49184afaa1
+  - kind: static_inspection
+    available_in_baseline: false
+    sources:
+    - pokegent/actions/field/builder.py
+    commit: fbf4b6b623c73091aaf637b80da8ca49184afaa1
+  - kind: synthetic
+    available_in_baseline: false
+    tests:
+    - tests/test_fly_failure_falls_back_to_walking.py::test_repeated_fly_failure_plans_the_objective_without_fly
+    commit: fbf4b6b623c73091aaf637b80da8ca49184afaa1
+  notes: >-
+    Report and synthetic fix evidence are branch-only at this baseline. The classifier
+    records the executor layer; it does not infer why Fly failed.
+- id: training.fainted_target.fact
+  title: A fainted training target is described as a lead in the frame facts
+  issue: 581
+  outcome: failure
+  capability_ids:
+  - pokemon.leveling
+  - battle.switch
+  expected:
+    expected_legal_action: swap/train the able member without a false lead claim
+    expected_option_id: 'party:swap:1'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'party:swap:1'
+    offered: true
+    offered_option_ids:
+    - 'party:swap:1'
+    selected_option_id: null
+    prerequisite_available: true
+    status: null
+    error_code: null
+    verified_outcome: null
+    expected_state_observed: null
+    stale: false
+  primary_layer: unknown_or_ambiguous
+  evidence:
+  - kind: report
+    issue: 581
+    commit: 7398955e6e44f1e2e3db09b9e45477f26081dfb7
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/field/builder.py
+    commit: 7398955e6e44f1e2e3db09b9e45477f26081dfb7
+  - kind: synthetic
+    tests:
+    - tests/test_party_swap_training_fact.py::test_fainted_target_stays_a_training_target_that_cannot_battle
+    commit: 7398955e6e44f1e2e3db09b9e45477f26081dfb7
+  notes: >-
+    The producer-written fact was wrong, but this inventory has no selected action or
+    post-action RAM/verifier trace for the episode. It is explicitly unknown rather
+    than an invented model or executor cause.
+- id: encounters.fish_only_dex_route
+  title: A fish-only dex species is reported not supported and never routed
+  issue: 117
+  outcome: failure
+  capability_ids:
+  - world.fishing
+  - world.encounters
+  - strategy.dex_completion
+  expected:
+    expected_legal_action: route to fishable water and offer a legal rod cast
+    expected_option_id: 'item:rod:field.fish'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'item:rod:field.fish'
+    offered: false
+    offered_option_ids: []
+    selected_option_id: null
+    prerequisite_available: true
+    status: null
+    error_code: null
+    verified_outcome: null
+    expected_state_observed: null
+    stale: false
+  primary_layer: option_missing_or_filtered
+  evidence:
+  - kind: report
+    issue: 117
+    commit: 689c6ff5ff9bc52cbb26593ec138a7d917ed570d
+  - kind: static_inspection
+    sources:
+    - pokegent/navigation/objectives.py
+    - pokegent/navigation/adapter.py
+    commit: 689c6ff5ff9bc52cbb26593ec138a7d917ed570d
+  - kind: synthetic
+    tests:
+    - tests/test_fishing_dex_route.py::test_fish_only_species_is_routable_not_blocked
+    - tests/test_fishing_dex_route.py::test_wild_route_step_flags_the_rod_cast_as_the_fishing_encounter
+    commit: 689c6ff5ff9bc52cbb26593ec138a7d917ed570d
+  notes: >-
+    The rod executor already existed; the route resolver filtered the fishing method,
+    so the expected encounter step was never offered. This is a failure of routing,
+    not of an unimplemented fishing mechanic.
+- id: moves.hm_teach.start_menu
+  title: HM/TM teaching is unreachable from START because the bag row is hidden
+  issue: 480
+  outcome: failure
+  capability_ids:
+  - pokemon.moves
+  - inventory.bag
+  - runtime.scene
+  expected:
+    expected_legal_action: teach a compatible HM/TM from the START surface
+    expected_option_id: 'teach:344'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'teach:344'
+    offered: false
+    offered_option_ids: []
+    selected_option_id: null
+    prerequisite_available: true
+    status: null
+    error_code: null
+    verified_outcome: null
+    expected_state_observed: null
+    stale: false
+  primary_layer: option_missing_or_filtered
+  evidence:
+  - kind: report
+    issue: 480
+    commit: 50f77d18b8f8be0a365b341731096b72cb1c1eea
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/menu/start_party/builder.py
+    commit: 50f77d18b8f8be0a365b341731096b72cb1c1eea
+  - kind: synthetic
+    tests:
+    - tests/test_start_teach_reachability.py::test_registered_start_offers_supported_hm_teaching
+    commit: 50f77d18b8f8be0a365b341731096b72cb1c1eea
+  notes: >-
+    The legal teach action existed in the item option layer; START simply filtered it
+    out with the hidden BAG row. The test uses an invented catalog and does not read
+    a ROM.
+- id: observation.invalid_ram.after_input
+  title: Invalid RAM after an input pauses without authorizing another press
+  issue: null
+  outcome: failure
+  capability_ids:
+  - runtime.state
+  - runtime.execution
+  expected:
+    expected_legal_action: observe fresh valid RAM before any further input
+    expected_option_id: 'tap:b'
+  signals:
+    observation_valid: false
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'tap:b'
+    offered: true
+    offered_option_ids:
+    - 'tap:b'
+    selected_option_id: 'tap:b'
+    prerequisite_available: true
+    status: rejected
+    error_code: E_SNAPSHOT_INVALID
+    verified_outcome: false
+    expected_state_observed: false
+    stale: false
+  primary_layer: observation_missing_or_invalid
+  secondary_layers:
+  - executor_or_transition
+  evidence:
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/_exec/executor.py
+    - pokegent/pipeline.py
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  - kind: synthetic
+    tests:
+    - tests/test_unknown_scene_escalation.py::test_invalid_ram_after_input_does_not_authorize_another_press
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  notes: >-
+    The producer reported invalid RAM; no scene, option or model inference is made
+    from the unusable snapshot.
+- id: scene.bag_open.setup_callback
+  title: Field bag-open setup callbacks escalate as scene.unknown
+  issue: null
+  outcome: failure
+  capability_ids:
+  - runtime.scene
+  - inventory.bag
+  expected:
+    expected_legal_action: claim the bag-open setup as a non-busy menu.open scene
+    expected_option_id: 'tap:b'
+  signals:
+    observation_valid: true
+    scene_recognized: false
+    expected_legal: true
+    expected_option_id: 'tap:b'
+    offered: true
+    offered_option_ids:
+    - 'tap:b'
+    selected_option_id: null
+    prerequisite_available: true
+    status: rejected
+    error_code: E_SCENE_UNKNOWN
+    verified_outcome: false
+    expected_state_observed: false
+    stale: false
+  primary_layer: scene_recognition
+  secondary_layers:
+  - executor_or_transition
+  evidence:
+  - kind: report
+    issue: null
+    commit: a1e14b77b6702d03bd251e86893845432201d6ae
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/menu/system_flow/foreign.py
+    - pokegent/actions/menu/system_flow/symbols.py
+    commit: a1e14b77b6702d03bd251e86893845432201d6ae
+  - kind: synthetic
+    tests:
+    - tests/test_bag_open_not_unknown.py::test_bag_open_setup_callback_claimed_not_unknown
+    commit: a1e14b77b6702d03bd251e86893845432201d6ae
+  notes: >-
+    The test names the source profile callback; it is synthetic snapshot evidence,
+    not a live emulator capture.
+- id: puzzle.ice_slide.unimplemented
+  title: Ice-slide scene is recognized but has no detector, builder or bounded exit
+  issue: null
+  outcome: failure
+  capability_ids:
+  - world.ice_slide
+  - world.puzzles
+  expected:
+    expected_legal_action: bounded exit from an ice-slide scene
+    expected_option_id: 'field.ice_slide'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'field.ice_slide'
+    offered: false
+    offered_option_ids: []
+    selected_option_id: null
+    prerequisite_available: true
+    status: null
+    error_code: null
+    verified_outcome: null
+    expected_state_observed: null
+    stale: false
+  primary_layer: option_missing_or_filtered
+  secondary_layers:
+  - executor_or_transition
+  evidence:
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/coverage.py
+    - tests/test_coverage_dispositions.py
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  - kind: synthetic
+    tests:
+    - tests/test_coverage_dispositions.py::test_unproven_field_hazards_remain_real_gaps
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  notes: >-
+    This is a recognized-but-unimplemented mechanic, not a failure of an implemented
+    action. The coverage test proves the explicit REAL_GAP disposition; it is not a
+    ROM or native ice-slide observation.
+- id: prerequisite.strength.blocked_route
+  title: A blocked route does not carry the proven missing badge or carrier
+  issue: 168
+  outcome: failure
+  capability_ids:
+  - world.field_moves
+  - world.navigation
+  - runtime.scene
+  expected:
+    expected_legal_action: reach the boulder route after obtaining Strength and the badge
+    expected_option_id: 'route:strength'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: false
+    expected_option_id: 'route:strength'
+    offered: false
+    offered_option_ids: []
+    selected_option_id: null
+    prerequisite_available: false
+    status: null
+    error_code: null
+    verified_outcome: null
+    expected_state_observed: null
+    stale: false
+  primary_layer: prerequisite_unavailable
+  evidence:
+  - kind: report
+    issue: 168
+    commit: dd8497835b5b6c17d383ae839eb3d2acc9d56e3b
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/field/builder.py
+    - pokegent/navigation/adapter.py
+    commit: dd8497835b5b6c17d383ae839eb3d2acc9d56e3b
+  - kind: synthetic
+    tests:
+    - tests/test_field_missing_prereq_context.py::test_blocked_strength_context_names_the_proven_missing_carrier
+    - tests/test_field_missing_prereq_context.py::test_unreadable_party_confidence_keeps_the_unproved_reason
+    commit: dd8497835b5b6c17d383ae839eb3d2acc9d56e3b
+  notes: >-
+    The missing move/badge is a producer fact. The classifier does not infer it from
+    a budget exhaustion or an unreadable party; the second cited test keeps that
+    reason unproved.
+- id: decision.off_route_model_pick
+  title: A legal but off-route model pick is replaced by the planner step
+  issue: null
+  outcome: prevented
+  capability_ids:
+  - runtime.hybrid
+  - runtime.agent
+  - world.navigation
+  expected:
+    expected_legal_action: take the single next route step toward the objective
+    expected_option_id: 'warp:1:59:3'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'warp:1:59:3'
+    offered: true
+    offered_option_ids:
+    - 'warp:1:3:1'
+    - 'warp:1:59:3'
+    selected_option_id: 'warp:1:3:1'
+    prerequisite_available: true
+    status: null
+    error_code: null
+    verified_outcome: null
+    expected_state_observed: null
+    stale: false
+  primary_layer: model_choice_wrong
+  evidence:
+  - kind: static_inspection
+    sources:
+    - addons/system_one/hybrid.py
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  - kind: synthetic
+    tests:
+    - tests/test_hybrid_route_step_veto.py::test_off_route_pick_is_replaced_by_the_single_next_route_step
+    - tests/test_hybrid_route_step_veto.py::test_on_route_pick_is_kept
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  notes: >-
+    This is a classification control, not a gameplay failure: the hybrid veto replaced
+    the off-route legal pick and sent no wrong input. A missing selected option would
+    remain unknown, never automatic model blame.
+- id: success.menu.party_exit
+  title: Party-exit prompt offers both legal answers from current evidence
+  issue: null
+  outcome: success
+  capability_ids:
+  - runtime.scene
+  - pokemon.party
+  expected:
+    expected_legal_action: answer the current yes/no prompt
+    expected_option_id: 'yes'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'yes'
+    offered: true
+    offered_option_ids:
+    - 'yes'
+    - 'no'
+    selected_option_id: 'yes'
+    prerequisite_available: true
+    status: applied
+    error_code: null
+    verified_outcome: true
+    expected_state_observed: true
+    stale: false
+  primary_layer: none
+  evidence:
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/menu/dialog/builder.py
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  - kind: synthetic
+    tests:
+    - tests/test_party_exit_prompt.py::test_party_exit_is_ready_modal_and_builds_both_answers_without_text
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  notes: >-
+    A successful menu decision control. The test constructs both answers from the
+    current task/window evidence and does not infer confirmation from stale text.
+- id: success.battle.legal_move
+  title: A normal battle frame exposes the legal move with its effect facts
+  issue: null
+  outcome: success
+  capability_ids:
+  - battle.moves
+  - battle.damage
+  expected:
+    expected_legal_action: select the legal damaging move
+    expected_option_id: 'move:0'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'move:0'
+    offered: true
+    offered_option_ids:
+    - 'move:0'
+    - 'move:1'
+    - 'move:2'
+    - 'move:3'
+    selected_option_id: 'move:0'
+    prerequisite_available: true
+    status: applied
+    error_code: null
+    verified_outcome: true
+    expected_state_observed: true
+    stale: false
+  primary_layer: none
+  evidence:
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/battle/builder.py
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  - kind: synthetic
+    tests:
+    - tests/test_battle_move_option_facts.py::test_effectiveness_and_stab_reach_option_facts
+    - tests/test_battle_move_option_facts.py::test_zero_pp_move_is_unavailable_with_no_pp_reason
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  notes: >-
+    A successful battle option control; effectiveness values are supplied by the
+    synthetic provider, not computed from a ROM.
+- id: success.navigation.surf_step
+  title: A surfing frame offers a legal water step alongside dismount
+  issue: null
+  outcome: success
+  capability_ids:
+  - world.navigation
+  - world.field_moves
+  expected:
+    expected_legal_action: walk on water while already surfing
+    expected_option_id: 'tile:3:2'
+  signals:
+    observation_valid: true
+    scene_recognized: true
+    expected_legal: true
+    expected_option_id: 'tile:3:2'
+    offered: true
+    offered_option_ids:
+    - 'tile:3:2'
+    - 'dismount:1'
+    selected_option_id: 'tile:3:2'
+    prerequisite_available: true
+    status: applied
+    error_code: null
+    verified_outcome: true
+    expected_state_observed: true
+    stale: false
+  primary_layer: none
+  evidence:
+  - kind: static_inspection
+    sources:
+    - pokegent/actions/field/surf/targets.py
+    - pokegent/actions/field/builder.py
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  - kind: synthetic
+    tests:
+    - tests/test_field_surf_movement.py::test_surfing_frame_offers_water_movement_alongside_dismount
+    - tests/test_field_surf_movement.py::test_free_swim_targets_stop_before_collision_waterfall_or_land
+    commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+  notes: >-
+    A successful navigation control built from invented water geometry; the test does
+    not prove a native surf execution.
