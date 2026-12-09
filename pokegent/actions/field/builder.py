@@ -188,6 +188,35 @@ def _mark_teach_options_serving_objective(
     return marked
 
 
+def _map_is_walk_sealed(options) -> bool:
+    """True only when a frame is genuinely sealed: every warp/edge exit is unreachable
+    AND no clearable field obstacle (Rock Smash / Strength / Cut) offers the way out.
+
+    Regression live-0677 One Island Kindle Road (WARP_PINGPONG): all ``warp``/``edge``
+    exits were UNAVAILABLE (no_path / needs_surf), so the map was marked sealed even
+    though the same frame offered LEGAL ``smash:*`` options (Marowak knows Rock Smash)
+    that clear the breakable rocks gating the road and ARE the real exit.  The false
+    ``sealed:true`` / ``no_reachable_exit:true`` left the child with only a person-blocked
+    cave warp and it looped instead of clearing rocks to leave.  Same class as the Dotted
+    Hole boulder gate (#634): a clearable field obstacle un-gates an exit, so the map is
+    not sealed when one is present and selectable (capability ready -> LEGAL/CONDITIONAL).
+    """
+
+    exits = [
+        option
+        for option in options
+        if option.facts.get("target", {}).get("kind") in ("warp", "edge")
+    ]
+    if not exits or not all(option.legality is Legality.UNAVAILABLE for option in exits):
+        return False
+    return not any(
+        option.chooseable
+        and option.facts.get("target", {}).get("kind") == "obstacle"
+        and option.facts.get("requirement", {}).get("kind") == "field_move"
+        for option in options
+    )
+
+
 def _objective_order_key(option: Option, objective: object | None) -> tuple[int, int, str]:
     """Put the planner's one immediate step first for an explicit objective."""
     return (
@@ -1146,12 +1175,7 @@ class FieldBuilder:
             context["mode"] = "biking: mounted; walking macros verify each tile"
         elif p.surfing:
             context["mode"] = "surfing: on the water, land is reached by stepping ashore"
-        exits = [
-            option
-            for option in options
-            if option.facts.get("target", {}).get("kind") in ("warp", "edge")
-        ]
-        if exits and all(option.legality is Legality.UNAVAILABLE for option in exits):
+        if _map_is_walk_sealed(options):
             context["sealed"] = True
             context["no_reachable_exit"] = True
         if objective is not None:
