@@ -123,7 +123,10 @@ optional addons disabled. No overlay or internal decision data is included.
 `GET /screenshot` serves the last completed capture, which can be a different instant than the
 decision served by `GET /frame`. `GET /capture` is the additive, opt-in alternative: it reads one
 RAM snapshot and one framebuffer copy at the same emulator read boundary and serves them only when
-the backend proves they belong to the pending decision.
+that boundary (emulator frame plus restore epoch) is the pending decision's. A second read of the
+same paused frame is eligible; the actor's private read counter is not. The route rechecks the
+pending decision after the read, so a decision refreshed or replaced meanwhile never receives the
+older bytes.
 
 ```bash
 curl -H 'Host: 127.0.0.1:19760' 'http://127.0.0.1:19760/capture'          # identity record
@@ -133,8 +136,9 @@ curl -H 'Host: 127.0.0.1:19760' 'http://127.0.0.1:19760/capture?png=1&scale=2&de
 
 The JSON record carries the schema `capture-evidence/1`, an `association` of `match`, `stale`,
 `mismatch` or `unavailable`, the decision identity it was bound to (`decision_id`, `run_id`,
-`snapshot_seq`, `state_fingerprint`, objective id/revision), the capture's own `emulator_frame` and
-`restore_epoch`, its `fresh` flag with `age_s` and `max_age_s`, a bounded known/unknown RAM
+`snapshot_seq` -- frame plus restore epoch, `state_fingerprint`, objective id/revision), the
+capture's own `emulator_frame` and `restore_epoch`, its `fresh` flag with `age_s` and `max_age_s`,
+a bounded known/unknown RAM
 context, and a `png` digest (sha256, byte length, width, height). Pixels are served only for a
 `match`, only on request, and only to the loopback same-origin client; nothing is written to disk,
 persisted in run output, or sent anywhere else. A stale, mismatched, missing, unsupported or

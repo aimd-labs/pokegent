@@ -244,8 +244,11 @@ def bind_evidence(
 ) -> Evidence:
     """Bind one captured pair to one decision identity, or explain why it is not bound.
 
-    The image is bound only when the backend proves it belongs to this decision: the same frame and
-    restore epoch as the decision, a capture no older than ``max_age_s``, and an encodable image.
+    The image is bound only when the backend proves it belongs to this decision: the capture's
+    proven live boundary (emulator frame plus restore epoch, which is what a decision's snapshot
+    sequence names) is the decision's, a capture no older than ``max_age_s``, and an encodable
+    image. The actor's private read counter is deliberately not part of that comparison: every
+    read, including a second read of the same paused frame, allocates a new one.
     Otherwise the record says which fact is missing (``mismatch``/``stale``/``unavailable``) and
     carries no pixels. A decision whose own identity is unknown is refused rather than guessed.
 
@@ -282,18 +285,20 @@ def bind_evidence(
         return Evidence(
             association=MISMATCH, reason="restore_epoch_changed", restore_epoch=epoch, **base
         )
+    # A decision's snapshot sequence is its live boundary: emulator frame plus restore epoch.
+    # ``pair.snapshot.seq`` is the actor's private allocation order and changes on every read,
+    # even when a paused actor is read twice at the same boundary. Comparing it would reject a
+    # real same-frame pairing and force callers to relabel a new read with an old sequence.
+    if pair.snapshot.frame + pair.snapshot.load_epoch != snapshot_seq:
+        return Evidence(
+            association=MISMATCH, reason="snapshot_changed", restore_epoch=epoch, **base
+        )
     if objective is not None and proven_objective != objective:
         return Evidence(
             association=MISMATCH,
             reason="objective_changed",
             restore_epoch=epoch,
             **base,
-        )
-    # The decision's own snapshot sequence must be the one the capture proves; otherwise the
-    # image belongs to an older state and is refused rather than attached.
-    if pair.snapshot.seq != snapshot_seq:
-        return Evidence(
-            association=MISMATCH, reason="snapshot_changed", restore_epoch=epoch, **base
         )
     png = encode_png(pair.screen.image)
     if png is None:

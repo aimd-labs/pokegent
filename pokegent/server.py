@@ -923,9 +923,10 @@ class ExternalDecider:
 
         The capture reuses the existing single actor read path: one queued read-only grab supplies
         both the RAM snapshot and the framebuffer, so fetching evidence never advances gameplay and
-        never becomes a second writer. The image is served only when the pair carries the same
-        frame and restore epoch as the decision it is bound to; otherwise the record says which
-        fact is missing and carries no pixels.
+        never becomes a second writer. The image is served only when the pair proves the decision's
+        live boundary (emulator frame plus restore epoch); otherwise the record says which fact is
+        missing and carries no pixels. The pending decision is rechecked after that asynchronous
+        read: a decision refreshed or superseded meanwhile never inherits the older bytes.
         """
         if type(scale) is not int or not 1 <= scale <= 4:
             return 400, {"error": "scale must be an integer from 1 to 4"}, "application/json"
@@ -935,18 +936,34 @@ class ExternalDecider:
         identity = pending.get(_CAPTURE_IDENTITY_KEY)
         if not isinstance(identity, Mapping):
             return 409, {"error": "this decision has no capture identity"}, "application/json"
+        pair = capture_pair(source)
+        with self._condition:
+            current = self._frame
+            if not isinstance(current, Mapping) or (
+                current.get("frame_id") != pending.get("frame_id")
+                or current.get(_CAPTURE_IDENTITY_KEY) != identity
+            ):
+                latest = current.get(_CAPTURE_IDENTITY_KEY) if isinstance(current, Mapping) else {}
+                return 409, {
+                    "error": "decision_superseded",
+                    "pending_decision_id": (
+                        latest.get("decision_id") if isinstance(latest, Mapping) else None
+                    ),
+                }, "application/json"
         goal_id, goal_revision = identity.get("goal_id"), identity.get("goal_revision")
-        # The decision's own objective. The capture proves no typed game fact, so nothing about the
-        # proven objective is filled in here: an unknown stays unknown.
+        # The decision's own objective, at the boundary this same-frame pair just re-proved. The
+        # pair proves no typed game fact, so the capture does not invent a different objective; it
+        # can only agree with the immutable decision identity it was bound to.
         objective = None if goal_id is None or type(goal_revision) is not int else (
             str(goal_id), goal_revision)
         evidence = bind_evidence(
-            capture_pair(source),
+            pair,
             decision_id=str(identity["decision_id"]),
             run_id=str(identity.get("run_id") or ""),
             snapshot_seq=int(identity["snapshot_seq"]),
             state_fingerprint=str(identity.get("state_fingerprint") or ""),
             objective=objective,
+            proven_objective=objective,
         )
         evidence = evidence.scaled(scale) if png else evidence
         if not evidence.usable():

@@ -12,11 +12,13 @@ import re
 import textwrap
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
 from PIL import Image
+from test_probe_primitives import snapshot as probe_snapshot
 
 from pokegent.capture_evidence import (
     MATCH,
@@ -28,12 +30,26 @@ from pokegent.capture_evidence import (
     capture_pair,
     encode_png,
 )
-from pokegent.emulator import ActorStopped, AtomicSnapshot, MemoryRegion, PairedCapture, ScreenRead
+from pokegent.emulator import (
+    ActorStopped,
+    AtomicSnapshot,
+    EmulatorActor,
+    MemoryRegion,
+    PairedCapture,
+    ScreenRead,
+)
+from pokegent.goals.source import GoalView
+from pokegent.options.models import Legality, Option, fingerprint
+from pokegent.options.registry import BuilderRegistry, FrameDraft
+from pokegent.pipeline import Perceiver
 from pokegent.server import (
     _CAPTURE_IDENTITY_KEY,
     _SERVED_DIAGNOSTICS_KEY,
     ExternalDecider,
+    _capture_identity,
 )
+from pokegent.state.scenes import DetectorRegistry, FunctionDetector, PriorityClass, SceneResult
+from pokegent.testing.fake_emulator import FakeGBAEmulator
 
 REGION = MemoryRegion("ewram", 0x02000000, 0x4000)
 
@@ -97,11 +113,13 @@ FINGERPRINT = "sha256:" + "0" * 64
 
 
 def identity(**overrides):
-    """The private identity of one served decision; ``snapshot_seq`` matches the synthetic pair."""
+    """One served decision's private identity; ``snapshot_seq`` is the pair's live boundary."""
     base = {
         "decision_id": "dec-1",
         "run_id": "run-synthetic",
-        "snapshot_seq": 12,
+        # A decision sequence names the live boundary (frame + restore epoch), not the actor's
+        # private read order. The synthetic pair's own ``seq`` is deliberately different.
+        "snapshot_seq": 11,
         "state_fingerprint": FINGERPRINT,
     }
     base.update(overrides)
@@ -152,12 +170,27 @@ def test_same_frame_pair_is_bound_with_typed_ram_context_and_bounded_identity():
     assert evidence.association == MATCH and evidence.fresh is True
     assert evidence.usable()
     assert (evidence.emulator_frame, evidence.restore_epoch) == (11, 0)
-    assert evidence.decision_id == "dec-1" and evidence.snapshot_seq == 12
+    assert evidence.decision_id == "dec-1" and evidence.snapshot_seq == 11
     assert evidence.context["ram"] == "unknown"  # an atomic snapshot proves no typed game facts
     public = evidence.public()
     assert public["association"] == MATCH and public["png"]["bytes"] == len(evidence.png)
     assert public["png"]["sha256"] == hashlib.sha256(evidence.png).hexdigest()
     assert "pixels" not in public and not any(isinstance(v, bytes) for v in public.values())
+
+
+def test_binding_accepts_a_new_read_at_the_same_live_boundary_not_its_private_seq():
+    """Every actor read allocates a new private seq; the decision names frame + restore epoch."""
+    first = pair(11, taken_at=time.monotonic())
+    second = PairedCapture(
+        snapshot=replace(first.snapshot, seq=first.snapshot.seq + 1),
+        screen=first.screen,
+    )
+    assert second.snapshot.seq > first.snapshot.seq
+    assert first.snapshot.seq != first.snapshot.frame + first.snapshot.load_epoch
+    for captured in (first, second):
+        evidence = bind_evidence(captured, **identity())
+        assert evidence.association == MATCH and evidence.usable()
+        assert evidence.snapshot_seq == captured.snapshot.frame + captured.snapshot.load_epoch
 
 
 def test_stale_changed_snapshot_or_restore_epoch_missing_and_corrupted_pairs_are_refused():
@@ -253,7 +286,7 @@ def test_capture_endpoint_binds_pixels_to_the_pending_decision_and_not_to_a_late
     assert source.reads == 1
     # A second decision rebinds to the same backend state only while it is still the same state;
     # an identity the capture cannot prove is refused instead of served.
-    instance._frame = served(snapshot_seq=13, state_fingerprint="sha256:" + "1" * 64)
+    instance._frame = served(snapshot_seq=12, state_fingerprint="sha256:" + "1" * 64)
     code, body, mime = instance.capture_response(instance._frame)
     assert (code, mime) == (409, "application/json")
     assert body["association"] == MISMATCH and body["reason"] == "snapshot_changed"
@@ -263,6 +296,34 @@ def test_capture_endpoint_binds_pixels_to_the_pending_decision_and_not_to_a_late
     code, body, mime = instance.capture_response(anonymous)
     assert (code, body["error"], mime) == (409, "this decision has no capture identity",
                                            "application/json")
+
+
+def test_capture_rechecks_the_pending_decision_after_the_asynchronous_read():
+    """A refresh during the backend read must not serve the older decision's bytes."""
+    instance = bridge()
+
+    class Refreshing(Source):
+        def paired_read_screen(self):
+            instance._frame = served(decision_id="dec-2", goal_revision=1)
+            return super().paired_read_screen()
+
+    instance._capture_source = Refreshing(pair(11, taken_at=time.monotonic()))
+    instance._frame = served()
+    code, body, mime = instance.capture_response(instance._frame)
+    assert (code, mime) == (409, "application/json")
+    assert body == {"error": "decision_superseded", "pending_decision_id": "dec-2"}
+    assert instance._capture_source.reads == 1
+
+
+def test_capture_endpoint_binds_a_goal_bearing_decision_at_its_live_boundary():
+    source = Source(pair(11, taken_at=time.monotonic()))
+    instance = bridge(source=source, frame=served(goal_id="goal-1", goal_revision=4))
+    code, body, mime = instance.capture_response(instance._frame)
+    assert (code, mime) == (200, "application/json")
+    assert body["association"] == MATCH
+    assert body["objective"] == {"id": "goal-1", "revision": 4}
+    assert body["proven_objective"] == {"id": "goal-1", "revision": 4}
+    assert body["snapshot_seq"] == 11
 
 
 def test_capture_endpoint_reports_refusal_as_json_and_keeps_the_default_payload_unchanged():
@@ -376,3 +437,158 @@ def test_default_frame_endpoint_never_leaks_the_private_capture_identity():
     instance._objective_status_cache = {}
     instance._refresh_objective_status = lambda: None
     assert set(instance.frame_response()[1]) == {"frame_id"}
+
+
+# -- actor -> perceiver -> server, with a goal and real successive actor reads ---------------
+
+
+class _ActorSource:
+    """The real read path: one actor snapshot per perception, one actor pair per capture."""
+
+    def __init__(self, actor):
+        self.actor = actor
+        self.atomic = None
+        self.before_capture = None
+        self.capture_reads = 0
+
+    def read_snapshot(self):
+        self.atomic = self.actor.read_atomic_snapshot()
+        return probe_snapshot().model_copy(update={
+            "snapshot_seq": self.atomic.frame + self.atomic.load_epoch,
+            "emulator_frame": self.atomic.frame,
+        })
+
+    def paired_read_screen(self):
+        if self.before_capture is not None:
+            self.before_capture()
+        self.capture_reads += 1
+        return self.actor.reader().paired_read_screen()
+
+
+class _GoalBuilder:
+    def build(self, ctx):
+        return FrameDraft(
+            options=(Option(id="wait", label="wait", legality=Legality.LEGAL,
+                            executor_ref="test.wait"),),
+            state_fingerprint=fingerprint(
+                ctx.scene.scene_id, goal=ctx.goal_id, revision=ctx.goal_revision
+            ),
+        )
+
+
+@pytest.fixture
+def real_actor():
+    backend = FakeGBAEmulator()
+    instance = EmulatorActor(backend, call_timeout_s=3)
+    try:
+        yield instance, backend
+    finally:
+        assert instance.close(timeout=3)
+
+
+def _perception_fixture(actor):
+    source = _ActorSource(actor)
+    detectors = DetectorRegistry([FunctionDetector(
+        "synthetic_field", PriorityClass.FIELD,
+        lambda _snapshot: SceneResult(
+            scene_id="field.free", confidence=1, detector="synthetic_field"
+        ),
+    )])
+    builders = BuilderRegistry()
+    builders.register_scenes(("field.free",), _GoalBuilder())
+    goal = SimpleNamespace(current=lambda: GoalView(
+        "goal-live", summary="wait at the synthetic field", revision=3
+    ))
+    perceiver = Perceiver(source, detectors, builders, run_id="synthetic", goal=goal)
+    perception = perceiver.perceive("dec-live")
+    assert perception.frame is not None, perception.kind
+    return source, perception
+
+
+def _capture_bridge(source, frame):
+    instance = ExternalDecider.__new__(ExternalDecider)
+    instance._capture_source = source
+    instance._condition = threading.Condition()
+    instance._frame = {
+        "frame_id": "external-live",
+        _CAPTURE_IDENTITY_KEY: _capture_identity(frame),
+    }
+    return instance
+
+
+def test_real_actor_perceiver_and_server_bind_a_goal_bearing_same_frame_capture(real_actor):
+    actor, _backend = real_actor
+    source, perception = _perception_fixture(actor)
+    frame = perception.frame
+    atomic = source.atomic
+    assert frame.goal_id == "goal-live" and frame.goal_revision == 3
+    assert frame.snapshot_seq == atomic.frame + atomic.load_epoch
+
+    instance = _capture_bridge(source, frame)
+    first_code, first_body, first_mime = instance.capture_response(instance._frame, png=True)
+    assert (first_code, first_mime) == (200, "image/png")
+    assert first_body.startswith(b"\x89PNG\r\n\x1a\n")
+
+    # A second read of the same paused frame allocates a new private actor seq and is still the
+    # exact decision boundary; the binding must use frame + restore epoch, never that seq.
+    second_code, second_body, second_mime = instance.capture_response(instance._frame, png=True)
+    assert (second_code, second_mime) == (200, "image/png")
+    assert second_body.startswith(b"\x89PNG\r\n\x1a\n")
+    assert source.capture_reads == 2
+    assert actor.frames_run == 0
+
+
+def test_real_actor_perception_refresh_during_capture_returns_no_old_bytes(real_actor):
+    actor, _backend = real_actor
+    source, perception = _perception_fixture(actor)
+    instance = _capture_bridge(source, perception.frame)
+    refreshed = _capture_identity(perception.frame.model_copy(
+        update={"goal_revision": 4, "decision_id": "dec-live-2"}
+    ))
+
+    def refresh():
+        instance._frame = {"frame_id": "external-live-2", _CAPTURE_IDENTITY_KEY: refreshed}
+
+    source.before_capture = refresh
+    code, body, mime = instance.capture_response(instance._frame)
+    assert (code, mime) == (409, "application/json")
+    assert body == {"error": "decision_superseded", "pending_decision_id": "dec-live-2"}
+    assert source.capture_reads == 1
+
+
+def test_real_actor_restore_during_capture_refuses_the_old_boundary(real_actor):
+    actor, backend = real_actor
+    source, perception = _perception_fixture(actor)
+    instance = _capture_bridge(source, perception.frame)
+    saved = backend.save_state_bytes()
+
+    source.before_capture = lambda: backend.load_state_bytes(saved)
+    code, body, mime = instance.capture_response(instance._frame)
+    assert (code, mime) == (409, "application/json")
+    assert (body["association"], body["reason"]) == ("mismatch", "snapshot_changed")
+    assert body["png"] is None
+
+
+def test_framebufferless_backend_never_serves_capture_evidence():
+    backend = FakeGBAEmulator()
+    backend.get_screen = None
+    instance = EmulatorActor(backend, call_timeout_s=3)
+    try:
+        source = _ActorSource(instance)
+        source.read_snapshot()
+        frame = SimpleNamespace(
+            decision_id="dec-live",
+            run_id="synthetic",
+            snapshot_seq=source.atomic.frame + source.atomic.load_epoch,
+            state_fingerprint=fingerprint("field.free"),
+            goal_id="goal-live",
+            goal_revision=3,
+        )
+        bridge_instance = _capture_bridge(source, frame)
+        code, body, mime = bridge_instance.capture_response(bridge_instance._frame)
+        assert (code, mime) == (503, "application/json")
+        assert (body["association"], body["reason"], body["png"]) == (
+            "unavailable", "no_coherent_pair", None
+        )
+    finally:
+        assert instance.close(timeout=3)
