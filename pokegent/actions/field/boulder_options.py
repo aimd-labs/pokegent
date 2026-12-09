@@ -131,6 +131,76 @@ class BoulderPlans:
 Tile2 = tuple[int, int]
 
 
+def _exit_tile(goal: Goal, state: MapState, options: list[Option]) -> Tile2 | None:
+    """The overworld tile of the exit ``goal`` (a step-warp door / edge), or ``None`` when unknown.
+
+    A warp/edge option only carries coordinates when the navigation graph resolved its tile.  When
+    we cannot locate the exit we must NOT claim its gate is a proven boulder gate: absence of the
+    tile is unknown evidence, not proof.
+    """
+    ident = state.identity
+    if goal.kind == "warp":
+        oid = f"warp:{ident.group}:{ident.number}:{goal.key[0]}"
+    elif goal.kind == "edge":
+        conn = next((c for c in state.connections if c.direction == goal.key[0]), None)
+        oid = f"edge:{goal.key[0]}:{conn.dest_group}:{conn.dest_number}" if conn else ""
+    else:
+        return None
+    for o in options:
+        if o.id != oid:
+            continue
+        t = o.facts.get("target", {})
+        if isinstance(t, dict) and "x" in t and "y" in t:
+            try:
+                return (int(t["x"]), int(t["y"]))
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _exit_gating_boulder(
+    goal: Goal,
+    state: MapState,
+    world: Any,
+    positions: tuple[int, ...] | None,
+    mask: int | None,
+    start: Any,
+    options: list[Option],
+) -> bool:
+    """Whether ``goal`` is a *proven* boulder gate: a movable boulder on the live reachable
+    frontier, close to the exit approach, between the player and the door.
+
+    ``NoPlan(reason="unsolvable")`` is NOT by itself proof that the gate is a boulder puzzle: an
+    open step-warp, a Cut-only door, or an unrelated displaced boulder can all return the same
+    verdict from the solver.  We therefore only treat a goal-serving warp as a proven-unavailable
+    boulder gate when a pushable boulder actually stands between the player's walkable region and
+    the door.  Otherwise the evidence is unknown/conflicting and the warp must stay legal
+    (preserve independently-verified legal exits).
+    """
+    if goal.kind not in ("warp", "edge"):
+        return False
+    if positions is None or mask is None or start is None:
+        return False  # no region geometry -> evidence unknown, not proven
+    tile = _exit_tile(goal, state, options)
+    if tile is None:
+        return False
+    region = world.region(mask, positions, start)
+    reached = {(n[0], n[1]) for n in region.dist}
+    if tile in reached:
+        return False  # the exit is already reachable: not a boulder gate
+    for b in boulders(state):
+        if b.hidden:
+            continue
+        bx, by = b.xy
+        near = abs(bx - tile[0]) + abs(by - tile[1]) <= 2  # hugs the door approach
+        if not near or (bx, by) in reached:
+            continue
+        on_frontier = any(abs(bx - rx) + abs(by - ry) == 1 for rx, ry in reached)
+        if on_frontier:
+            return True
+    return False
+
+
 def _exit_goals(options: list[Option], state: MapState, objective: Any) -> tuple[Goal, ...]:
     """Current warp/edge goals that may need a boulder plan.
 
@@ -248,11 +318,14 @@ def _demote_warp_on_unsolvable_gate(
     capability,
     objective: Any,
 ) -> None:
-    """Mirror the ``cut_door`` gate: a goal-serving cross-map step-warp whose boulder gate the
-    solver calls ``unsolvable`` must not stay a clean LEGAL option, or the child churns on a warp
-    that provably cannot fire (E_POSTCONDITION_NOT_MET / map_unchanged, 2600+ frames).  Demote it
-    out of the legal set until the gate clears (once the boulder plan turns solvable the warp is
-    legal again and the push-then-enter route is offered).
+    """Mirror the ``cut_door`` gate: a goal-serving cross-map step-warp whose boulder gate is
+    *proven* unsolvable must not stay a clean LEGAL option, or the child churns on a warp that
+    cannot fire (E_POSTCONDITION_NOT_MET / map_unchanged, 2600+ frames).  Demote it out of the
+    legal set until the gate clears (once the boulder plan turns solvable the warp is legal again
+    and the push-then-enter route is offered).
+
+    ``_exit_gating_boulder`` must already have proven the gate is a boulder puzzle: a ``NoPlan``
+    alone does not distinguish a boulder gate from a Cut-only door or an unrelated boulder.
     """
     if not _warp_serves_cross_map_goal(goal, options, state, objective):
         return
@@ -264,6 +337,7 @@ def _demote_warp_on_unsolvable_gate(
         base = dict(o.facts)
         base["reason"] = "boulder_gate_unsolvable"
         base["goal_blocked"] = "unsolvable_boulder_gate"
+        base["gate"] = "proven_boulder"
         base["needs"] = {"move": capability.name, "badge": capability.badge_name}
         label = o.label or o.id
         options[i] = o.model_copy(
@@ -271,10 +345,11 @@ def _demote_warp_on_unsolvable_gate(
                 "legality": Legality.UNAVAILABLE,
                 "facts": base,
                 "description": (
-                    f"{label}. Not possible now: the entrance is blocked by a Strength boulder "
-                    "puzzle the engine cannot clear from here. Push the gating boulders with "
-                    f"Strength first (needs {capability.name} and the {capability.badge_name} "
-                    "Badge)."
+                    f"{label}. Not possible now: this entrance is behind a Strength-boulder "
+                    "puzzle the engine cannot clear from here (the boulder plan has no "
+                    "solution). Leave the map through another exit and come back to reset the "
+                    f"boulders, or solve the maze from the boulder side (needs {capability.name} "
+                    f"and the {capability.badge_name} Badge)."
                 )[:600],
             }
         )
@@ -347,6 +422,13 @@ def boulder_options(
     if state.player.surfing or state.player.biking or state.player.underwater:
         return []
     world = plans.world(state)
+    positions = mask = start = None
+    if hasattr(world, "initial"):  # a real BoulderWorld exposes the region; fake worlds may not
+        try:
+            positions, mask = world.initial()
+            start = world.start_node()
+        except (AttributeError, TypeError):
+            positions = mask = start = None
     exits = _exit_goals(options, state, objective)
     results = plans.plans(state, world, exits)
     capability = field_capability(snapshot, "strength")
@@ -390,7 +472,14 @@ def boulder_options(
             # boulder plan must not stay a clean LEGAL warp, or the child churns pressing a door
             # it can never cross (E_POSTCONDITION_NOT_MET / map_unchanged).  Demote it out of the
             # legal set so the decider moves to the Strength interaction instead (Dotted Hole).
-            if result.reason == "unsolvable":
+            # P1 (#650 review): only demote when the gate is *proven* to be a boulder puzzle.  A
+            # bare ``NoPlan(unsolvable)`` for the directly-targeted warp must not override a
+            # separately-choosable legal exit (unrelated boulder, Cut-only door, open step-warp);
+            # those stay legal.  ``bound`` is unknown evidence and is never demoted.
+            if (
+                result.reason == "unsolvable"
+                and _exit_gating_boulder(goal, state, world, positions, mask, start, options)
+            ):
                 _demote_warp_on_unsolvable_gate(goal, options, state, capability, objective)
             continue
         facts.update(_plan_facts(result, state, by_id))
