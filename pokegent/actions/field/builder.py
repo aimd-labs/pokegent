@@ -207,8 +207,32 @@ def _map_is_walk_sealed(options) -> bool:
         for option in options
         if option.facts.get("target", {}).get("kind") in ("warp", "edge")
     ]
-    if not exits or not all(option.legality is Legality.UNAVAILABLE for option in exits):
+    if not exits:
         return False
+    # A frame is genuinely sealed only when every exit is unreachable NOW.  A
+    # LEGAL/CONDITIONAL exit or a blocked exit that still resolves to a route is not
+    # sealed.
+    if any(
+        option.legality in (Legality.LEGAL, Legality.CONDITIONAL)
+        or (
+            (option.facts.get("target", {}).get("kind") in ("warp", "edge"))
+            and option.chooseable
+        )
+        for option in exits
+    ):
+        return False
+    # A blocked exit is a *recovery*, not a seal, only when it carries ITS OWN
+    # relaxed-route proof that a field move unblocks it (reason needs_field_move) --
+    # that is the target-specific evidence that clearing actually gates THIS exit --
+    # AND the clearing move is selectable now.  An unrelated field-move obstacle
+    # anywhere (a rock that gates no exit) must NOT suppress sealed/no_reachable_exit.
+    field_gated = [
+        option
+        for option in exits
+        if option.facts.get("reason") == "needs_field_move"
+    ]
+    if not field_gated:
+        return True  # every exit is unavailable and none is obstacle-recoverable
     return not any(
         option.chooseable
         and option.facts.get("target", {}).get("kind") == "obstacle"
@@ -3244,6 +3268,11 @@ class FieldBuilder:
             facts["trigger"] = info["trigger"]
         elif target.kind == "edge":
             t.update(direction=info["direction"], dest=info["dest"])
+            # Same-heading distinct exits (Six Island Water Path: three west edges)
+            # must stay distinguishable in FACTS, not only in executor args (#501):
+            # downstream consumers key same-direction edges by exact seam coords.
+            if isinstance(info.get("seam_x"), int) and isinstance(info.get("seam_y"), int):
+                t.update(seam_x=info["seam_x"], seam_y=info["seam_y"])
             facts["destination"] = info["dest_name"]
         elif target.kind in ("npc", "item"):
             obj = state.object_by_local_id(info["local_id"])
