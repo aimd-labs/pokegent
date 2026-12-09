@@ -51,25 +51,69 @@ class _Candidate:
 class DexFallback:
     """One session's ranking inputs: the table, the live sources, and the retirement ledger.
 
-    :attr:`skipped` holds ``(species, encounter method)`` pairs this session already tried and gave
-    up on, so an exhausted land target does not also hide the same species behind Surf or a rod.
-    The ranking never mutates it; the objective session retires a pair only once the replacement
-    actually reached the objective file, and gives it back when the file took another writer.
+    :attr:`skipped` holds ``(route map key, species, encounter method, capability signature)``
+    entries this session already tried and gave up on. A retirement names one acquisition: the
+    exact encounter route and the live capabilities that made it rank. It expires on its own
+    terms -- a different route (another map), a different method (another rod, Surf, Rock Smash),
+    a different capability signature (a lost or regained move, badge or rod), or an explicit
+    :meth:`rearm` makes the entry inactive again, so an uncommitted rotation can never silently
+    hide future candidates. The ranking never mutates the ledger; the objective session retires
+    an entry only once the replacement actually reached the objective file, and gives it back
+    when the file took another writer.
     """
 
     table: tuple[Encounter, ...]
     navigation: NavigationAdapter | None = None
     tables: GameTables | None = None
     directory: RomMapDirectory | None = None
-    skipped: set[tuple[int, str | None]] = field(default_factory=set, init=False)
+    skipped: set[tuple[tuple[int, int] | None, int, str | None, frozenset[str]]] = field(
+        default_factory=set, init=False,
+    )
+    #: Set once a ranking pass has observed the live capability signature. A retirement whose
+    #: route could not be resolved carries ``None`` and can never match a ranking entry, so it is
+    #: rearmed at the next ranking instead of hiding candidates forever.
+    _ranked: bool = field(default=False, init=False, repr=False)
 
-    def retire(self, species: int, method: str | None) -> None:
-        """Exclude this one ``(species, method)`` acquisition for the rest of the session."""
-        self.skipped.add((species, method))
+    def retire(self, route, species: int, method: str | None, capability: frozenset[str]) -> None:
+        """Exclude this one acquisition (route, species, method, capability) for this session.
 
-    def release(self, species: int, method: str | None) -> None:
+        ``route`` is the resolved map key of the exhausted target, or ``None`` when the target
+        names no resolvable route; a ``None`` route expires at the next ranking or :meth:`rearm`.
+        """
+        self.skipped.add((tuple(route) if route is not None else None, species, method, capability))
+
+    def release(self, route, species: int, method: str | None, capability: frozenset[str]) -> None:
         """Undo :meth:`retire` when the retirement never reached the objective file."""
-        self.skipped.discard((species, method))
+        self.skipped.discard((tuple(route) if route is not None else None,
+                              species, method, capability))
+
+    def rearm(self) -> None:
+        """Clear the whole ledger: an explicit replan (a new objective revision or a cleared file)
+        rearms every retired acquisition, including one whose route could not be resolved."""
+        self.skipped.clear()
+
+    def _signature(self, caps) -> frozenset[str]:
+        """The live capability facts a ranking can see (field moves, Surf, and the rods in bag)."""
+        return frozenset(caps.capabilities) | frozenset(
+            rod for rod, item in ROD_ITEMS.items() if item in caps.items
+        )
+
+    def _ranking_caps(self, snapshot):
+        """The live capability state one ranking pass sees; it also rearms expired retirements."""
+        from pokegent.navigation.capabilities import from_snapshot
+
+        nav = self.navigation
+        assert nav is not None  # only the navigation path ranks
+        here = snapshot.map.identity.group, snapshot.map.identity.number
+        nav.visited.note(here)
+        caps = from_snapshot(snapshot, visited_maps=frozenset(nav.visited.maps))
+        if self._ranked:
+            # A route-less retirement (``None``) never matches a ranking entry; once a ranking
+            # pass has observed the current signature it is obsolete, so rearm it instead of
+            # letting it hide future candidates forever.
+            self.skipped = {row for row in self.skipped if row[0] is not None}
+        self._ranked = True
+        return caps
 
     def from_snapshot(self, snapshot: StateSnapshot) -> dict[str, Any]:
         if not snapshot.usable or snapshot.pokedex is None or not snapshot.party:
@@ -105,13 +149,14 @@ class DexFallback:
             and snapshot.vars is not None
             and snapshot.vars.get(C.VAR_NATIONAL_DEX) == C.NATIONAL_DEX_VAR_VALUE
         )
-        best = self._rank(snapshot, owned, party, bag, capture=healthy and balls >= 10,
-                          national=national)
+        caps = self._ranking_caps(snapshot)
+        best = self._rank(snapshot, owned, party, bag, caps=caps,
+                          capture=healthy and balls >= 10, national=national)
         if best is not None:
             return best.proposal
-        if self._encounter_rates(owned, national=national):
+        if self._encounter_rates(owned, national=national, caps=caps):
             self._check_capture(healthy, balls)
-        elif self._retired_only(owned, national=national):
+        elif self._retired_only(owned, national=national, caps=caps):
             # Nothing but this session's own retirements is left, so a replan (a new objective
             # revision, a fresh session or a cleared file) is what can unstick the run.
             raise FallbackUnavailable(
@@ -122,10 +167,14 @@ class DexFallback:
             raise FallbackUnavailable(
                 "no unowned species with a reachable supported acquisition")
 
-    def _retired_only(self, owned, *, national) -> bool:
-        """Whether unowned candidates remain that only this session's retirements excluded."""
-        return bool(self.skipped) and bool(
-            self._encounter_rates(owned, national=national, ignoring_retired=True)
+    def _retired_only(self, owned, *, national, caps) -> bool:
+        """Whether unowned candidates remain that only this session's retirements excluded.
+
+        Only retirements that still match the live route and capability signature count: a
+        stale-signature or route-less entry cannot hide a candidate here.
+        """
+        return bool(
+            self._encounter_rates(owned, national=national, ignoring_retired=True, caps=caps)
         )
 
     def _dex_number(self, species: int, national: bool) -> int | None:
@@ -133,14 +182,13 @@ class DexFallback:
             return species
         return self.tables.national_dex(species) if national and self.tables is not None else None
 
-    def _available(self, species: int | None, owned: set[int], method: str | None = None) -> bool:
-        """Whether ``species`` is a live candidate for ``method``, not retired by this session.
+    def _available(self, species: int | None, owned: set[int]) -> bool:
+        """Whether ``species`` is a live evolution candidate, not retired by this session.
 
-        Only the pair is excluded: exhausting one acquisition path of a species leaves the others
-        (another rod, Surf, Rock Smash, an evolution) open to the ranking.
+        An evolution names no encounter route or method, so the encounter ledger never hides one:
+        exhausting a wild acquisition path of a species leaves its evolution open to the ranking.
         """
-        return (species is not None and species not in owned
-                and (species, method) not in self.skipped)
+        return species is not None and species not in owned
 
     @staticmethod
     def _check_capture(healthy: bool, balls: int) -> None:
@@ -168,11 +216,13 @@ class DexFallback:
         return _proposal(species, "train", {"map": map_name},
                          f"Catch species {species} at {map_name} (land).")
 
-    def _encounter_rates(self, owned, *, national=False, ignoring_retired=False):
+    def _encounter_rates(self, owned, *, national=False, ignoring_retired=False, caps=None):
         """Aggregate slot chances per ``(map, method, species)``.
 
         ``ignoring_retired`` is the diagnostics-only view :meth:`_retired_only` uses: it lists the
         candidates that exist but only this session's retirements hide, and changes no ranking.
+        ``caps`` is the live capability state the ledger is matched against; ``None`` (the
+        land-only entry point, which has no ranking) applies no retirement at all.
         """
         rates = {}
         for row in self.table:
@@ -181,24 +231,27 @@ class DexFallback:
                 continue
             if species is None or species in owned:
                 continue
+            key = row.map, row.method, species
+            if caps is not None:
+                route = _resolve_route(row.map)
+                entry = (route, species, row.method, self._signature(caps))
+                retired = entry in self.skipped
+            else:
+                retired = False
             # The candidate view drops what this session retired; the diagnostics view keeps only
             # it, which is what tells "nothing left to try" apart from "nothing unowned".
-            if ((species, row.method) in self.skipped) != ignoring_retired:
+            if retired != ignoring_retired:
                 continue
-            key = row.map, row.method, species
             chance, _rate = rates.get(key, (0.0, None))
             rates[key] = (min(1.0, chance + row.probability), row.encounter_rate)
         return rates
 
-    def _rank(self, snapshot, owned, party, bag, *, capture, national):
+    def _rank(self, snapshot, owned, party, bag, *, caps, capture, national):
         from pokegent.goals.validate import resolve_map
-        from pokegent.navigation.capabilities import from_snapshot
 
         state = snapshot.map
         nav = self.navigation
         here = state.identity.group, state.identity.number
-        nav.visited.note(here)
-        caps = from_snapshot(snapshot, visited_maps=frozenset(nav.visited.maps))
         methods = {"land"}
         methods.update(rod for rod, item in ROD_ITEMS.items() if bag[item] > 0)
         if caps.has("surf") or caps.surfing:
@@ -207,7 +260,7 @@ class DexFallback:
             methods.add("rock_smash")
 
         encounters = defaultdict(dict)
-        rates = self._encounter_rates(owned, national=national) if capture else {}
+        rates = self._encounter_rates(owned, national=national, caps=caps) if capture else {}
         for (label, method, species), (chance, rate) in rates.items():
             if method not in methods or (method not in ROD_ITEMS and rate == 0):
                 continue
@@ -408,6 +461,21 @@ def _encounter_site(area, x, y, method, caps):
              and front.terrain == "water") or (tile.surfable and front.surfable)):
             return True
     return False
+
+
+def _resolve_route(label):
+    """The resolved map key for a table map label, or ``None`` when it cannot be resolved.
+
+    Unresolvable labels (synthetic tables in tests, maps outside the local index) carry no route;
+    the ledger still keys them by species and method, and :meth:`DexFallback._ranking_caps` rearms
+    the route-less entries once a ranking pass has observed the live signature.
+    """
+    from pokegent.goals.validate import resolve_map
+
+    try:
+        return resolve_map(label)
+    except Exception:
+        return None
 
 
 def _proposal(species, kind, target, rationale):

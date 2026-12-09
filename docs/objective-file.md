@@ -390,16 +390,21 @@ Capture candidates require a full-HP non-egg party and at least ten capture ball
 or 4). The HP and ball thresholds apply to captures. At a safe field boundary in continue mode,
 the fallback retires a target after twelve wild encounters, six targeted walking or casting
 attempts, one verified Rock Smash attempt, or 120 input actions, recomputes the ranking and keeps
-the retired target out of it. Retirement is scoped to the one acquisition that was exhausted:
-the `(species, encounter_method)` pair the target named, held by this session's fallback only.
-An exhausted land target therefore leaves the same species reachable by Surf, Rock Smash or a rod,
-and an evolution candidate is never hidden by a retired encounter. A retirement whose replacement
-did not reach the objective file (rejected, or superseded by another writer) is given back, so a
-failed rotation cannot silently narrow the ranking. A newer objective revision still wins.
+the retired target out of it. Retirement is scoped to the one acquisition that was exhausted: the
+`(route map key, species, encounter_method)` entry under the live capability signature (the field
+moves, Surf and rods the ranking can see), held by this session's fallback only. An exhausted land
+target therefore leaves the same species reachable by Surf, Rock Smash or a rod and on another
+route, and an evolution candidate is never hidden by a retired encounter. The entry expires on its
+own terms: a different route, method or capability signature makes it inactive again, and an
+explicit replan (a newer objective revision, an agent objective or a cleared file) rearms every
+entry. A retirement whose replacement did not reach the objective file -- rejected, superseded by
+another writer, or left uncommitted by an unexpected ranking or proposal failure -- is given back,
+so a failed rotation cannot silently narrow the ranking. A newer objective revision still wins.
 
-When nothing is left but retired pairs, the session reports that explicitly
+When nothing is left but retired entries, the session reports that explicitly
 (`no alternative left: every unowned species is a target this session retired`) instead of the
-generic no-candidate message: the run needs a replan, not more of the same ranking.
+generic no-candidate message: the run needs a replan, not more of the same ranking. That diagnosis
+is distinct from a transient or unknown failure, which is reported as unavailable facts.
 
 Unresolved prerequisites, unknown facts, exhausted candidates and rejected proposals can lead to
 SAFE_PAUSE (`fallback_unavailable`, exit 1). Missing or invalid private encounter data is a setup

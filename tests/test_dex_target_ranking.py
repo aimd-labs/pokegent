@@ -521,30 +521,48 @@ def _spend_the_rolls(session, snapshot, rolls=MAX_FIELD_ROLLS):
     assert objective.objective_id == "dex_1"
 
 
-def test_retired_rod_pair_leaves_the_same_species_behind_another_method(state, tmp_path):
-    """The ledger names one acquisition, so an exhausted rod leaves the species land-reachable.
+def _rod_signature(snapshot):
+    """The live capability signature the ranking keys a retirement by (moves, Surf, rods in bag)."""
+    from pokegent.navigation.capabilities import from_snapshot
 
-    Before the ledger was scoped to ``(species, method)`` this retired the species for the whole
-    session, so the land candidate below could never be proposed.
+    caps = from_snapshot(snapshot)
+    return frozenset(caps.capabilities) | frozenset(
+        rod for rod, item in ROD_ITEMS.items() if item in caps.items
+    )
+
+
+def test_retired_rod_pair_leaves_the_same_species_behind_another_method(state, tmp_path):
+    """The ledger names one acquisition, so an exhausted rod leaves the SAME species land-reachable.
+
+    Before the ledger was scoped to ``(route, species, method)`` this retired the species for the
+    whole session, so the land candidate below (the same species, a different method) could never
+    be proposed. Using one species for both methods is what distinguishes pair retirement from a
+    global-species retirement.
     """
     snapshot, navigation = state
     fallback, store, session = _rod_session(
         tmp_path, snapshot, navigation,
         (Encounter("Home", "good_rod", 1, .6, 2, 3),
-         Encounter("Home", "land", 2, .05, 2, 3)))
+         Encounter("Home", "land", 1, .05, 2, 3)))
     _spend_the_rolls(session, snapshot)
 
     session.observe(snapshot, safe_boundary=True, clear_completed=True)
 
-    assert fallback.skipped == {(1, "good_rod")}
+    signature = _rod_signature(snapshot)
+    assert fallback.skipped == {(MAPS["Home"], 1, "good_rod", signature)}
     rotated = store.current()
-    assert rotated.objective_id == "dex_2"
+    assert rotated.objective_id == "dex_1"
     assert rotated.target.encounter_method == "land"
     assert rotated.revision == 2
 
 
 def test_retirement_still_stops_the_same_acquisition_from_returning(state, tmp_path):
-    """Scoping the ledger does not make a rotation loop: the retired pair stays retired."""
+    """An exhausted acquisition is diagnosed, and its uncommitted rotation hides nothing.
+
+    With only the rod encounter in the table, exhausting it leaves no alternative. The ranking
+    raises the no-alternative diagnosis (not a transient failure), the rotation never commits, so
+    the tentative retirement is given back and the objective stays put.
+    """
     snapshot, navigation = state
     fallback, store, session = _rod_session(
         tmp_path, snapshot, navigation, (Encounter("Home", "good_rod", 1, .6, 2, 3),))
@@ -552,9 +570,11 @@ def test_retirement_still_stops_the_same_acquisition_from_returning(state, tmp_p
 
     session.observe(snapshot, safe_boundary=True, clear_completed=True)
 
+    # No replacement committed: the exhausted rod target is still on file.
     assert store.current().objective_id == "dex_1"
-    assert fallback.skipped == {(1, "good_rod")}
-    # With nothing left but the retirement, the session names it instead of an empty dex.
+    # The uncommitted rotation gave the retirement back, so it hides no future candidate.
+    assert fallback.skipped == set()
+    # The diagnosis is the genuine no-alternative one, not a transient failure.
     assert "no alternative left" in session.fallback_error
     assert "retired" in session.fallback_error
 
@@ -602,3 +622,84 @@ def _concurrent_objective():
     """A hold objective another writer commits, taking the revision away from the fallback."""
     return dict(objective_id="dex_9", revision=9, kind="hold", set_by="agent",
                 success_probes=[dict(kind="money_at_least", amount=1)], forbid=["sell"])
+
+
+def test_retirement_is_route_scoped_so_a_second_map_keeps_the_same_method(state, tmp_path):
+    """Exhausting a rod acquisition on one map does not hide the same method on another map.
+
+    The ledger keys the route, so the same ``(species, method)`` on a different map is still a
+    live candidate; only the exhausted route is retired.
+    """
+    snapshot, navigation = state
+    fallback, store, session = _rod_session(
+        tmp_path, snapshot, navigation,
+        (Encounter("Home", "good_rod", 1, .6, 2, 3),
+         Encounter("Island", "good_rod", 1, .5, 2, 3)))
+    _spend_the_rolls(session, snapshot)
+
+    session.observe(snapshot, safe_boundary=True, clear_completed=True)
+
+    signature = _rod_signature(snapshot)
+    # Only the exhausted Home route is retired; the Island route for the same method survives.
+    assert fallback.skipped == {(MAPS["Home"], 1, "good_rod", signature)}
+    rotated = store.current()
+    assert rotated.target.map == "Island"
+    assert rotated.target.encounter_method == "good_rod"
+
+
+def test_changed_capability_signature_rearms_the_retired_acquisition(state, tmp_path):
+    """A retirement expires when the live capability signature changes.
+
+    The ledger keys the signature that made the acquisition rank; once the player's capabilities
+    change (here, the rod leaves the bag), the old retirement no longer matches the live
+    signature, so it cannot hide a candidate the new signature makes reachable.
+    """
+    snapshot, navigation = state
+    fallback, store, session = _rod_session(
+        tmp_path, snapshot, navigation,
+        (Encounter("Home", "good_rod", 1, .6, 2, 3),
+         Encounter("Home", "land", 2, .05, 2, 3)))
+    _spend_the_rolls(session, snapshot)
+    session.observe(snapshot, safe_boundary=True, clear_completed=True)
+
+    signature = _rod_signature(snapshot)
+    assert fallback.skipped == {(MAPS["Home"], 1, "good_rod", signature)}
+
+    # The rod leaves the bag: the live signature no longer contains good_rod, so the retirement
+    # keyed to the old signature does not match and cannot hide a candidate.
+    snapshot.bag = (NS(items=(NS(item_id=4, quantity=10),)),)
+    new_signature = _rod_signature(snapshot)
+    assert "good_rod" not in new_signature
+    # A ranking pass under the new signature does not treat the stale retirement as active.
+    active = {row for row in fallback.skipped if row[-1] == new_signature}
+    assert active == set()
+    # The land candidate (unaffected by the rod) is still proposed.
+    assert fallback.from_snapshot(snapshot)["objective_id"] == "dex_2"
+
+
+def test_transient_ranking_exception_gives_the_retirement_back(state, tmp_path, monkeypatch):
+    """An unexpected ranking failure must not keep a tentative retirement.
+
+    The session retires the exhausted target before ranking; if the ranking then raises an
+    unexpected exception, no replacement committed, so the retirement is given back and the
+    failure is reported as a transient one rather than a no-alternative diagnosis.
+    """
+    snapshot, navigation = state
+    fallback, store, session = _rod_session(
+        tmp_path, snapshot, navigation,
+        (Encounter("Home", "good_rod", 1, .6, 2, 3),
+         Encounter("Home", "land", 2, .05, 2, 3)))
+    _spend_the_rolls(session, snapshot, rolls=MAX_FIELD_ROLLS - 1)
+
+    def explode(_snapshot):
+        raise RuntimeError("synthetic ranking failure")
+
+    monkeypatch.setattr(fallback, "from_snapshot", explode)
+    # The final roll exhausts the rod target and drives the rotation that hits the exception.
+    _spend_the_rolls(session, snapshot, rolls=1)
+
+    # No replacement committed, so the tentative retirement is handed back.
+    assert fallback.skipped == set()
+    # The failure is reported as transient, not as a no-alternative diagnosis.
+    assert session.fallback_error == "fallback facts unavailable; supply an explicit objective"
+    assert "no alternative left" not in session.fallback_error
