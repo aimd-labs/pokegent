@@ -13,6 +13,7 @@ import textwrap
 import threading
 import time
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
@@ -21,6 +22,8 @@ from PIL import Image
 from pokegent.capture_evidence import (
     MATCH,
     MISMATCH,
+    REASON_UNKNOWN_RESTORE_EPOCH,
+    SCHEMA_VERSION,
     STALE,
     UNAVAILABLE,
     CaptureUnavailable,
@@ -230,6 +233,9 @@ def bridge(*, source=None, frame=None):
         frame.get(_CAPTURE_IDENTITY_KEY) if isinstance(frame, dict) else None
     )
     instance._condition = threading.Condition()
+    instance._choice = None
+    instance._stale_decision = False
+    instance._decision_valid = None
     return instance
 
 
@@ -249,6 +255,46 @@ def served(**overrides):
         "options": [{"id": "sign", "criterion": "read the sign"}],
         _CAPTURE_IDENTITY_KEY: identity(**overrides),
     }
+
+
+class BlockingSource:
+    """A read-only source that holds one paired read until the test releases it.
+
+    This is the control for the review's supersession case: the decision is chosen (or withdrawn)
+    while the read is in flight, so a response that only checked identity *before* the read would
+    serve pixels for a decision that is no longer pending.
+    """
+
+    def __init__(self, pair: PairedCapture) -> None:
+        self.pair = pair
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.reads = 0
+        self.inputs = 0
+
+    def paired_read_screen(self):
+        self.reads += 1
+        self.entered.set()
+        assert self.release.wait(5), "test must release the blocked paired read"
+        return self.pair
+
+    def press(self, *_args, **_kwargs) -> None:  # pragma: no cover - must never be called
+        self.inputs += 1
+
+
+def serve_in_thread(function, *args, **kwargs):
+    """Run ``function`` on its own thread and wait until it is blocked in a read."""
+    outcome: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            outcome["result"] = function(*args, **kwargs)
+        except BaseException as exc:  # noqa: BLE001 - reported to the assertion below
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, outcome
 
 
 def test_capture_endpoint_serves_nothing_without_an_explicit_source():
@@ -325,7 +371,10 @@ def test_expired_cached_image_is_not_served_even_though_it_was_fresh_when_bound(
     instance = bridge(source=source, frame=served())
     code, body, mime = instance.capture_response(instance._frame, png=True, evidence=evidence)
     assert (code, mime) == (409, "application/json")
-    assert body["association"] == MATCH and source.reads == 0
+    # The refusal is truthful about serving time: the record is no longer served and advertises no
+    # image, and the backend was not read a second time for it.
+    assert body["association"] == STALE and body["fresh"] is False and body["png"] is None
+    assert body["status"] == STALE and source.reads == 0
 
 
 def test_capture_response_validates_scale_before_reading_the_backend():
@@ -333,6 +382,116 @@ def test_capture_response_validates_scale_before_reading_the_backend():
     instance = bridge(source=source, frame=served())
     assert instance.capture_response(instance._frame, scale=9)[0] == 400
     assert source.reads == 0
+
+
+def test_a_decision_chosen_during_the_read_serves_no_pixels():
+    # The read is blocked *after* the pre-read identity check passed; the agent chooses while it
+    # is in flight. The old pair still matches its old identity, so only the post-read
+    # revalidation under the condition can keep it from answering HTTP 200 with pixels.
+    source = BlockingSource(pair(11, taken_at=time.monotonic()))
+    instance = bridge(source=source, frame=served())
+    thread, outcome = serve_in_thread(instance.capture_response, instance._frame, png=True)
+    assert source.entered.wait(5)
+    instance.choose({"frame_id": "external-1", "option_id": "sign"})
+    source.release.set()
+    thread.join(timeout=5)
+    assert "error" not in outcome, outcome.get("error")
+    code, body, mime = outcome["result"]
+    assert (code, mime) == (409, "application/json")
+    assert body["reason"] == "decision_superseded" and body["png"] is None
+
+
+def test_a_revalidated_cached_record_still_serves_when_nothing_was_superseded():
+    # The positive control for the revalidation above: the same decision is still pending when the
+    # read returns, so the bound record is served (and scaled) exactly as before.
+    evidence = bind_evidence(pair(11, taken_at=time.monotonic()), **identity())
+    source = Source(pair(11, taken_at=time.monotonic()))
+    instance = bridge(source=source, frame=served())
+    code, body, mime = instance.capture_response(
+        instance._frame, png=True, scale=2, evidence=evidence
+    )
+    assert (code, mime) == (200, "image/png")
+    assert body == evidence.scaled(2).png
+    assert source.reads == 0  # the cached record is served, never a second capture
+
+
+def test_a_stale_discard_during_the_read_serves_no_pixels():
+    source = BlockingSource(pair(11, taken_at=time.monotonic()))
+    instance = bridge(source=source, frame=served())
+    valid = threading.Event()
+    valid.set()
+    instance._decision_valid = valid.is_set
+    thread, outcome = serve_in_thread(instance.capture_response, instance._frame)
+    assert source.entered.wait(5)
+    valid.clear()  # the latched actor guard reports the observation as changed
+    source.release.set()
+    thread.join(timeout=5)
+    assert "error" not in outcome, outcome.get("error")
+    code, body, mime = outcome["result"]
+    assert (code, mime) == (409, "application/json")
+    assert body["reason"] == "decision_superseded" and body["png"] is None
+
+
+def test_an_unknown_observation_epoch_is_refused_instead_of_treated_as_a_wildcard():
+    # The sum ``snapshot_seq == emulator_frame + restore_epoch`` is not a restore identity: two
+    # different restores can produce the same sum, so an unknown epoch in the decision's identity
+    # must never be treated as a wildcard. A known epoch binds exactly, and the same sum coming
+    # from a different restore (or a different frame) is refused.
+    for epoch in (0, 1):
+        bound = bind_evidence(
+            pair(11, epoch, taken_at=time.monotonic()),
+            **{**identity(), "restore_epoch": epoch, "snapshot_seq": 11 + epoch},
+        )
+        assert bound.association == MATCH, bound
+    same_sum = bind_evidence(
+        pair(10, 1, taken_at=time.monotonic()),
+        **{**identity(), "restore_epoch": 0, "snapshot_seq": 11},
+    )
+    assert (same_sum.association, same_sum.reason) == (MISMATCH, "restore_epoch_changed")
+
+    instance = bridge(source=Source(pair(11, taken_at=time.monotonic())))
+    publish(instance, served(restore_epoch=None))
+    code, body, mime = instance.capture_response(instance._frame, png=True)
+    assert (code, mime) == (409, "application/json")
+    assert (
+        body["association"],
+        body["status"],
+        body["reason"],
+        body["fresh"],
+        body["png"],
+    ) == (MISMATCH, MISMATCH, REASON_UNKNOWN_RESTORE_EPOCH, False, None)
+    assert body["schema"] == SCHEMA_VERSION
+    assert body["decision_id"] == "dec-1"
+    assert instance._capture_source.reads == 0  # nothing was read for an unprovable boundary
+
+
+def test_a_cached_evidence_record_that_expired_is_not_advertised_as_fresh():
+    evidence = bind_evidence(pair(11, taken_at=time.monotonic()), **identity(), max_age_s=0.01)
+    assert evidence.public()["fresh"] is True and evidence.public()["png"] is not None
+    time.sleep(0.03)
+    late = evidence.public()
+    assert late["fresh"] is False and late["png"] is None and late["status"] == "match"
+
+
+def test_handler_refuses_pixels_when_the_decision_is_chosen_during_the_read():
+    # The real route, with a paired read held open: the choice lands while the backend read is
+    # blocked, and the released (still identity-matching) pair must not become HTTP 200 pixels.
+    source = BlockingSource(pair(11, taken_at=time.monotonic()))
+    instance = bridge(source=source)
+    publish(instance, served())
+    handler = instance._handler()
+    replies = Replies()
+    thread, _ = serve_in_thread(
+        handler.do_GET, request_for(instance, replies, path="/capture?png=1")
+    )
+    assert source.entered.wait(5)
+    instance.choose({"frame_id": "external-1", "option_id": "sign"})
+    source.release.set()
+    thread.join(timeout=5)
+    assert replies.items and replies.items[0][0] == 409
+    assert replies.items[0][1]["reason"] == "decision_superseded"
+    assert replies.items[0][1]["png"] is None and replies.items[0][1]["fresh"] is False
+    assert replies.items[0][2] == "application/json"  # JSON, never pixels
 
 
 # -- the real HTTP handler, without sockets ---------------------------------------------------

@@ -37,6 +37,28 @@ STALE = "stale"
 MISMATCH = "mismatch"
 UNAVAILABLE = "unavailable"
 
+#: Refusal reasons. ``REASONS`` is the set a record schema may ever carry.
+REASON_SUPERSEDED = "decision_superseded"
+REASON_UNKNOWN_RESTORE_EPOCH = "unknown_restore_epoch"
+REASON_RESTORE_EPOCH_CHANGED = "restore_epoch_changed"
+REASON_OBJECTIVE_CHANGED = "objective_changed"
+REASON_SNAPSHOT_CHANGED = "snapshot_changed"
+REASON_CAPTURE_TOO_OLD = "capture_too_old"
+REASON_NO_COHERENT_PAIR = "no_coherent_pair"
+REASON_ENCODE_FAILED = "encode_failed"
+REASONS = frozenset(
+    {
+        REASON_SUPERSEDED,
+        REASON_UNKNOWN_RESTORE_EPOCH,
+        REASON_RESTORE_EPOCH_CHANGED,
+        REASON_OBJECTIVE_CHANGED,
+        REASON_SNAPSHOT_CHANGED,
+        REASON_CAPTURE_TOO_OLD,
+        REASON_NO_COHERENT_PAIR,
+        REASON_ENCODE_FAILED,
+    }
+)
+
 #: Freshness bound: an evidence record whose capture is older than this is not bound.
 MAX_AGE_S = 2.0
 #: Bounds on the served typed-RAM context (known/unknown facts, never raw RAM).
@@ -97,8 +119,56 @@ class Evidence:
     def png_sha256(self) -> Optional[str]:
         return None if not self.png else hashlib.sha256(self.png).hexdigest()
 
+    @property
+    def served(self) -> bool:
+        """True only while this record is still servable: a ``match`` that is ``usable()`` now.
+
+        A refusal never advertises availability, and a record whose age has passed ``max_age_s``
+        stops being advertised the moment it expires, even though ``fresh`` was frozen ``True``
+        when it was bound.
+        """
+        return self.association == MATCH and self.usable()
+
+    def status(self) -> str:
+        """The serving-time verdict: ``"served"`` or the association of the refusal.
+
+        Status is recomputed from the capture boundary on every call, so a response can never
+        report a state that is not true at the instant it is written.
+        """
+        return "served" if self.served else self.association
+
+    def refusal(self, reason: Optional[str] = None) -> "Evidence":
+        """The same record demoted to a no-pixels refusal that states why it is not served now.
+
+        ``association``/``reason`` become the serving-time verdict and the image summary is
+        dropped, so no later reader can infer a bound image from a refused record.
+        """
+        if reason is not None and reason not in REASONS:
+            raise CaptureUnavailable(f"unknown evidence refusal reason: {reason!r}")
+        if self.association != MATCH:
+            # A refusal keeps the association it was bound with; only its reason is restated.
+            return replace(self, reason=reason if reason is not None else self.reason)
+        return replace(
+            self,
+            association=STALE,
+            reason=reason if reason is not None else self.reason,
+            fresh=False,
+            png=None,
+        )
+
     def public(self) -> dict[str, Any]:
-        """JSON-safe identity: no pixels, no raw RAM, bounded size."""
+        """JSON-safe identity: no pixels, no raw RAM, bounded size.
+
+        The image summary is advertised only for a record that is ``usable()`` at this instant, so
+        a refused or expired record never claims an available image. Identity, ``fresh`` and the
+        age numbers describe the capture boundary; ``association``/``reason`` keep saying which
+        fact made the record unusable, and ``status`` is the serving-time verdict.
+        """
+        usable = self.usable()
+        bound = self.association == MATCH
+        # A record that was a match but has expired is reported as no longer fresh: the frozen
+        # bind-time flag must never outlive the age bound.
+        fresh = True if usable else (False if self.fresh is None or bound else self.fresh)
         return {
             "schema": SCHEMA_VERSION,
             "association": self.association,
@@ -111,11 +181,12 @@ class Evidence:
             "objective": self.objective,
             "proven_objective": self.proven_objective,
             "emulator_frame": self.emulator_frame,
-            "fresh": self.fresh,
+            "status": "served" if usable else self.association,
+            "fresh": fresh,
             "max_age_s": self.max_age_s,
             "age_s": self.age_s,
             "context": dict(self.context),
-            "png": _image_summary(self.png),
+            "png": _image_summary(self.png) if usable else None,
         }
 
     def png_at(self, scale: int = 1) -> Optional[bytes]:
@@ -293,16 +364,30 @@ def bind_evidence(
         "max_age_s": max_age_s,
     }
     if pair is None:
-        return Evidence(association=UNAVAILABLE, reason="no_coherent_pair", **base)
-    epoch = pair.screen.load_epoch
-    if restore_epoch is not None and restore_epoch != epoch:
         return Evidence(
-            association=MISMATCH, reason="restore_epoch_changed", restore_epoch=epoch, **base
+            association=UNAVAILABLE, reason=REASON_NO_COHERENT_PAIR, **base
+        )
+    epoch = pair.screen.load_epoch
+    if restore_epoch is None:
+        # The bound observation never stated which savestate restore its snapshot belongs to.
+        # ``frame + epoch`` sums collide across restores in that case, so no image may be bound.
+        return Evidence(
+            association=MISMATCH,
+            reason=REASON_UNKNOWN_RESTORE_EPOCH,
+            restore_epoch=epoch,
+            **base,
+        )
+    if restore_epoch != epoch:
+        return Evidence(
+            association=MISMATCH,
+            reason=REASON_RESTORE_EPOCH_CHANGED,
+            restore_epoch=epoch,
+            **base,
         )
     if objective is not None and proven_objective != objective:
         return Evidence(
             association=MISMATCH,
-            reason="objective_changed",
+            reason=REASON_OBJECTIVE_CHANGED,
             restore_epoch=epoch,
             **base,
         )
@@ -315,13 +400,13 @@ def bind_evidence(
         or pair.snapshot.frame + pair.snapshot.load_epoch != snapshot_seq
     ):
         return Evidence(
-            association=MISMATCH, reason="snapshot_changed", restore_epoch=epoch, **base
+            association=MISMATCH, reason=REASON_SNAPSHOT_CHANGED, restore_epoch=epoch, **base
         )
     png = encode_png(pair.screen.image)
     if png is None:
         return Evidence(
             association=UNAVAILABLE,
-            reason="encode_failed",
+            reason=REASON_ENCODE_FAILED,
             restore_epoch=epoch,
             emulator_frame=pair.screen.frame,
             **base,
@@ -334,7 +419,7 @@ def bind_evidence(
     if fresh is False:
         return Evidence(
             association=STALE,
-            reason="capture_too_old",
+            reason=REASON_CAPTURE_TOO_OLD,
             restore_epoch=epoch,
             emulator_frame=pair.screen.frame,
             fresh=fresh,
@@ -356,6 +441,15 @@ def bind_evidence(
 __all__ = [
     "MATCH",
     "MISMATCH",
+    "REASONS",
+    "REASON_CAPTURE_TOO_OLD",
+    "REASON_ENCODE_FAILED",
+    "REASON_NO_COHERENT_PAIR",
+    "REASON_OBJECTIVE_CHANGED",
+    "REASON_RESTORE_EPOCH_CHANGED",
+    "REASON_SNAPSHOT_CHANGED",
+    "REASON_SUPERSEDED",
+    "REASON_UNKNOWN_RESTORE_EPOCH",
     "STALE",
     "UNAVAILABLE",
     "CaptureUnavailable",

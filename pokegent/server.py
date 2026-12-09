@@ -14,7 +14,17 @@ from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from pokegent.capture_evidence import UNAVAILABLE, bind_evidence, capture_pair
+from pokegent.capture_evidence import (
+    MATCH,
+    MISMATCH,
+    REASON_SNAPSHOT_CHANGED,
+    REASON_SUPERSEDED,
+    REASON_UNKNOWN_RESTORE_EPOCH,
+    SCHEMA_VERSION,
+    UNAVAILABLE,
+    bind_evidence,
+    capture_pair,
+)
 from pokegent.dashboard.stream.frames import FrameHub
 from pokegent.options.diagnostics import served_diagnostics
 from pokegent.options.models import (
@@ -81,13 +91,41 @@ def _evidence_matches_identity(evidence: Any, identity: Mapping[str, Any]) -> bo
         and (getattr(evidence, "run_id", "") or "") == (identity.get("run_id") or "")
         and getattr(evidence, "snapshot_seq", None) == identity.get("snapshot_seq")
         and getattr(evidence, "state_fingerprint", "") == identity.get("state_fingerprint")
-        and (
-            expected_epoch is None
-            or getattr(evidence, "restore_epoch", None) == expected_epoch
-        )
+        and expected_epoch is not None
+        and getattr(evidence, "restore_epoch", None) == expected_epoch
         and objective.get("id") == identity.get("goal_id")
         and objective.get("revision") == identity.get("goal_revision")
     )
+
+
+def _observation_still_current(owner: Any) -> bool:
+    """Re-check the pending observation after an unbounded read: nothing was superseded.
+
+    Called without holding the decider lock. An accepted choice, a withdrawn (stale) decision, a
+    missing frame, or a failed observation-validity guard all mean the pixels this caller read no
+    longer belong to a pending decision.
+
+    The external frame token and the published identity are deliberately *not* compared here:
+    the same-snapshot refresh path republishes both under the still-pending decision, so requiring
+    them to be unchanged would refuse an image that is still bound to the observation it was read
+    for. Those two are revalidated at serving time by the route, where the token the caller asked
+    for is still in hand (see :meth:`ExternalDecider._pending_token_current`).
+    """
+    with owner._condition:
+        if owner._frame is None or owner._choice is not None or owner._stale_decision:
+            return False
+        valid = owner._decision_valid
+        if valid is not None and not valid():
+            return False
+    return True
+
+
+def _superseded_record(evidence: Any, reason: str) -> dict[str, Any]:
+    """The refusal served when the decision moved on during a pending capture read.
+
+    It carries the serving-time status (never a frozen match) and no image summary.
+    """
+    return evidence.refusal(reason).public()
 
 
 def _filtered_reason(option: Any) -> str:
@@ -404,7 +442,8 @@ class ExternalDecider:
                 if parsed.path == "/capture":
                     # Opt-in image evidence bound to the pending decision. It reads through the
                     # existing read-only source and serves no pixels unless the backend proves the
-                    # pair belongs to this decision.
+                    # pair belongs to this decision, and unless that decision is still pending after
+                    # the (potentially blocking) read returned.
                     if not self._authorized():
                         return
                     query = parse_qs(parsed.query, keep_blank_values=True)
@@ -420,6 +459,7 @@ class ExternalDecider:
                     asked = query.get("decision", [None])[0]
                     with owner._condition:
                         pending = dict(owner._frame) if owner._frame is not None else None
+                        token = pending.get("frame_id") if pending is not None else None
                     if pending is None:
                         self._send(409, {"error": "no pending decision to bind image evidence to"})
                         return
@@ -442,6 +482,13 @@ class ExternalDecider:
                         logging.getLogger(__name__).debug("capture evidence failed: %s", exc)
                         self._send(503, {"error": "image evidence is unavailable"})
                         return
+                    # The read/encode work may have taken long enough for a choice, an objective
+                    # refresh or a stale discard to supersede this observation. Revalidate the
+                    # external frame token under the condition before any pixels leave the bridge;
+                    # no lock is held across the read itself.
+                    if code == 200 and not owner._pending_token_current(token):
+                        code, content_type = 409, "application/json"
+                        body = {"error": "decision_superseded", "png": None}
                     if content_type == "application/json":
                         self._send(code, body)
                     else:
@@ -886,6 +933,20 @@ class ExternalDecider:
         """Bind a same-snapshot frame refresh used while an agent is choosing."""
         self._pending_frame_refresh = refresh
 
+    def _pending_token_current(self, token: Any) -> bool:
+        """Whether the served decision with this external frame token is still pending.
+
+        Used after a capture read that could have blocked: a choice, a refresh that moved the
+        frame token, a stale discard or an idle decider all supersede those pixels.
+        """
+        with self._condition:
+            if self._frame is None or self._choice is not None or self._stale_decision:
+                return False
+            if self._frame.get("frame_id") != token:
+                return False
+            valid = self._decision_valid
+            return True if valid is None else bool(valid())
+
     def bind_decision_valid(self, valid: Any) -> None:
         """Read a latched actor guard; never read the emulator on the HTTP thread."""
         self._decision_valid = valid
@@ -1088,6 +1149,11 @@ class ExternalDecider:
         never becomes a second writer. The image is served only when the pair carries the same
         frame and restore epoch as the decision it is bound to; otherwise the record says which
         fact is missing and carries no pixels.
+
+        A choice, an objective refresh or a stale discard can supersede the pending observation
+        *while* that read is in flight, so the identity is revalidated under the condition after
+        all read/encode work: no lock is held across the unbounded backend call, yet no pixels are
+        served for a decision that is no longer pending.
         """
         if type(scale) is not int or not 1 <= scale <= 4:
             return 400, {"error": "scale must be an integer from 1 to 4"}, "application/json"
@@ -1100,15 +1166,35 @@ class ExternalDecider:
         published = self._capture_identity
         if published is None or dict(identity) != published:
             return 409, {"error": "pending decision identity changed"}, "application/json"
+        if not isinstance(identity.get("restore_epoch"), int):
+            # ``frame + epoch`` sums collide across restores when the observation epoch is unknown,
+            # so a bound image is refused instead of guessed: the request stays text-only.
+            return (
+                409,
+                {
+                    "schema": SCHEMA_VERSION,
+                    "association": MISMATCH,
+                    "reason": REASON_UNKNOWN_RESTORE_EPOCH,
+                    "decision_id": identity.get("decision_id"),
+                    "status": MISMATCH,
+                    "fresh": False,
+                    "png": None,
+                },
+                "application/json",
+            )
         if evidence is not None:
             # The diagnosis request already bound this exact image at serve time. Serve those
             # bytes rather than taking a second capture that could belong to a later instant, but
             # re-check identity and age now: both can change while the image waits to be served.
-            if not evidence.usable() or not _evidence_matches_identity(evidence, identity):
-                return 409, evidence.public(), "application/json"
-            evidence = evidence.scaled(scale) if png else evidence
+            if not _evidence_matches_identity(evidence, identity):
+                return 409, evidence.refusal(REASON_SNAPSHOT_CHANGED).public(), "application/json"
+            if not evidence.usable():
+                # The record is still the same match; only its age at serving time changed.
+                return 409, evidence.refusal(None).public(), "application/json"
+            if not _observation_still_current(self):
+                return 409, _superseded_record(evidence, REASON_SUPERSEDED), "application/json"
             if png:
-                return 200, evidence.png or b"", "image/png"
+                return 200, evidence.scaled(scale).png or b"", "image/png"
             return 200, evidence.public(), "application/json"
         source = self._capture_source
         if source is None:
@@ -1118,6 +1204,8 @@ class ExternalDecider:
         # typed game fact, so nothing about the proven objective is invented.
         objective = None if goal_id is None or type(goal_revision) is not int else (
             str(goal_id), goal_revision)
+        # One unbounded read-only grab, taken without holding the decider lock; the observation is
+        # revalidated below, after the encode/scale work.
         evidence = bind_evidence(
             capture_pair(source),
             decision_id=str(identity["decision_id"]),
@@ -1128,15 +1216,21 @@ class ExternalDecider:
             objective=objective,
             proven_objective=objective,
         )
-        evidence = evidence.scaled(scale) if png else evidence
-        if not evidence.usable():
+        if not evidence.usable() or not _evidence_matches_identity(evidence, identity):
+            record = (
+                evidence.public()
+                if evidence.association != MATCH
+                else evidence.refusal(REASON_SNAPSHOT_CHANGED).public()
+            )
             return (
                 503 if evidence.association == UNAVAILABLE else 409,
-                evidence.public(),
+                record,
                 "application/json",
             )
+        if not _observation_still_current(self):
+            return 409, _superseded_record(evidence, REASON_SUPERSEDED), "application/json"
         if png:
-            return 200, evidence.png or b"", "image/png"
+            return 200, evidence.scaled(scale).png or b"", "image/png"
         return 200, evidence.public(), "application/json"
 
     def frame_response(

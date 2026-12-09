@@ -618,21 +618,31 @@ identity by itself.
 
 `bind_evidence()` associates a pair with a decision's identity and reports exactly one
 association: `match` (same snapshot sequence, restore epoch and objective, fresh within
-`max_age_s`), `stale` (`capture_too_old`), `mismatch` (`restore_epoch_changed`,
-`objective_changed` or `snapshot_changed`), or `unavailable` (`no_coherent_pair`,
-`encode_failed`). Freshness is re-evaluated against `max_age_s` whenever cached evidence is
-served, not frozen at bind time. The record (`Evidence.public()`) is JSON-safe identity only: schema
-`capture-evidence/1`, decision id/run id, snapshot sequence, state fingerprint, objective id and
-revision, the capture's own emulator frame and restore epoch, `fresh`/`age_s`/`max_age_s`, a
-bounded known/unknown RAM context (values that are `"unknown"` stay unknown; nothing is filled in
-from the decision), and a `png` summary of sha256, byte length and dimensions. Pixels are served
-only for a `match`, only on request, at most 4x nearest-neighbour enlargement, and are never
-written to disk, persisted in run output or logged.
+`max_age_s`), `stale` (`capture_too_old`), `mismatch` (`unknown_restore_epoch`,
+`restore_epoch_changed`, `objective_changed` or `snapshot_changed`), or `unavailable`
+(`no_coherent_pair`, `encode_failed`). A bound observation that never stated which restore its
+snapshot belongs to yields `unknown_restore_epoch` and no image: `frame + epoch` sums collide
+across restores, so the request stays text-only rather than guessing a wildcard epoch. Freshness
+is re-evaluated against `max_age_s` whenever cached evidence is served, not frozen at bind time.
+The record (`Evidence.public()`) is JSON-safe identity only: schema `capture-evidence/1`, decision
+id/run id, snapshot sequence, state fingerprint, objective id and revision, the capture's own
+emulator frame and restore epoch, the serving-time `status` (`served` for a usable match, else the
+association), `fresh`/`age_s`/`max_age_s`, a bounded known/unknown RAM context (values that are
+`"unknown"` stay unknown; nothing is filled in from the decision), and a `png` summary of sha256,
+byte length and dimensions. The `png` summary and a truthful `fresh` are emitted only while the
+record is still usable at the instant it is written, so a record that expired after binding is
+reported as no longer fresh and never advertises an image. Pixels are served only for a `match`,
+only on request, at most 4x nearest-neighbour enlargement, and are never written to disk, persisted
+in run output or logged.
 
 The optional `GET /capture` route serves the record, or `?png=1` the bound image, and refuses with
 `409`/`503` (no image) when the decision has no capture identity, has been superseded
 (`?decision=`), the cached record no longer matches the published identity or age, the evidence is
-not a match, or the backend cannot supply it. `/screenshot`,
+not a match, or the backend cannot supply it. The pending decision can still be chosen or
+withdrawn while that read-only capture is in flight, so the external frame token, the decision
+validity and the stale/choice state are revalidated under the bridge condition *after* the read
+and encode work: a superseded observation is refused with `409` and reason
+`decision_superseded`, with no lock held across the unbounded backend call. `/screenshot`,
 `/frame`, `/briefing`, the choice SDK and the provider payload are unchanged; text-only clients
 keep the existing contract. No ROM, save, native backend, network or provider dependency is
 involved.
