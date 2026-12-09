@@ -595,3 +595,36 @@ observed current RAM or readiness. The unrestricted incomplete interpretation an
 unsupported branch remain visible. Three exact spatial exceptions remain unresolved.
 No static derivation completes an objective: both persistent milestones still need
 current usable same-snapshot proof through the existing session/runner boundary.
+
+## 21. capture-evidence/1 (additive): an optional game image bound to one decision
+
+`GET /frame` and `GET /screenshot` are independent: the frame carries its own identity while the
+screenshot serves the last completed capture, so an agent can be offered legal choices for one
+state and see pixels from another. Capture evidence is the additive, opt-in answer (#619, slice of
+#617): a game-only image or bounded reference tied to the run, decision, snapshot, emulator frame
+and restore epoch, with explicit freshness and validity, served on the loopback bridge only.
+
+The pair is produced by one `EmulatorActor.paired_read_screen()` boundary: a single queued read on
+the emulator thread takes one RAM snapshot and one framebuffer copy before any queued input, so it
+advances no frame, writes no input and is never a second writer. A backend without a framebuffer,
+one that fails, or one whose two halves disagree on frame counter or restore epoch yields no pair;
+identity is reported unknown, never invented.
+
+`bind_evidence()` associates a pair with a decision's identity and reports exactly one
+association: `match` (same snapshot sequence, restore epoch and objective, fresh within
+`max_age_s`), `stale` (`capture_too_old`), `mismatch` (`restore_epoch_changed`,
+`objective_changed` or `snapshot_changed`), or `unavailable` (`no_coherent_pair`,
+`encode_failed`). The record (`Evidence.public()`) is JSON-safe identity only: schema
+`capture-evidence/1`, decision id/run id, snapshot sequence, state fingerprint, objective id and
+revision, the capture's own emulator frame and restore epoch, `fresh`/`age_s`/`max_age_s`, a
+bounded known/unknown RAM context (values that are `"unknown"` stay unknown; nothing is filled in
+from the decision), and a `png` summary of sha256, byte length and dimensions. Pixels are served
+only for a `match`, only on request, at most 4x nearest-neighbour enlargement, and are never
+written to disk, persisted in run output or logged.
+
+The optional `GET /capture` route serves the record, or `?png=1` the bound image, and refuses with
+`409`/`503` (no image) when the decision has no capture identity, has been superseded
+(`?decision=`), the evidence is not a match, or the backend cannot supply it. `/screenshot`,
+`/frame`, `/briefing`, the choice SDK and the provider payload are unchanged; text-only clients
+keep the existing contract. No ROM, save, native backend, network or provider dependency is
+involved.
