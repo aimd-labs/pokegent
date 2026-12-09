@@ -519,7 +519,7 @@ class ObjectiveStore:
         if kind == "reach":
             pass
         elif kind in ("dex", "collect") and all(
-            probe.kind in ("dex_owned", "dex_count") for probe in probes
+            probe.kind in ("dex_owned", "dex_count", "item") for probe in probes
         ):
             pass
         else:
@@ -540,9 +540,14 @@ class ObjectiveStore:
             if target.x is not None and target.y is not None:
                 detail += f" at tile ({target.x}, {target.y})"
         else:
+            target_desc = (
+                f"item {target.item}"
+                if target.item is not None
+                else f"dex {target.species or target.count}"
+            )
             detail = (
-                "current snapshot already satisfies the dex target "
-                f"{target.species or target.count}"
+                "current snapshot already satisfies the objective target "
+                f"{target_desc}"
             )
         return Reason("objective_already_satisfied", "target", detail)
 
