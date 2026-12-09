@@ -691,6 +691,20 @@ def _r_battle_progress(f: Mapping[str, Any]) -> list[str]:
 
 def _r_switch(f: Mapping[str, Any]) -> list[str]:
     out: list[str] = []
+    training = f.get("is_training_target")
+    if training is True:
+        bits: list[str] = []
+        level, foe_level = _num(f.get("target_level")), _num(f.get("foe_level"))
+        hp, max_hp = _num(f.get("target_hp")), _num(f.get("target_max_hp"))
+        if level is not None and foe_level is not None:
+            bits.append(f"Lv {_fmt(level)} vs foe Lv {_fmt(foe_level)}")
+        if hp is not None:
+            bits.append(f"HP {_fmt(hp)}" + (f"/{_fmt(max_hp)}" if max_hp is not None else ""))
+        if f.get("training_target_cannot_battle") is True:
+            bits.append("cannot battle now")
+        out.append("training target" + (f" ({', '.join(bits)})" if bits else ""))
+    elif training is False:
+        out.append("not a training target")
     types = _str_list(f.get("types"))
     if types and "species" in f:
         out.append(f"{'/'.join(types)} type")
