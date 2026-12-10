@@ -837,6 +837,14 @@ class NavigationPlanner:
             isolated component of the destination map with no way onward.  ``_landing_continuation``
             boundedly re-walks the landing map and confirms a corridor-forward edge before the door
             is preferred, preserving the known advancing frontier as the negative control.
+
+        A sealed objective door is still the door to approach.  When the terminal warp carries an
+        unmet requirement (Ruin Valley's strength/Cut-sealed Dotted Hole door, #661), return the
+        same walk prefix with the warp's labels as ``unmet`` instead of dropping it for the cheaper
+        open corridor crossing.  Unmet edges are only expanded so this terminal warp can be found;
+        every other unmet edge is skipped, so the prefix never walks through a closed gate while the
+        caller still sees why the step is blocked and the boulder maze and walk in front of it stay
+        on the served route.
         """
         # Reserve one bounded, shared charged budget for ALL of this optional search -- the door
         # walk AND every landing-continuation probe charge the same counter, computed as a share
@@ -869,25 +877,25 @@ class NavigationPlanner:
             (0, 0, next(sequence), start_state)
         ]
         explored = 0
+        sealed_landing: NavigationPlan | None = None
         while heap:
             cost, _order, _index, search_state = heapq.heappop(heap)
             node, stateful_flags = search_state
             if cost != distance.get(search_state):
                 continue
             if not self._take_door_expansion(charged):
-                return None
+                return sealed_landing
             explored += 1
             effective = self._capabilities_for_state(capabilities, stateful_flags, tracked_flags)
             for edge in self.graph.edges_from(
                 node,
                 effective,
                 live=live if node.map_key == start.map_key else None,
-                include_unmet=False,
+                include_unmet=True,
             ):
                 dest_rank = rank.get(edge.destination.map_key)
                 if (
                     edge.kind == "warp"
-                    and not edge.unmet
                     and dest_rank is not None
                     and dest_rank > start_rank
                     and self._landing_continuation(
@@ -895,14 +903,27 @@ class NavigationPlanner:
                     )
                 ):
                     route = self._route_stateful(parent, search_state) + (edge,)
-                    return NavigationPlan(
+                    plan = NavigationPlan(
                         start,
                         target,
                         sum(row.cost for row in route),
                         route,
-                        unmet=(),
+                        unmet=tuple(dict.fromkeys(edge.unmet)),
                         explored=explored,
                     )
+                    if edge.unmet:
+                        # Retain the sealed door as a bounded fallback but keep searching so a
+                        # farther OPEN door to the same objective is still preferred (P1 #662).
+                        # The prefix is never walked through this closed gate either way.
+                        if sealed_landing is None or plan.cost < sealed_landing.cost:
+                            sealed_landing = plan
+                    else:
+                        # The OPEN door is a usable step: prefer it over any sealed candidate.
+                        return plan
+                if edge.unmet:
+                    # Only the terminal warp may be unmet: it is the blocked step the frame must
+                    # name.  Never walk the prefix through a closed gate.
+                    continue
                 # Current-map only: never expand through an edge that leaves ``start``'s map. The
                 # terminal warp handled above is the only transition allowed across a boundary.
                 if edge.destination.map_key != start.map_key:
@@ -915,7 +936,7 @@ class NavigationPlanner:
                 distance[next_state] = new_cost
                 parent[next_state] = search_state, edge
                 heapq.heappush(heap, (new_cost, next(sequence), 0, next_state))
-        return None
+        return sealed_landing
 
     def _landing_continuation(
         self,
