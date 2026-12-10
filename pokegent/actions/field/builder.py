@@ -1932,6 +1932,10 @@ class FieldBuilder:
             return options
         if target.legality is Legality.UNSUPPORTED:
             return options
+        if target.legality is Legality.UNKNOWN:
+            # No proven path today (e.g. closed/verification-pending door): the retry pin must
+            # not mint LEGAL for a warp the planner cannot prove reachable. (#654 P1)
+            return options
         restorable = {"route_focus", "local_objective_focus", "alternating_without_progress"}
         if (
             target.legality is Legality.UNAVAILABLE
