@@ -10,6 +10,7 @@ from test_summit_strength_boulder import _armed_snapshot
 from pokegent.actions._exec.executor import Executor
 from pokegent.actions._exec.models import ActionResult, ActionStatus, ExecutionKind, Tap, WaitUntil
 from pokegent.actions._exec.registry import Arg, ExecutorRegistry, ExecutorSpec, VerifierRegistry
+from pokegent.actions.field.attempts import capability_signature
 from pokegent.actions.field.builder import TALK_TO, FieldBuilder
 from pokegent.actions.field.verify import verifier_specs
 from pokegent.errors import ErrorCode
@@ -160,6 +161,40 @@ def test_mixed_errors_progress_and_battle_interruptions_do_not_count_as_identica
     _fail(runner, ErrorCode.E_INTERRUPTED_SCENE, status=ActionStatus.INTERRUPTED,
           interrupted_scene="battle.action_menu")
     assert runner._perceive().frame.get(PUSH).chooseable
+
+
+def test_battle_interruptions_clear_the_macro_cleanup_failure_on_an_accepted_warp():
+    runner, source, _ = _runner()
+    builder = runner.perceiver.builders.for_scene("field.free")
+    assert isinstance(builder, FieldBuilder)
+    warp_id = "warp:91:7:0"
+    state = source.snapshot.map
+    key = builder.ledger.key(
+        warp_id,
+        (state.identity.group, state.identity.number),
+        capability_signature(source.snapshot),
+    )
+
+    for _ in range(3):
+        frame = runner._perceive().frame
+        assert frame.get(warp_id).chooseable
+        # A dropped macro records its bounded cleanup reason before the runner observes the
+        # battle handoff, so the ledger temporarily has a failure row for the same attempt.
+        builder.ledger.record_failure(key, "no_warp")
+        runner._record_result(
+            frame,
+            warp_id,
+            ActionResult(
+                status=ActionStatus.INTERRUPTED,
+                error_code=ErrorCode.E_INTERRUPTED_SCENE,
+                interrupted_scene="battle.message",
+            ),
+        )
+
+    warp = runner._perceive().frame.get(warp_id)
+    assert warp.chooseable
+    assert warp.facts.get("selection_reason") != "repeated_failure"
+    assert builder.ledger.failures(key) == 0
 
 
 def _place(source, xy, **map_updates):

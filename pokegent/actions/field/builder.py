@@ -434,6 +434,18 @@ class FieldBuilder:
             result.status is ActionStatus.APPLIED
             or (result.progressed is True and not approach_only)
         )
+        if interrupted:
+            # The macro's generator can be dropped at a scene handoff after its finally block
+            # recorded a bound failure (notably ``no_warp`` for a battle on the final warp
+            # input).  The runner reports the real outcome as an interruption, so that cleanup
+            # row is not evidence against the option.
+            state = snapshot.map
+            if state is not None:
+                self.ledger.record_success(self.ledger.key(
+                    option_id,
+                    (state.identity.group, state.identity.number),
+                    capability_signature(snapshot),
+                ))
         failed = result.status in (ActionStatus.TIMED_OUT, ActionStatus.UNCERTAIN)
         self.ledger.record_typed_outcome(
             scope, typed_action_key(snapshot, option),
