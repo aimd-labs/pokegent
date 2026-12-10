@@ -10,7 +10,12 @@ from test_summit_strength_boulder import _armed_snapshot
 from pokegent.actions._exec.executor import Executor
 from pokegent.actions._exec.models import ActionResult, ActionStatus, ExecutionKind, Tap, WaitUntil
 from pokegent.actions._exec.registry import Arg, ExecutorRegistry, ExecutorSpec, VerifierRegistry
-from pokegent.actions.field.attempts import AttemptLedger, capability_signature
+from pokegent.actions.field.attempts import (
+    AttemptLedger,
+    capability_signature,
+    field_failure_scope,
+    typed_action_key,
+)
 from pokegent.actions.field.builder import TALK_TO, FieldBuilder
 from pokegent.actions.field.macros import executor_specs
 from pokegent.actions.field.verify import verifier_specs
@@ -488,6 +493,219 @@ def test_a_real_mid_route_battle_interruption_keeps_prior_approach_failures():
     ledger.record_failure(walk_key, "grass_walk_step_failed")
     assert ledger.failures(walk_key) == 3
     assert ledger.hidden(walk_key)
+
+
+def _seed_typed_failures(builder, source, frame, option_id, code):
+    """Earlier typed evidence for the same option/approach, as two timeouts would leave it."""
+    scope = field_failure_scope(source.snapshot, frame.goal_id, frame.goal_revision)
+    assert scope is not None
+    builder.ledger.observe_field_scope(scope)
+    key = typed_action_key(source.snapshot, frame.get(option_id))
+    for _ in range(2):
+        builder.ledger.record_typed_outcome(
+            scope, key, code, clear=False, window=64,
+        )
+    assert builder.ledger.repeated_failure(key) is code
+    return key
+
+
+def test_dropped_generator_after_a_completed_step_keeps_earlier_typed_failures():
+    """A timeout after a completed step is not a success: earlier typed failures survive."""
+    runner, source, _ = _runner()
+    builder = runner.perceiver.builders.for_scene("field.free")
+    assert isinstance(builder, FieldBuilder)
+    frame = runner._perceive().frame
+    option = frame.get(PUSH)
+    key = _seed_typed_failures(
+        builder, source, frame, PUSH, ErrorCode.E_WAIT_TIMEOUT_FRAMES,
+    )
+    ledger_key = builder.ledger.key(
+        PUSH,
+        (source.snapshot.map.identity.group, source.snapshot.map.identity.number),
+        capability_signature(source.snapshot),
+    )
+    builder.ledger.record_failure(
+        ledger_key, "no_warp", cleanup=True, attempt=frame.decision_id,
+    )
+
+    runner._record_result(
+        frame,
+        PUSH,
+        ActionResult(
+            status=ActionStatus.TIMED_OUT,
+            error_code=ErrorCode.E_WAIT_TIMEOUT_FRAMES,
+            progressed=True,
+        ),
+    )
+
+    assert option.chooseable  # the pre-action option really was offered
+    assert builder.ledger.repeated_failure(key) is ErrorCode.E_WAIT_TIMEOUT_FRAMES
+    assert runner._perceive().frame.get(PUSH).facts["reason"] == "repeated_failure"
+
+
+def test_dropped_generator_later_tap_interruption_keeps_earlier_typed_failures():
+    """Control: a later-tap interruption also leaves earlier typed failures in place."""
+    runner, source, _ = _runner()
+    builder = runner.perceiver.builders.for_scene("field.free")
+    assert isinstance(builder, FieldBuilder)
+    frame = runner._perceive().frame
+    key = _seed_typed_failures(
+        builder, source, frame, PUSH, ErrorCode.E_WAIT_TIMEOUT_FRAMES,
+    )
+    ledger_key = builder.ledger.key(
+        PUSH,
+        (source.snapshot.map.identity.group, source.snapshot.map.identity.number),
+        capability_signature(source.snapshot),
+    )
+    builder.ledger.record_failure(
+        ledger_key, "no_warp", cleanup=True, attempt=frame.decision_id,
+    )
+
+    runner._record_result(
+        frame,
+        PUSH,
+        ActionResult(
+            status=ActionStatus.INTERRUPTED,
+            error_code=ErrorCode.E_INTERRUPTED_SCENE,
+            interrupted_scene="dialog.message",
+        ),
+    )
+
+    assert builder.ledger.repeated_failure(key) is ErrorCode.E_WAIT_TIMEOUT_FRAMES
+    assert runner._perceive().frame.get(PUSH).facts["reason"] == "repeated_failure"
+
+
+def test_battle_interrupted_objective_warp_is_reoffered_before_its_earlier_failures():
+    """A battle handoff re-offers the same objective warp while its state is unchanged.
+
+    The earlier typed failures are genuine, but they describe a route the battle cut off, not a
+    completed attempt.  The next field frame must keep the warp chooseable (and as the route step)
+    without deleting that bounded evidence.
+    """
+    runner, source, _ = _runner()
+    builder = runner.perceiver.builders.for_scene("field.free")
+    assert isinstance(builder, FieldBuilder)
+    warp_id = "warp:91:7:0"
+    frame = runner._perceive().frame
+    assert frame.get(warp_id).chooseable
+    runner._record_result(
+        frame,
+        warp_id,
+        ActionResult(
+            status=ActionStatus.INTERRUPTED,
+            error_code=ErrorCode.E_INTERRUPTED_SCENE,
+            interrupted_scene="battle.message",
+        ),
+    )
+    key = _seed_typed_failures(
+        builder, source, frame, warp_id, ErrorCode.E_WAIT_TIMEOUT_FRAMES,
+    )
+
+    warp = runner._perceive().frame.get(warp_id)
+    assert warp.chooseable
+    assert warp.facts["battle_interrupted_retry"] is True
+    assert warp.facts["next_route_step"] is True
+    assert builder.ledger.repeated_failure(key) is ErrorCode.E_WAIT_TIMEOUT_FRAMES
+
+
+@pytest.mark.parametrize("legality", [Legality.LEGAL, Legality.UNAVAILABLE])
+def test_interrupted_approach_pin_reoffers_the_warp_over_a_planner_boulder_stage(legality):
+    """The #653 live shape: after the battle the planner prefers a boulder stage.
+
+    Navigation may leave the objective warp legal-but-not-serving (route focus) or unavailable
+    with a restorable selection reason.  The unchanged state must put it back as the next step,
+    not silently request the boulder again.
+    """
+    runner, _, _ = _runner()
+    builder = runner.perceiver.builders.for_scene("field.free")
+    assert isinstance(builder, FieldBuilder)
+    warp_id = "warp:91:7:0"
+    frame = runner._perceive().frame
+    runner._record_result(
+        frame,
+        warp_id,
+        ActionResult(
+            status=ActionStatus.INTERRUPTED,
+            error_code=ErrorCode.E_INTERRUPTED_SCENE,
+            interrupted_scene="battle.message",
+        ),
+    )
+    frame = runner._perceive().frame  # Notes the retry at the post-battle state.
+    warp = frame.get(warp_id)
+    boulder = frame.get(PUSH)
+    warp_facts = {
+        **warp.facts,
+        "serves_goal": False,
+        "route_relation": "off route",
+        "route_step": False,
+        "next_route_step": False,
+        "selection_reason": "route_focus",
+        "selection_suppressed": True,
+        "reason": "filtered: route_focus",
+    }
+    boulder_facts = {
+        **boulder.facts,
+        "serves_goal": True,
+        "route_relation": "next route step",
+        "route_step": True,
+        "next_route_step": True,
+        "on_route": True,
+    }
+    options = builder._pin_interrupted_approach([
+        warp.model_copy(update={"legality": legality, "facts": warp_facts}),
+        boulder.model_copy(update={"facts": boulder_facts}),
+    ])
+
+    warp, boulder = options
+    assert warp.chooseable
+    assert warp.facts["battle_interrupted_retry"] is True
+    assert warp.facts["next_route_step"] is True
+    assert warp.facts["serves_goal"] is True
+    assert "selection_reason" not in warp.facts
+    assert not boulder.facts["next_route_step"]
+
+
+def test_battle_interrupted_warp_retry_names_a_moved_player_or_boulder():
+    runner, source, _ = _runner()
+    warp_id = "warp:91:7:0"
+    frame = runner._perceive().frame
+    runner._record_result(
+        frame,
+        warp_id,
+        ActionResult(
+            status=ActionStatus.INTERRUPTED,
+            error_code=ErrorCode.E_INTERRUPTED_SCENE,
+            interrupted_scene="battle.message",
+        ),
+    )
+    runner._perceive()  # Battle ended: this is the post-battle field state.
+    _place(source, (3, 10))
+    moved_player = runner._perceive()
+    assert moved_player.frame.get(warp_id).facts["battle_interrupted_blocked"] == (
+        "player_moved"
+    )
+    assert moved_player.frame.context["interrupted_approach"] == {
+        "option_id": warp_id,
+        "reason": "player_moved",
+    }
+
+    _place(source, (2, 10))
+    frame = runner._perceive().frame
+    runner._record_result(
+        frame,
+        warp_id,
+        ActionResult(
+            status=ActionStatus.INTERRUPTED,
+            error_code=ErrorCode.E_INTERRUPTED_SCENE,
+            interrupted_scene="battle.message",
+        ),
+    )
+    runner._perceive()  # Note the retry at the restored player tile first.
+    _place(source, (2, 10), objects=(_object(1, 4, 9),))
+    moved_boulder = runner._perceive()
+    assert moved_boulder.frame.get(warp_id).facts["battle_interrupted_blocked"] == (
+        "boulders_moved"
+    )
 
 
 def _place(source, xy, **map_updates):
