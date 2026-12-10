@@ -186,11 +186,11 @@ def test_battle_interruptions_retire_only_the_current_attempts_macro_cleanup_row
         builder.ledger.record_failure(key, "step_failed")
     assert builder.ledger.failures(key) == 2
 
-    # The third attempt is interrupted by a battle: the macro wrote its bounded ``no_warp``
-    # cleanup row, and only that row may be retired.
+    # The third attempt is interrupted by a battle: the macro staged its bounded ``no_warp``
+    # cleanup row against this exact decision, and only that row may be discarded.
     frame = runner._perceive().frame
-    builder.ledger.record_failure(key, "no_warp", cleanup=True)
-    assert builder.ledger.failures(key) == 3
+    builder.ledger.record_failure(key, "no_warp", cleanup=True, attempt=frame.decision_id)
+    assert builder.ledger.failures(key) == 2  # staging is not durable failure evidence
     runner._record_result(
         frame,
         warp_id,
@@ -201,8 +201,9 @@ def test_battle_interruptions_retire_only_the_current_attempts_macro_cleanup_row
         ),
     )
 
-    # The two genuine failures survive; the cleanup row is gone.
+    # The two genuine failures survive, with their own reason.
     assert builder.ledger.failures(key) == 2
+    assert builder.ledger.reason(key) == "step_failed"
     warp = runner._perceive().frame.get(warp_id)
     assert warp.chooseable
     assert warp.facts.get("selection_reason") != "repeated_failure"
@@ -256,8 +257,13 @@ def test_an_interruption_does_not_retire_a_different_options_failure_evidence():
     )
 
     frame = runner._perceive().frame
-    builder.ledger.record_failure(other, "no_warp", cleanup=True)
-    builder.ledger.record_failure(key, "no_warp", cleanup=True)
+    # A previous attempt on another key dropped on a timeout: its cleanup row is committed as a
+    # real failure.  The current attempt's row must be discarded without touching that key.
+    builder.ledger.record_failure(
+        other, "no_warp", cleanup=True, attempt="previous-decision",
+    )
+    assert builder.ledger.finalize_cleanup(other, "previous-decision")
+    builder.ledger.record_failure(key, "no_warp", cleanup=True, attempt=frame.decision_id)
 
     runner._record_result(
         frame,
@@ -290,9 +296,9 @@ def test_the_near_entry_battle_control_is_retained():
     for _ in range(3):
         frame = runner._perceive().frame
         assert frame.get(warp_id).chooseable
-        # A dropped macro records its bounded cleanup reason before the runner observes the
-        # battle handoff, so the ledger temporarily has a failure row for the same attempt.
-        builder.ledger.record_failure(key, "no_warp", cleanup=True)
+        # A dropped macro stages its bounded cleanup reason for this exact attempt before the
+        # runner observes the battle handoff; the interruption discards only this attempt's row.
+        builder.ledger.record_failure(key, "no_warp", cleanup=True, attempt=frame.decision_id)
         runner._record_result(
             frame,
             warp_id,
@@ -307,6 +313,96 @@ def test_the_near_entry_battle_control_is_retained():
     assert warp.chooseable
     assert warp.facts.get("selection_reason") != "repeated_failure"
     assert builder.ledger.failures(key) == 0
+
+
+def test_a_dropped_timeout_then_a_clean_interruption_keeps_the_timeout_failure():
+    """A prior dropped-generator timeout is durable; a later no-row interruption cannot retire
+    it."""
+    runner, source, _ = _runner()
+    builder = runner.perceiver.builders.for_scene("field.free")
+    assert isinstance(builder, FieldBuilder)
+    warp_id = "warp:91:7:0"
+    state = source.snapshot.map
+    key = builder.ledger.key(
+        warp_id,
+        (state.identity.group, state.identity.number),
+        capability_signature(source.snapshot),
+    )
+
+    first = runner._perceive().frame
+    builder.ledger.record_failure(key, "no_warp", cleanup=True, attempt=first.decision_id)
+    runner._record_result(
+        first,
+        warp_id,
+        ActionResult(
+            status=ActionStatus.TIMED_OUT,
+            error_code=ErrorCode.E_WAIT_TIMEOUT_FRAMES,
+        ),
+    )
+    assert builder.ledger.failures(key) == 1
+    assert builder.ledger.reason(key) == "no_warp"
+    assert builder.ledger.entries[key].total == 1
+
+    # The next attempt reaches no macro cleanup at all before the battle handoff.
+    second = runner._perceive().frame
+    runner._record_result(
+        second,
+        warp_id,
+        ActionResult(
+            status=ActionStatus.INTERRUPTED,
+            error_code=ErrorCode.E_INTERRUPTED_SCENE,
+            interrupted_scene="battle.message",
+        ),
+    )
+    assert builder.ledger.failures(key) == 1
+    assert builder.ledger.reason(key) == "no_warp"
+    assert builder.ledger.entries[key].total == 1
+
+
+@pytest.mark.parametrize(
+    ("typed_progress", "failures", "reason"),
+    [(False, 3, "no_warp"), (True, 2, "step_failed")],
+)
+def test_generator_local_cleanup_progress_never_resets_prior_failures(
+    typed_progress, failures, reason,
+):
+    """Only the runner's typed progress decides; a macro's own ``progressed`` does not reset."""
+    runner, source, _ = _runner()
+    builder = runner.perceiver.builders.for_scene("field.free")
+    assert isinstance(builder, FieldBuilder)
+    warp_id = "warp:91:7:0"
+    state = source.snapshot.map
+    key = builder.ledger.key(
+        warp_id,
+        (state.identity.group, state.identity.number),
+        capability_signature(source.snapshot),
+    )
+
+    for _ in range(2):
+        builder.ledger.record_failure(key, "step_failed")
+    assert builder.ledger.failures(key) == 2
+    assert builder.ledger.reason(key) == "step_failed"
+    total = builder.ledger.entries[key].total
+
+    frame = runner._perceive().frame
+    builder.ledger.record_failure(
+        key, "no_warp", progressed=True, cleanup=True, attempt=frame.decision_id,
+    )
+    assert builder.ledger.failures(key) == 2
+    assert builder.ledger.reason(key) == "step_failed"
+    runner._record_result(
+        frame,
+        warp_id,
+        ActionResult(
+            status=ActionStatus.TIMED_OUT,
+            error_code=ErrorCode.E_WAIT_TIMEOUT_FRAMES,
+            progressed=typed_progress,
+        ),
+    )
+
+    assert builder.ledger.failures(key) == failures
+    assert builder.ledger.reason(key) == reason
+    assert builder.ledger.entries[key].total == total + (not typed_progress)
 
 
 def test_a_real_mid_route_battle_interruption_keeps_prior_approach_failures():

@@ -170,7 +170,8 @@ class BoulderMacro:
         finally:
             if reason and reason != "left_map":
                 m.ledger.record_failure(
-                    key, reason, progressed=progressed, cleanup=dropped
+                    key, reason, progressed=progressed, cleanup=dropped,
+                    attempt=getattr(ctx.frame, "decision_id", ""),
                 )
 
     def _one_push(

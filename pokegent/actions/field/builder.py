@@ -434,18 +434,23 @@ class FieldBuilder:
             result.status is ActionStatus.APPLIED
             or (result.progressed is True and not approach_only)
         )
-        if interrupted:
-            # A field macro generator dropped at a scene handoff writes a bounded cleanup row
-            # (notably ``no_warp`` for a battle on the final warp input).  That row describes
-            # only the current attempt, so retire exactly it -- never the whole entry, so genuine
-            # prior failures of the same key stay counted (review of #653/#654).
-            state = snapshot.map
-            if state is not None:
-                self.ledger.retire_cleanup(self.ledger.key(
+        # A field macro generator dropped at a scene handoff writes a bounded cleanup row
+        # (notably ``no_warp`` for a battle on the final warp input).  Stage/finalize it against
+        # this exact attempt, never the shared option/map/capability key: an interruption discards
+        # its own row, while any other terminal outcome (including a timeout) commits it.  Genuine
+        # prior failures, their reason and ``total`` are never rewritten here (review of #653/#654).
+        state = snapshot.map
+        if state is not None:
+            self.ledger.finalize_cleanup(
+                self.ledger.key(
                     option_id,
                     (state.identity.group, state.identity.number),
                     capability_signature(snapshot),
-                ))
+                ),
+                frame.decision_id,
+                interrupted=interrupted,
+                clear=clear,
+            )
         failed = result.status in (ActionStatus.TIMED_OUT, ActionStatus.UNCERTAIN)
         self.ledger.record_typed_outcome(
             scope, typed_action_key(snapshot, option),

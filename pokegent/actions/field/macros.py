@@ -3470,7 +3470,8 @@ class FieldMacros:
                 # A row written on the generator's own exit describes only the current attempt:
                 # an interruption may retire exactly it (Refs #653).
                 self.ledger.record_failure(
-                    key, reason, progressed=progressed, cleanup=dropped
+                    key, reason, progressed=progressed, cleanup=dropped,
+                    attempt=getattr(ctx.frame, "decision_id", ""),
                 )
 
     def _break_ice(
@@ -3657,7 +3658,8 @@ class FieldMacros:
                 reason = "no_effect"
             if reason:
                 self.ledger.record_failure(
-                    key, reason, progressed=progressed, cleanup=dropped
+                    key, reason, progressed=progressed, cleanup=dropped,
+                    attempt=getattr(ctx.frame, "decision_id", ""),
                 )
             else:
                 self.ledger.record_success(key)
