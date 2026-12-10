@@ -888,14 +888,21 @@ class NavigationPlanner:
             (0, 0, next(sequence), start_state)
         ]
         explored = 0
-        sealed_landing: NavigationPlan | None = None
+        # A sealed (edge.unmet) terminal warp is only a bounded fallback, and its landing proof is
+        # DEFERRED until the open search completes so it cannot burn the shared reserve the open
+        # search needs to reach a farther OPEN door to the same objective (P1 #662).  Only the
+        # cheapest sealed candidate survives and is verified with whatever shared budget remains
+        # after the open door had its chance.  The prefix is never walked through a closed gate.
+        sealed_candidate: tuple[NavigationPlan, NavigationNode] | None = None
         while heap:
             cost, _order, _index, search_state = heapq.heappop(heap)
             node, stateful_flags = search_state
             if cost != distance.get(search_state):
                 continue
             if not self._take_door_expansion(charged):
-                return sealed_landing
+                # The open search spent its share of the hard bound without reaching a usable OPEN
+                # door; bail out and give the deferred sealed candidate whatever budget is left.
+                break
             explored += 1
             effective = self._capabilities_for_state(capabilities, stateful_flags, tracked_flags)
             for edge in self.graph.edges_from(
@@ -905,14 +912,7 @@ class NavigationPlanner:
                 include_unmet=True,
             ):
                 dest_rank = rank.get(edge.destination.map_key)
-                if (
-                    edge.kind == "warp"
-                    and dest_rank is not None
-                    and dest_rank > start_rank
-                    and self._landing_continuation(
-                        edge.destination, corridor, rank, capabilities, charged
-                    )
-                ):
+                if edge.kind == "warp" and dest_rank is not None and dest_rank > start_rank:
                     route = self._route_stateful(parent, search_state) + (edge,)
                     plan = NavigationPlan(
                         start,
@@ -923,14 +923,18 @@ class NavigationPlanner:
                         explored=explored,
                     )
                     if edge.unmet:
-                        # Retain the sealed door as a bounded fallback but keep searching so a
-                        # farther OPEN door to the same objective is still preferred (P1 #662).
-                        # The prefix is never walked through this closed gate either way.
-                        if sealed_landing is None or plan.cost < sealed_landing.cost:
-                            sealed_landing = plan
-                    else:
+                        # Defer: keep searching for an OPEN door and record only the cheaper sealed
+                        # candidate; no landing-proof budget is charged for it yet.
+                        if sealed_candidate is None or plan.cost < sealed_candidate[0].cost:
+                            sealed_candidate = (plan, edge.destination)
+                        continue
+                    if self._landing_continuation(
+                        edge.destination, corridor, rank, capabilities, charged
+                    ):
                         # The OPEN door is a usable step: prefer it over any sealed candidate.
                         return plan
+                    # Else this open warp's landing is not a verified advance; it falls through to
+                    # the cross-map skip below and is not served.
                 if edge.unmet:
                     # Only the terminal warp may be unmet: it is the blocked step the frame must
                     # name.  Never walk the prefix through a closed gate.
@@ -947,7 +951,15 @@ class NavigationPlanner:
                 distance[next_state] = new_cost
                 parent[next_state] = search_state, edge
                 heapq.heappush(heap, (new_cost, next(sequence), 0, next_state))
-        return sealed_landing
+        # The open search completed (heap drained or its direct share of the hard bound spent)
+        # without a usable OPEN door.  Verify the best deferred sealed candidate against whatever
+        # shared budget remains; a spent reserve just returns False and leaves the known advancing
+        # frontier intact, and an unverifiable landing is never served (#590/#661).
+        if sealed_candidate is not None:
+            sealed_plan, landing = sealed_candidate
+            if self._landing_continuation(landing, corridor, rank, capabilities, charged):
+                return sealed_plan
+        return None
 
     def _landing_continuation(
         self,
