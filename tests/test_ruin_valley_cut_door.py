@@ -321,9 +321,39 @@ def test_absent_without_the_cascade_badge():
     assert _cut_door(_snapshot(badges=())) == []
 
 
-def test_absent_when_the_braille_tile_is_not_reachable():
+def _blocking_obstacle() -> MapObject:
+    """A Cut-TREE-seat occupying the braille tile (an obstacle role, not a standing NPC).
+
+    A real obstruction (role ``cut_tree``) on the stand is NOT the static-Scientist
+    occupancy conflict, so it must keep the route (and the option) firmly closed.
+    """
+    return _blocker().model_copy(update={"role": "cut_tree", "graphics_id": 97})
+
+
+def test_offered_with_static_npc_on_the_braille_tile():
+    """The pret map parks a static Scientist exactly on the ROM-required Cut stand
+    (24,25) (MOVEMENT_TYPE_FACE_UP, FLAG_HIDE_RUIN_VALLEY_SCIENTIST).  That single
+    occupancy is a map-data conflict on the door's own stand tile, not a routing gap,
+    so the Cut option must STILL be offerable here (reachable and cuttable live).
+    """
     blocked = _state(objects=(_blocker(),))
-    assert _cut_door(_snapshot(state=blocked)) == []
+    doors = _cut_door(_snapshot(state=blocked))
+    assert len(doors) == 1
+    option = doors[0]
+    assert option.chooseable
+    assert option.id == OPTION_ID
+    assert tuple(option.facts["target"]["at"]) == BRAILLE_TILE
+
+
+def test_absent_when_a_non_npc_obstacle_seals_the_braille_tile():
+    """Fail closed: the static-scientist exception never loosens a real obstruction.
+
+    A Cut-tree / smash-rock seat (obstacle role) on the braille tile is not the static
+    Scientist occupancy conflict, so the option must stay absent.  This guards that the
+    fix only resolves the one map-data NPC conflict and does not loosen reachability.
+    """
+    sealed = _state(objects=(_blocking_obstacle(),))
+    assert _cut_door(_snapshot(state=sealed)) == []
 
 
 def test_executor_and_verifier_are_registered():
