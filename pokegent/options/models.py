@@ -670,17 +670,20 @@ class RejectedChoiceLimit(DeciderError):
 
     The HTTP boundary rejects each submission without applying input. After the bounded number
     of identical rejections it raises this instead of waiting forever for a different choice,
-    so the runner can stop with the real failure code rather than retrying stale ids.
+    so the runner can stop with the real failure code rather than retrying stale ids. The
+    rejected id is untrusted request text: telemetry carries only this constant reason, the
+    repetition count, and a bounded digest correlation, never the raw id.
     """
 
     code = ErrorCode.E_CHOICE_NOT_IN_FRAME
+    reason = "rejected_choice_limit"
 
-    def __init__(self, option_id: str, repeats: int) -> None:
+    def __init__(self, *, repeats: int, correlation: str) -> None:
         super().__init__(
-            f"repeated rejected choice {option_id}: {self.code.value} ({repeats} identical)"
+            f"{self.reason}: {self.code.value} ({repeats} identical choices)"
         )
-        self.option_id = option_id
         self.repeats = repeats
+        self.correlation = correlation
 
 
 @runtime_checkable

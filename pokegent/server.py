@@ -51,6 +51,9 @@ _DEFAULT_WAIT = object()
 #: rejected without input; the bound only prevents an external decider from churning one stale
 #: id forever (issues #629, #664).
 REPEATED_REJECTED_CHOICE_LIMIT = 3
+#: Rejected ids are untrusted request text. Telemetry may carry only this bounded digest
+#: correlation, never the id itself.
+REJECTED_CHOICE_CORRELATION_CHARS = 16
 
 
 def _capture_identity(frame: DecisionFrame) -> dict[str, Any]:
@@ -124,6 +127,12 @@ BODY_READ_TIMEOUT = 5.0
 
 HANDOFF_SCHEMA = "handoff/1"
 HANDOFF_OPTION_SCOPE = "selectable_union"
+
+
+def _rejected_choice_correlation(option_id: str) -> str:
+    """Bounded, non-reversible correlation for one rejected external option id."""
+    digest = hashlib.sha256(option_id.encode("utf-8", "surrogatepass")).hexdigest()
+    return digest[:REJECTED_CHOICE_CORRELATION_CHARS]
 
 
 def _option_set_hash(served_frame: Mapping[str, Any]) -> str:
@@ -279,7 +288,7 @@ class ExternalDecider:
         self._decision_valid: Any = None
         self._stale_decision = False
         self._choice_rejection: RejectedChoiceLimit | None = None
-        self._rejected_choice_option: str | None = None
+        self._rejected_choice_correlation: str | None = None
         self._rejected_choice_repeats = 0
         self._agent_request_observer: Any = None
         self._planning_lock = threading.RLock()
@@ -661,7 +670,7 @@ class ExternalDecider:
             self._choice = None
             self._stale_decision = False
             self._choice_rejection = None
-            self._rejected_choice_option = None
+            self._rejected_choice_correlation = None
             self._rejected_choice_repeats = 0
             self._outcome = None
             self._status = "waiting_for_choice"
@@ -1142,21 +1151,22 @@ class ExternalDecider:
             allowed = {option["id"] for option in self._frame["options"]}
             allowed.update(option["id"] for option in self._frame.get("all_options", ()))
             if body["option_id"] not in allowed:
-                if body["option_id"] == self._rejected_choice_option:
+                correlation = _rejected_choice_correlation(body["option_id"])
+                if correlation == self._rejected_choice_correlation:
                     self._rejected_choice_repeats += 1
                 else:
-                    self._rejected_choice_option = body["option_id"]
+                    self._rejected_choice_correlation = correlation
                     self._rejected_choice_repeats = 1
                 if self._rejected_choice_repeats >= REPEATED_REJECTED_CHOICE_LIMIT:
                     # Wake the waiting decision with a typed failure. The HTTP response stays a
                     # fail-closed rejection (no input), but the runner no longer blocks forever
                     # on an unchanged stale id.
                     self._choice_rejection = RejectedChoiceLimit(
-                        body["option_id"], self._rejected_choice_repeats
+                        repeats=self._rejected_choice_repeats, correlation=correlation
                     )
                     self._condition.notify_all()
                 raise ValueError("option_id is not in the current frame")
-            self._rejected_choice_option = None
+            self._rejected_choice_correlation = None
             self._rejected_choice_repeats = 0
             self._choice = body["option_id"]
             self._condition.notify_all()

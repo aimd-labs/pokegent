@@ -1782,13 +1782,10 @@ class Runner:
                 self.counters.invalid_choices += 1
                 self.counters.stuck += 1
                 details = {
-                    "reason": (
-                        f"repeated rejected choice {exc.option_id}: "
-                        f"{exc.code.value} ({exc.repeats} identical)"
-                    ),
-                    "option_id": exc.option_id,
+                    "reason": exc.reason,
                     "repeats": exc.repeats,
                     "error_code": exc.code.value,
+                    "rejected_choice_correlation": exc.correlation,
                     **self._objective_ids(),
                 }
                 self._emit(
