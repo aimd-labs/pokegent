@@ -665,6 +665,61 @@ def test_interrupted_approach_pin_reoffers_the_warp_over_a_planner_boulder_stage
     assert not boulder.facts["next_route_step"]
 
 
+@pytest.mark.parametrize("legality", [Legality.UNKNOWN, Legality.UNSUPPORTED])
+def test_interrupted_approach_pin_does_not_promote_an_unproven_warp(legality):
+    """#654 P1: the retry pin must NOT mint LEGAL for a warp it cannot prove.
+
+    A warp whose legality is UNKNOWN (e.g. a closed/verification-pending door) has no proven
+    path today; pinning it as the next LEGAL route step would hand the child a route into a
+    dead end. UNSUPPORTED is the gated-move case and must likewise stay not-chooseable.
+    Only a warp the planner can prove (LEGAL / CONDITIONAL / restorable UNAVAILABLE) is re-offered.
+    """
+    runner, _, _ = _runner()
+    builder = runner.perceiver.builders.for_scene("field.free")
+    assert isinstance(builder, FieldBuilder)
+    warp_id = "warp:91:7:0"
+    frame = runner._perceive().frame
+    runner._record_result(
+        frame,
+        warp_id,
+        ActionResult(
+            status=ActionStatus.INTERRUPTED,
+            error_code=ErrorCode.E_INTERRUPTED_SCENE,
+            interrupted_scene="battle.message",
+        ),
+    )
+    frame = runner._perceive().frame  # Notes the retry at the post-battle state.
+    warp = frame.get(warp_id)
+    boulder = frame.get(PUSH)
+    warp_facts = {
+        **warp.facts,
+        "serves_goal": False,
+        "route_relation": "off route",
+        "route_step": False,
+        "next_route_step": False,
+        "selection_reason": "closed",
+    }
+    boulder_facts = {
+        **boulder.facts,
+        "serves_goal": True,
+        "route_relation": "next route step",
+        "route_step": True,
+        "next_route_step": True,
+        "on_route": True,
+    }
+    options = builder._pin_interrupted_approach([
+        warp.model_copy(update={"legality": legality, "facts": warp_facts}),
+        boulder.model_copy(update={"facts": boulder_facts}),
+    ])
+
+    warp, boulder = options
+    assert not warp.chooseable
+    assert warp.legality is legality
+    # The pin neither mints a legal route step nor promotes the warp's legality; the boulder
+    # stage is untouched and stays the next route step.
+    assert boulder.facts["next_route_step"] is True
+
+
 def test_battle_interrupted_warp_retry_names_a_moved_player_or_boulder():
     runner, source, _ = _runner()
     warp_id = "warp:91:7:0"
