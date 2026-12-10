@@ -262,7 +262,7 @@ def assess_advisory(
     claims = list(advisory.get("claims", []))
     # An abstention or follow-up-only answer makes no image claim and needs no image evidence.
     if not claims:
-        return diagnosis_record(advisory, request, evidence, evidence_associated=False)
+        return diagnosis_record(advisory, request, evidence, verified_digest=None)
 
     if evidence is None or not evidence.usable():
         raise DiagnosisRejected(409, "bound image evidence is stale or unavailable")
@@ -292,7 +292,9 @@ def assess_advisory(
         if request_digest != live_digest:
             raise DiagnosisRejected(409, "evidence digest does not match the live record")
 
-    return diagnosis_record(advisory, request, evidence, evidence_associated=True)
+    # Carry the one immutable validated digest into the record: the final acceptance must reuse
+    # exactly this verdict, never re-read the evidence a second time.
+    return diagnosis_record(advisory, request, evidence, verified_digest=live_digest)
 
 
 def diagnosis_record(
@@ -300,21 +302,24 @@ def diagnosis_record(
     request: Mapping[str, Any],
     evidence: Optional[Any],
     *,
-    evidence_associated: bool,
+    verified_digest: Optional[str],
 ) -> dict[str, Any]:
     """Build the JSON-safe diagnosis record stored on the server for observability.
 
+    ``verified_digest`` is the one immutable digest validated at assessment time. The record
+    reuses exactly that value; it never recomputes the evidence, so a later clock tick or pixel
+    replacement between assessment and record construction cannot change the accepted verdict.
     ``evidence_association`` records only that the answer named the image the server also bound.
     ``verification`` describes the semantic claims, which this slice never certifies.
     """
     claims = list(advisory.get("claims", []))
     status = "unverified" if claims else "unverifiable"
-    associated = (
-        evidence_associated
-        and evidence is not None
-        and getattr(evidence, "association", None) == MATCH
-        and evidence.usable()
-    )
+    if claims and not (
+        isinstance(verified_digest, str) and _SHA256_RE.fullmatch(verified_digest)
+    ):
+        # Fail closed: a claim-bearing answer is only ever recorded against the exact verified
+        # digest; refuse to build a record whose evidence gate cannot be retained.
+        raise DiagnosisRejected(409, "claim accepted without the exact verified image digest")
     record: dict[str, Any] = {
         "schema": SCHEMA_ADVISORY,
         "decision_id": advisory["decision_id"],
@@ -325,9 +330,9 @@ def diagnosis_record(
         "abstained": advisory.get("abstained", False),
         "advisory_only": True,
         "verification": status,
-        "evidence_association": MATCH if associated else None,
+        "evidence_association": MATCH if verified_digest is not None else None,
+        "evidence_digest": verified_digest,
     }
-    record["evidence_digest"] = evidence.png_sha256() if associated else None
     return record
 
 

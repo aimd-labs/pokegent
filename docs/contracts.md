@@ -666,6 +666,10 @@ stored as one JSON-safe record marked `advisory_only: true` with unverified sema
 (`verification: unverified`, or `unverifiable` when the answer makes no claims), a separate
 `evidence_association: match` when a digest-bound image was inspected, and that evidence digest.
 It is surfaced through the `decision.diagnosis.requested`/`decision.diagnosis.completed` events.
+The stored record always retains the one immutable digest validated at the final acceptance
+linearization point: a claim-bearing answer is refused rather than recorded when that record
+cannot carry the exact verified digest, so the answer is never stored with a null association or
+a null evidence digest while its claims remain.
 
 The diagnosis never authorizes a choice, never changes option legality, never writes RAM or game
 state, never creates an action id or executor reference, and never becomes a second input writer.

@@ -36,6 +36,7 @@ from pokegent.visual_diagnosis import (
     DiagnosisRejected,
     assess_advisory,
     build_diagnosis_request,
+    diagnosis_record,
     diagnosis_triggers,
     validate_advisory,
 )
@@ -251,7 +252,26 @@ def test_validate_advisory_rejects_non_string_kinds(bad_kind):
     assert follow_up.value.status == 400
 
 
+def test_diagnosis_record_refuses_a_claim_without_the_exact_verified_digest():
+    # Even the record builder alone cannot carry a claim-bearing record without the exact
+    # verified digest: a lost or absent verdict is refused, never recorded as unassociated.
+    frame = _frame()
+    evidence = _bound(frame)
+    request = build_diagnosis_request(frame=frame, trigger="unknown_scene")
+    advisory = _advisory(
+        frame,
+        request,
+        claims=[{"kind": "scene", "label": "menu.main"}],
+        image_sha256=evidence.png_sha256(),
+    )
+    with pytest.raises(DiagnosisRejected) as refused:
+        diagnosis_record(advisory, request, evidence, verified_digest=None)
+    assert refused.value.status == 409
+
+
 def _pending_decider(frame=None, evidence=None, *, observer=None):
+    import time
+
     frame = frame if frame is not None else _frame()
     request = {
         "schema": SCHEMA_REQUEST,
@@ -262,6 +282,14 @@ def _pending_decider(frame=None, evidence=None, *, observer=None):
         "image_evidence": evidence.public() if evidence is not None else None,
     }
     identity = _identity(frame)
+    # A controllable clock so tests can expire the bound evidence at an exact point of the
+    # second assessment; real freshness (age bound) stays untouched.
+    clock = {"now": time.monotonic()}
+    if evidence is not None:
+        evidence = type(evidence)(
+            **{**evidence.__dict__, "_clock": lambda: clock["now"]}
+        ).at_serving_time()
+        request["image_evidence"] = evidence.public()
     decider = _bridge(
         _capture_identity=identity,
         _frame={
@@ -273,7 +301,7 @@ def _pending_decider(frame=None, evidence=None, *, observer=None):
         _diagnosis_request=request,
         _diagnosis_observer=observer,
     )
-    return decider, frame, request
+    return decider, frame, request, clock
 
 
 def _diagnosis_body(frame, request, *, claims=None, image_sha256=None):
@@ -292,7 +320,7 @@ def _diagnosis_body(frame, request, *, claims=None, image_sha256=None):
 
 def test_diagnose_accepts_an_abstention_and_never_sets_a_choice():
     seen: list[dict] = []
-    decider, frame, request = _pending_decider(observer=seen.append)
+    decider, frame, request, _clock = _pending_decider(observer=seen.append)
     code, result = decider.diagnose(_diagnosis_body(frame, request))
     assert code == 200
     assert result["accepted"] is True and result["advisory_only"] is True
@@ -307,7 +335,7 @@ def test_diagnose_accepts_an_abstention_and_never_sets_a_choice():
 def test_diagnose_refuses_a_correct_frame_with_a_missing_or_wrong_digest(digest):
     frame = _frame()
     evidence = _bound(frame)
-    decider, frame, request = _pending_decider(frame, evidence)
+    decider, frame, request, _clock = _pending_decider(frame, evidence)
     body = _diagnosis_body(
         frame,
         request,
@@ -321,7 +349,7 @@ def test_diagnose_refuses_a_correct_frame_with_a_missing_or_wrong_digest(digest)
 
 
 def test_follow_up_only_answer_needs_no_image_digest():
-    decider, frame, request = _pending_decider()
+    decider, frame, request, _clock = _pending_decider()
     body = {
         **_diagnosis_body(frame, request),
         "abstained": False,
@@ -336,7 +364,7 @@ def test_follow_up_only_answer_needs_no_image_digest():
 def test_false_claim_with_correct_digest_is_never_corroborated():
     frame = _frame()
     evidence = _bound(frame)
-    decider, frame, request = _pending_decider(frame, evidence)
+    decider, frame, request, _clock = _pending_decider(frame, evidence)
     body = _diagnosis_body(
         frame,
         request,
@@ -357,7 +385,7 @@ def test_false_claim_with_correct_digest_is_never_corroborated():
 
 
 def test_diagnose_accepts_only_one_answer_per_pending_request():
-    decider, frame, request = _pending_decider()
+    decider, frame, request, _clock = _pending_decider()
     body = _diagnosis_body(frame, request)
     first = decider.diagnose(body)
     assert first[0] == 200
@@ -368,7 +396,7 @@ def test_diagnose_accepts_only_one_answer_per_pending_request():
 
 
 def test_diagnose_rejects_a_choice_that_arrives_during_assessment(monkeypatch):
-    decider, frame, request = _pending_decider()
+    decider, frame, request, _clock = _pending_decider()
     real_assess = server.assess_advisory
     calls = []
 
@@ -390,7 +418,7 @@ def test_diagnose_rejects_a_choice_that_arrives_during_assessment(monkeypatch):
 def test_diagnose_rejects_evidence_that_expires_during_assessment(monkeypatch):
     frame = _frame()
     evidence = _bound(frame)
-    decider, frame, request = _pending_decider(frame, evidence)
+    decider, frame, request, _clock = _pending_decider(frame, evidence)
     real_assess = server.assess_advisory
     calls = []
 
@@ -417,8 +445,111 @@ def test_diagnose_rejects_evidence_that_expires_during_assessment(monkeypatch):
     assert decider._diagnosis_advisory is None
 
 
+def test_diagnose_refuses_when_the_clock_crosses_expiry_inside_the_second_assessment(monkeypatch):
+    # Deterministic clock control: the first (pre-lock) assessment validates the live digest,
+    # then the clock crosses the freshness boundary before the final locked assessment rechecks
+    # usable()/the digest. The claim-bearing answer must be refused, never stored.
+    frame = _frame()
+    evidence = _bound(frame)
+    decider, frame, request, clock = _pending_decider(frame, evidence)
+    real_assess = server.assess_advisory
+    calls = []
+
+    def assess(advisory, *, request, evidence):
+        if calls:
+            # Expire the bound record at the linearization point of the final assessment.
+            clock["now"] += evidence.max_age_s + 1.0
+        record = real_assess(advisory, request=request, evidence=evidence)
+        calls.append(True)
+        return record
+
+    monkeypatch.setattr(server, "assess_advisory", assess)
+    body = _diagnosis_body(
+        frame,
+        request,
+        claims=[{"kind": "scene", "label": "menu.main"}],
+        image_sha256=evidence.png_sha256(),
+    )
+    code, result = decider.diagnose(body)
+    assert code == 409
+    assert result["error"] == "bound image evidence is stale or unavailable"
+    assert decider._diagnosis_advisory is None
+    with decider._condition:
+        assert decider._choice is None
+
+
+def test_diagnose_keeps_the_validated_digest_when_the_clock_stays_inside_expiry(monkeypatch):
+    # The same deterministic control without crossing the boundary: the second assessment still
+    # passes, and the stored record carries exactly the digest validated at the first assessment.
+    frame = _frame()
+    evidence = _bound(frame)
+    decider, frame, request, clock = _pending_decider(frame, evidence)
+    real_assess = server.assess_advisory
+    calls = []
+
+    def assess(advisory, *, request, evidence):
+        calls.append(True)
+        return real_assess(advisory, request=request, evidence=evidence)
+
+    monkeypatch.setattr(server, "assess_advisory", assess)
+    body = _diagnosis_body(
+        frame,
+        request,
+        claims=[{"kind": "scene", "label": "menu.main"}],
+        image_sha256=evidence.png_sha256(),
+    )
+    code, result = decider.diagnose(body)
+    assert code == 200
+    assert len(calls) == 2
+    record = result["diagnosis"]
+    assert record["evidence_association"] == "match"
+    assert record["evidence_digest"] == evidence.png_sha256() == body["image_sha256"]
+    with decider._condition:
+        assert decider._diagnosis_advisory == record
+
+
+def test_diagnose_keeps_the_verified_digest_when_the_clock_crosses_inside_the_second_assessment(
+    monkeypatch,
+):
+    # Deterministic clock control for expiry inside the SECOND assessment, between the validated
+    # digest, the associated flag and the recorded digest. The final acceptance uses the one
+    # immutable verdict from the locked assessment: the stored record must retain the exact
+    # verified digest and association, and never re-read the evidence after that verdict.
+    frame = _frame()
+    evidence = _bound(frame)
+    decider, frame, request, clock = _pending_decider(frame, evidence)
+    ev = decider._frame[_CAPTURE_EVIDENCE_KEY]
+    state = {"n": 0}
+
+    def counting_tick():
+        state["n"] += 1
+        if state["n"] == 9:
+            # Cross the freshness boundary exactly where the pre-fix record builder used to
+            # recheck usability while building the stored record.
+            clock["now"] += ev.max_age_s + 1.0
+        return clock["now"]
+
+    with decider._condition:
+        decider._frame[_CAPTURE_EVIDENCE_KEY] = type(ev)(
+            **{**ev.__dict__, "_clock": counting_tick}
+        )
+    body = _diagnosis_body(
+        frame,
+        request,
+        claims=[{"kind": "scene", "label": "menu.main"}],
+        image_sha256=evidence.png_sha256(),
+    )
+    code, result = decider.diagnose(body)
+    assert code == 200
+    record = result["diagnosis"]
+    assert record["evidence_association"] == "match"
+    assert record["evidence_digest"] == evidence.png_sha256() == body["image_sha256"]
+    with decider._condition:
+        assert decider._diagnosis_advisory == record
+
+
 def test_diagnose_rejects_a_frame_that_changes_during_assessment(monkeypatch):
-    decider, frame, request = _pending_decider()
+    decider, frame, request, _clock = _pending_decider()
     real_assess = server.assess_advisory
     calls = []
 
@@ -622,7 +753,7 @@ def _post_request(instance, replies, body, *, path="/diagnose", host="127.0.0.1:
 
 
 def test_diagnose_route_accepts_an_abstention_and_refuses_a_stale_identity():
-    decider, frame, request = _pending_decider()
+    decider, frame, request, _clock = _pending_decider()
     replies: list = []
     _post_request(decider, replies, _diagnosis_body(frame, request))
     assert replies[0][0] == 200
@@ -660,7 +791,7 @@ def test_diagnose_route_accepts_an_abstention_and_refuses_a_stale_identity():
     ],
 )
 def test_diagnose_route_returns_400_for_non_string_kinds(body):
-    decider, _frame_value, _request = _pending_decider()
+    decider, _frame_value, _request, _clock = _pending_decider()
     replies: list = []
     _post_request(decider, replies, body)
     assert replies[0][0] == 400
