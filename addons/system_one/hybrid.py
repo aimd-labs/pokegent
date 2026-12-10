@@ -20,7 +20,6 @@ from pokegent.options.models import (
     check_choice,
 )
 from pokegent.server import ExternalDecider
-from pokegent.visual_diagnosis import build_diagnosis_request, diagnosis_triggers
 
 from .provider import CircuitOpen, ProviderConfigurationError
 
@@ -192,14 +191,10 @@ class HybridDecider:
         autoplay: str = "off",
         events: EventSink | None = None,
         shadow: bool = False,
-        visual_diagnosis: bool = False,
     ) -> None:
         if not isinstance(shadow, bool):
             raise ValueError("hybrid.shadow must be a boolean")
         self.shadow = shadow
-        if not isinstance(visual_diagnosis, bool):
-            raise ValueError("hybrid.visual_diagnosis must be a boolean")
-        self.visual_diagnosis = visual_diagnosis
         self._thresholds = self._validate_thresholds(escalate_below_confidence)
         if override_window_s < 0:
             raise ValueError("hybrid.override_window_s must be non-negative")
@@ -238,8 +233,6 @@ class HybridDecider:
         self._stuck = False
         self._events = events
         self.external.bind_agent_request(self._agent_requested)
-        if self.visual_diagnosis:
-            self.external.bind_diagnosis_observer(self._diagnosis_requested)
 
     @property
     def port(self) -> int:
@@ -303,23 +296,18 @@ class HybridDecider:
                 "decided_by": "agent", "escalated": True, "escalation_reason": reason,
             }
             try:
-                diagnosis = self._diagnosis_request(
-                    frame, reason, unavailable_options=frame.diagnostics
-                )
-                offer_kwargs: dict[str, Any] = {
-                    "metadata": {"escalated": True, "escalation_reason": reason},
-                    "wait_timeout": self.agent_handoff_timeout_s,
-                    "interruptible_wait": True,
-                    "handoff_timeout": True,
-                    "handoff": {
+                return self.external.offer(
+                    frame,
+                    metadata={"escalated": True, "escalation_reason": reason},
+                    wait_timeout=self.agent_handoff_timeout_s,
+                    interruptible_wait=True,
+                    handoff_timeout=True,
+                    handoff={
                         "ownership": "recovery_window",
                         "escalation_reason": reason,
                         "timeout_s": self.agent_handoff_timeout_s,
                     },
-                }
-                if diagnosis is not None:
-                    offer_kwargs["diagnosis"] = diagnosis
-                return self.external.offer(frame, **offer_kwargs)
+                )
             except AgentHandoffTimeout as exc:
                 self._emit_handoff_expired(frame, reason, "recovery_window", exc)
                 raise
@@ -475,14 +463,6 @@ class HybridDecider:
                 "escalation_reason": metadata["escalation_reason"],
                 "timeout_s": self.agent_handoff_timeout_s,
             }
-            diagnosis = self._diagnosis_request(
-                frame,
-                metadata["escalation_reason"],
-                force_agent=force_agent,
-                unavailable_options=frame.diagnostics,
-            )
-            if diagnosis is not None:
-                offer_kwargs["diagnosis"] = diagnosis
         try:
             result = self.external.offer(frame, **offer_kwargs)
         except AgentHandoffTimeout as exc:
@@ -780,79 +760,6 @@ class HybridDecider:
             details={
                 "frame_id": frame_id,
                 "escalation_reason": self.last_decision.get("escalation_reason", "low_confidence"),
-            },
-        )
-
-    def _diagnosis_request(
-        self,
-        frame: DecisionFrame,
-        escalation_reason: str,
-        *,
-        force_agent: bool = False,
-        unavailable_options: Any = (),
-    ) -> dict[str, Any] | None:
-        """The optional, advisory-only diagnosis request for one escalated handoff (#620).
-
-        Returns ``None`` unless ``hybrid.visual_diagnosis`` is enabled and a bounded trigger
-        applies. Pixels are never attached here; the server binds any existing decision-bound
-        image evidence to the served view.
-        """
-        if not self.visual_diagnosis:
-            return None
-        trigger = diagnosis_triggers(
-            escalation_reason=escalation_reason,
-            force_agent=force_agent,
-            scene_id=frame.scene_id,
-        )
-        if trigger is None:
-            return None
-        feedback = getattr(self.external, "_feedback", None) or ()
-        return build_diagnosis_request(
-            frame=frame,
-            trigger=trigger,
-            unavailable_options=tuple(
-                option.id for option in (unavailable_options or ())
-            ),
-            recent_feedback=tuple(
-                str(item.get("option_id"))
-                for item in feedback
-                if isinstance(item, dict) and item.get("option_id")
-            ),
-        )
-
-    def _diagnosis_requested(self, request: dict[str, Any]) -> None:
-        """Emit the bounded diagnosis-requested event when the server publishes one (#620)."""
-        if self._events is None:
-            return
-        self._events.emit(
-            EventType.DIAGNOSIS_REQUESTED,
-            scene_id=request.get("scene_id"),
-            request_id=request.get("decision_id"),
-            provider="agent",
-            outcome="waiting",
-            details={
-                "frame_id": request.get("frame_id"),
-                "trigger": request.get("trigger"),
-                "advisory_only": True,
-            },
-        )
-
-    def _diagnosis_completed(self, record: dict[str, Any]) -> None:
-        """Emit the bounded diagnosis-completed event for one accepted advisory (#620)."""
-        if self._events is None:
-            return
-        self._events.emit(
-            EventType.DIAGNOSIS_COMPLETED,
-            scene_id=None,
-            request_id=record.get("decision_id"),
-            provider="agent",
-            outcome="accepted" if record.get("accepted", True) else "rejected",
-            details={
-                "frame_id": record.get("frame_id"),
-                "trigger": record.get("trigger"),
-                "advisory_only": True,
-                "verification": record.get("verification"),
-                "claim_count": len(record.get("claims", ())),
             },
         )
 
