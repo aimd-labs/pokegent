@@ -683,15 +683,24 @@ class ExternalDecider:
                     self._notify_agent_request(observer, frame_id, frame)
                 finally:
                     self._condition.acquire()
-            while self._choice is None:
+            while True:
                 if self._choice_rejection is not None:
+                    # The terminal rejection wins over a choice queued by the same interleaving
+                    # it guards against: choose() arms this only while no frame is admitted, so
+                    # a waiter that observes it must never return a choice set before it
+                    # reacquired the condition. Order versus stale/refresh/cancel is fixed here:
+                    # a rejection terminates before any staleness, stop or timeout is evaluated,
+                    # and a refresh never republishes a frame once a rejection is armed.
                     rejection = self._choice_rejection
                     self._choice_rejection = None
+                    self._choice = None
                     self._frame = None
                     self._status = "running"
                     self._interruptible_wait = False
                     self._condition.notify_all()
                     raise rejection
+                if self._choice is not None:
+                    break
                 if self._stale_decision or (
                     self._decision_valid is not None and not self._decision_valid()
                 ):
@@ -1144,6 +1153,11 @@ class ExternalDecider:
         with self._condition:
             if self._frame is None or body["frame_id"] != self._frame["frame_id"]:
                 raise LookupError("stale frame")
+            if self._choice_rejection is not None:
+                # Ordering: the waiter has already reached the repeated-rejection bound, so a
+                # terminal frame admits no further request. Stale/refresh/cancel states carry no
+                # rejection, so this cannot shadow them; only a rejection outranks a choice.
+                raise LookupError("stale frame: repeated rejected choice is terminal")
             if self._decision_valid is not None and not self._decision_valid():
                 self._stale_decision = True
                 self._condition.notify_all()
@@ -1158,12 +1172,15 @@ class ExternalDecider:
                     self._rejected_choice_correlation = correlation
                     self._rejected_choice_repeats = 1
                 if self._rejected_choice_repeats >= REPEATED_REJECTED_CHOICE_LIMIT:
-                    # Wake the waiting decision with a typed failure. The HTTP response stays a
-                    # fail-closed rejection (no input), but the runner no longer blocks forever
-                    # on an unchanged stale id.
+                    # Arm the terminal rejection ATOMICALLY with withdrawing the frame: both
+                    # happen under this condition, so a valid request can never set _choice on
+                    # this frame before the waiter raises the rejection (the frame is no longer
+                    # admitted). The HTTP response stays a fail-closed rejection (no input),
+                    # but the runner no longer blocks forever on an unchanged stale id.
                     self._choice_rejection = RejectedChoiceLimit(
                         repeats=self._rejected_choice_repeats, correlation=correlation
                     )
+                    self._frame = None
                     self._condition.notify_all()
                 raise ValueError("option_id is not in the current frame")
             self._rejected_choice_correlation = None

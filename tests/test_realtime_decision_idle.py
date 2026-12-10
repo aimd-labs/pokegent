@@ -782,6 +782,76 @@ def test_external_two_rejects_then_refreshed_current_frame_is_accepted(monkeypat
     finally:
         decider.close()
 
+def test_external_third_reject_terminates_even_with_refresh_in_flight(monkeypatch):
+    """Review counterexample (issue #664): a blocked refresh callback releases the decider
+    condition while refreshing. With a third identical rejection armed, a valid request
+    racing that window must never queue input on the terminal frame: choose() withdraws
+    the frame atomically with arming the rejection, the waiting decision raises
+    RejectedChoiceLimit, and the in-flight refresh does not republish the frame."""
+    sentinel = "synthetic-sentinel-terminal-refresh-e5f1"
+    decider = _external_decider(monkeypatch)
+    published = threading.Event()
+    decider.bind_agent_request(lambda *args: published.set())
+    refresh_entered = threading.Event()
+    refresh_allow = threading.Event()
+
+    def refresh(frame):
+        refresh_entered.set()
+        assert refresh_allow.wait(5)
+        # Return a NEW frame: the waiter must not republish it once the rejection is armed.
+        return decision(1, scene="field.refreshed")
+
+    decider.bind_pending_frame(refresh)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(decider.decide, decision(scene="field.free"))
+            assert published.wait(3), "decision was never served"
+            assert refresh_entered.wait(3), "waiter never entered the refresh callback"
+            served_id = decider._frame["frame_id"]
+            for _ in range(2):
+                code, _ = _choose(decider, served_id, option_id=sentinel)
+                assert code == 400
+                # Below the bound the frame stays available and no choice is queued.
+                assert decider._choice is None
+            code, _ = _choose(decider, served_id, option_id=sentinel)
+            assert code == 400
+            # The third rejection is terminal: the frame is withdrawn under the same lock
+            # acquisition, so this valid request can no longer set _choice.
+            code, _ = _choose(decider, served_id, option_id="confirm")
+            assert code == 409, (code, "terminal frame must not admit a queued choice")
+            refresh_allow.set()
+            with pytest.raises(RejectedChoiceLimit):
+                pending.result(timeout=5)
+            assert decider._frame is None
+    finally:
+        decider.close()
+
+
+def test_external_queued_choice_never_outranks_armed_rejection(monkeypatch):
+    """Ordering guard: the exact interleaving the review describes, applied synchronously.
+    If a valid choice was somehow queued before the waiter reacquired the condition, the
+    armed terminal rejection still terminates the wait and withdraws the choice."""
+    decider = _external_decider(monkeypatch)
+    published = threading.Event()
+    decider.bind_agent_request(lambda *args: published.set())
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(decider.decide, decision(scene="field.free"))
+            assert published.wait(3), "decision was never served"
+            with decider._condition:
+                decider._choice_rejection = RejectedChoiceLimit(
+                    repeats=3, correlation="a" * 16
+                )
+                decider._condition.notify_all()
+                decider._choice = "confirm"
+            with pytest.raises(RejectedChoiceLimit):
+                pending.result(timeout=5)
+            assert decider._choice is None
+            assert decider._frame is None
+    finally:
+        decider.close()
+
+
 def test_external_bridge_refresh_only_traffic_does_not_arm_freeze(monkeypatch):
     """Re-serving the same RAM snapshot under a NEW served frame id (an ID-refresh
     while an agent is mid-decision) is accepted and never latches the guard, so it
