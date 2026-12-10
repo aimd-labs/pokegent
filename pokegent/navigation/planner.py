@@ -888,13 +888,14 @@ class NavigationPlanner:
             (0, 0, next(sequence), start_state)
         ]
         explored = 0
+        sealed_landing: NavigationPlan | None = None
         while heap:
             cost, _order, _index, search_state = heapq.heappop(heap)
             node, stateful_flags = search_state
             if cost != distance.get(search_state):
                 continue
             if not self._take_door_expansion(charged):
-                return None
+                return sealed_landing
             explored += 1
             effective = self._capabilities_for_state(capabilities, stateful_flags, tracked_flags)
             for edge in self.graph.edges_from(
@@ -913,7 +914,7 @@ class NavigationPlanner:
                     )
                 ):
                     route = self._route_stateful(parent, search_state) + (edge,)
-                    return NavigationPlan(
+                    plan = NavigationPlan(
                         start,
                         target,
                         sum(row.cost for row in route),
@@ -921,6 +922,15 @@ class NavigationPlanner:
                         unmet=tuple(dict.fromkeys(edge.unmet)),
                         explored=explored,
                     )
+                    if edge.unmet:
+                        # Retain the sealed door as a bounded fallback but keep searching so a
+                        # farther OPEN door to the same objective is still preferred (P1 #662).
+                        # The prefix is never walked through this closed gate either way.
+                        if sealed_landing is None or plan.cost < sealed_landing.cost:
+                            sealed_landing = plan
+                    else:
+                        # The OPEN door is a usable step: prefer it over any sealed candidate.
+                        return plan
                 if edge.unmet:
                     # Only the terminal warp may be unmet: it is the blocked step the frame must
                     # name.  Never walk the prefix through a closed gate.
@@ -937,7 +947,7 @@ class NavigationPlanner:
                 distance[next_state] = new_cost
                 parent[next_state] = search_state, edge
                 heapq.heappush(heap, (new_cost, next(sequence), 0, next_state))
-        return None
+        return sealed_landing
 
     def _landing_continuation(
         self,

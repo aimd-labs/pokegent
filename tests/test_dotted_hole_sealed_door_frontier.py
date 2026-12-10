@@ -165,3 +165,78 @@ def test_sealed_door_landing_must_still_advance_on_the_corridor():
     keys = [edge.stable_key for edge in plan.route]
     assert "warp:3:61:0" not in keys
     assert keys == ["water:60"], keys
+
+
+# --- P1 (Franky review, #662): prefer the OPEN objective door over a nearer sealed one ---
+
+NEAR_DOOR = NavigationNode(1, 59, 8, 8)
+FAR_DOOR = NavigationNode(1, 59, 6, 6)
+
+
+def _two_door_graph(*, near_is_open: bool):
+    """Two warps to the same objective map: a near SEALED door and a farther OPEN door.
+
+    Both land on valid corridor-advancing tiles. ``plan_to_door_step`` must prefer the OPEN door
+    (a usable step) over the nearer sealed one wherever the search encounters them first.
+    ``near_is_open`` flips which physical door is open so the preference is order-independent.
+    """
+    near_warp = NavigationEdge(
+        "warp:3:61:0", NEAR_DOOR, DOOR_DEST, "warp", 2, (SEALED_DOOR,),
+        executor_target=((("kind", "warp"), ("warp", 0), ("dest", (1, 70)))),
+    )
+    far_warp = NavigationEdge(
+        "warp:open", FAR_DOOR, DOOR_DEST, "warp", 4, (),
+        executor_target=((("kind", "warp"), ("warp", 1), ("dest", (1, 70)))),
+    )
+    if near_is_open:
+        near_warp = NavigationEdge(
+            "warp:open", NEAR_DOOR, DOOR_DEST, "warp", 2, (),
+            executor_target=((("kind", "warp"), ("warp", 0), ("dest", (1, 70)))),
+        )
+        far_warp = NavigationEdge(
+            "warp:3:61:0", FAR_DOOR, DOOR_DEST, "warp", 4, (SEALED_DOOR,),
+            executor_target=((("kind", "warp"), ("warp", 1), ("dest", (1, 70)))),
+        )
+    edges = [
+        NavigationEdge("walk:sealed", START, NEAR_DOOR, "walk", 2),
+        NavigationEdge("walk:open", START, FAR_DOOR, "walk", 3),
+        near_warp, far_warp,
+        NavigationEdge("water:60", START, WATER_DEST, "connection", 1),
+        *_decoy_edges(),
+    ]
+    return _SealedDoorGraph(edges, names={
+        (1, 59): "SixIsland_RuinValley",
+        (3, 60): "SixIsland_WaterPath",
+        (1, 70): "SixIsland_DottedHole_1F",
+    })
+
+
+def _two_door_door(adapter):
+    return adapter.planner.plan_to_door_step(START, _resolved().target, live=_snapshot().map)
+
+
+def test_open_objective_door_preferred_over_nearer_sealed_door():
+    """P1: the OPEN door to the objective wins over a nearer SEALED door (both valid landings)."""
+    adapter = NavigationAdapter(_two_door_graph(near_is_open=False))
+
+    door = _two_door_door(adapter)
+
+    assert door is not None
+    keys = [edge.stable_key for edge in door.route]
+    assert "warp:open" in keys, keys
+    assert "warp:3:61:0" not in keys, keys
+    assert door.unmet == (), door.unmet
+
+
+def test_open_objective_door_preferred_order_independent():
+    """Order-independent: the OPEN door wins whether it is the near or far candidate, so a sealed
+    door encountered first in the bounded search never hides a usable open door (#662)."""
+    adapter = NavigationAdapter(_two_door_graph(near_is_open=True))
+
+    door = _two_door_door(adapter)
+
+    assert door is not None
+    keys = [edge.stable_key for edge in door.route]
+    assert "warp:open" in keys, keys
+    assert "warp:3:61:0" not in keys, keys
+    assert door.unmet == (), door.unmet
