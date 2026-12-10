@@ -15,11 +15,16 @@ from pokegent.actions.field.capabilities import field_capability
 from pokegent.games.gen3 import mechanics_ids as I
 from pokegent.games.gen3.firered.maps.map_schema import MapState
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
-from pokegent.options.models import Legality, Option
+from pokegent.games.gen3.firered.rom.move_mappings import HM_MOVE_IDS
+from pokegent.goals.models import Objective
+from pokegent.goals.validate import ResolvedObjective, normalize_map_name
+from pokegent.options.models import Legality, Option, Risk
 
 #: executor/postcondition refs (names an option may carry)
 USE_CUT_DOOR = "field.use_cut_door"
 PC_CUT_DOOR_DONE = "field.cut_door_done"
+TEACH_HM = "field.teach_hm"
+DOTTED_HOLE_MAP = (3, 67)
 
 #: pret ``include/constants/map_groups.h``: SIX_ISLAND_RUIN_VALLEY is map (3, 61)
 RUIN_VALLEY_MAP = (3, 61)
@@ -65,6 +70,8 @@ def target(
 def carrier_slot(snapshot: StateSnapshot) -> int | None:
     """The first party member that knows Cut with PP left; None when no carrier is proven."""
     for member in snapshot.party:
+        if getattr(member, "is_egg", False):
+            continue
         for move in member.moves:
             if int(move.move_id) != I.MOVE_CUT:
                 continue
@@ -72,6 +79,142 @@ def carrier_slot(snapshot: StateSnapshot) -> int | None:
                 continue
             return int(member.slot)
     return None
+
+
+def gate_closed(snapshot: StateSnapshot, state: MapState) -> bool:
+    return bool(
+        snapshot.usable and state.identity.identity_verified
+        and (state.identity.group, state.identity.number) == RUIN_VALLEY_MAP
+        and snapshot.flags is not None
+        and not snapshot.flags.is_set(FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE)
+    )
+
+
+def serves_objective(objective: Objective | ResolvedObjective | None) -> bool:
+    if isinstance(objective, ResolvedObjective):
+        return bool(
+            objective.navigation_reason is None and objective.objective.kind == "reach"
+            and objective.target.map_key == DOTTED_HOLE_MAP
+        )
+    return bool(
+        objective is not None and objective.kind == "reach" and objective.target.map
+        and normalize_map_name(objective.target.map) == "sixislanddottedhole1f"
+    )
+
+
+def _move_power(tables, move_id: int) -> int | None:
+    try:
+        return tables.move(move_id).power
+    except (AttributeError, IndexError, KeyError, ValueError):
+        return None
+
+
+def _replacement(member, tables) -> tuple[int, int] | None:
+    """Return (power, move to forget), preferring a free slot and retaining a usable attack."""
+    moves = [move for move in member.moves if move.move_id]
+    if len(moves) < 4:
+        return -1, 0
+    powers = [_move_power(tables, move.move_id) for move in moves]
+    attacks = {
+        index for index, (move, power) in enumerate(zip(moves, powers))
+        if power is not None and power > 0 and move.pp > 0
+    }
+    return min(
+        ((power, move.move_id) for index, (move, power) in enumerate(zip(moves, powers))
+         if move.move_id not in HM_MOVE_IDS and power is not None and attacks - {index}),
+        default=None,
+    )
+
+
+def _carrier_diagnostic(missing: dict[str, str]) -> Option:
+    return Option(
+        id="missing_capability:cut",
+        label="Cut is required for the Dotted Hole",
+        description=f"The braille door requires Cut. Missing {', '.join(missing.values())}.",
+        legality=Legality.UNAVAILABLE,
+        facts={"reason": "missing_capability", "capability": "cut", "missing": list(missing)},
+    )
+
+
+def carrier_offer(
+    snapshot: StateSnapshot, tables, *, menu_openable: bool, teaching_allowed: bool,
+) -> Option:
+    """Offer a single provable Cut lesson or name the missing prerequisites."""
+    capability = field_capability(snapshot, "cut")
+    if not capability.known or capability.badge not in snapshot.player.badges:
+        return _carrier_diagnostic({"cascade_badge": "Cascade Badge"})
+    missing = {}
+    bag_items = {
+        pocket.pocket: {item.item_id for item in pocket.items if item.quantity > 0}
+        for pocket in snapshot.bag
+    }
+    if I.ITEM_HM01_CUT not in bag_items.get("tms_hms", ()):
+        missing["hm01"] = "HM01 (Cut) in the Bag"
+    if I.ITEM_TM_CASE not in bag_items.get("key_items", ()):
+        missing["tm_case"] = "TM Case"
+    if not teaching_allowed:
+        missing["teaching_forbidden"] = "objective permission to teach HMs"
+    if not menu_openable:
+        missing["start_menu"] = "input-ready START menu access"
+
+    compatible = False
+    exhausted_cut = False
+    candidates = []
+    if tables is None or tables.tmhm_move(I.ITEM_HM01_CUT) != I.MOVE_CUT:
+        missing["hm01_mapping"] = "verified HM01 compatibility data"
+    else:
+        for member in snapshot.party:
+            if member.is_egg:
+                continue
+            cut_moves = [move for move in member.moves if move.move_id == I.MOVE_CUT]
+            if cut_moves:
+                exhausted_cut |= all(move.pp <= 0 for move in cut_moves)
+                continue
+            if tables.can_learn_tmhm(member.species, I.ITEM_HM01_CUT) is not True:
+                continue
+            compatible = True
+            replacement = _replacement(member, tables)
+            if replacement is not None:
+                power, forget = replacement
+                candidates.append((power, member.slot, forget, member.personality))
+        if not candidates:
+            if exhausted_cut:
+                missing["cut_pp"] = "PP for the party's existing Cut move"
+            elif compatible:
+                missing["safe_move_slot"] = "a move slot that can be replaced safely"
+            else:
+                missing["compatible_party_member"] = "a compatible Pokémon in the party"
+
+    if missing:
+        return _carrier_diagnostic(missing)
+
+    _, slot, forget, personality = min(candidates)
+    replacement_text = (
+        f"Learns Cut and forgets {tables.move(forget).name.title()}." if forget
+        else "Learns Cut in an empty move slot."
+    )
+    return Option(
+        id=f"teach_cut:{slot}",
+        label=f"Teach Cut to party slot {slot + 1}",
+        description="Use HM01 to prepare for the Dotted Hole braille door.",
+        legality=Legality.LEGAL,
+        executor_ref=TEACH_HM,
+        executor_args={
+            "item_id": I.ITEM_HM01_CUT, "move_id": I.MOVE_CUT,
+            "party_slot": slot, "forget_move": forget, "target_personality": personality,
+        },
+        postcondition_ref="item.applied",
+        facts={
+            "field_move": "cut", "effect_classes": ["teach_move"], "irreversible": True,
+            "item_id": I.ITEM_HM01_CUT, "move_id": I.MOVE_CUT, "party_slot": slot,
+            "forget_move": forget,
+        },
+        verb="TEACH_MOVE",
+        risk=Risk.HIGH,
+        semantic_prompt=f"Teach Cut to the Pokémon in party slot {slot + 1}?",
+        effect_description=replacement_text,
+        irreversible=True,
+    )
 
 
 def offer(
@@ -86,17 +229,7 @@ def offer(
     open, without a proven Cut carrier and Cascade Badge, or when the braille tile cannot be
     reached right now (the navigation plan is the reachability proof).
     """
-    if (state.identity.group, state.identity.number) != RUIN_VALLEY_MAP:
-        return None
-    flags = snapshot.flags
-    if flags is None:
-        return None
-    try:
-        if flags.is_set(FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE):
-            return None
-    except KeyError:
-        return None
-    if not field_capability(snapshot, "cut").available:
+    if not gate_closed(snapshot, state) or not field_capability(snapshot, "cut").available:
         return None
     slot = carrier_slot(snapshot)
     if slot is None:
