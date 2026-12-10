@@ -78,7 +78,8 @@ The agent answers with one JSON object on the same loopback bridge:
     {"kind": "dialog", "label": "dialog.advance", "confidence": 0.8, "text": null}
   ],
   "follow_ups": [{"kind": "reobserve", "detail": null}],
-  "abstained": false
+  "abstained": false,
+  "image_sha256": "<64-hex sha256 of the image the agent inspected>"
 }
 ```
 
@@ -86,17 +87,26 @@ The agent answers with one JSON object on the same loopback bridge:
 `follow_ups` is a bounded list (at most 2) of `reobserve`, `replan` or `missing_action`; a
 `missing_action` follow-up only names a semantic action for a human or planner to consider -- it
 never creates an action id, an executor reference, or a chooseable option. `abstained: true` is a
-valid answer and cannot carry claims or follow-ups.
+valid answer and cannot carry claims or follow-ups. An answer that carries claims must echo the
+exact digest of the image the agent actually inspected in `image_sha256`, copied from the served
+`diagnosis.image.sha256` or the matching `capture-evidence/1` record.
 
 The server validates the answer against the private diagnosis request it issued for this exact
 decision identity. An answer whose `decision_id` or `frame_id` does not match the pending request,
-or that arrives when no request is pending, is refused with `409`. Claims that reference image
-evidence are refused unless the bound capture record is a fresh `match` at answer time
-(`409`), and a digest that does not match the live record is refused (`409`); a malformed digest
-is refused with `400`. An accepted abstention or evidence-backed claim is stored as one
-JSON-safe, advisory-only record (`"advisory_only": true`, a verification status of
-`corroborated` or `unverifiable`, and the evidence digest when one was bound) and surfaced
-through the `decision.diagnosis.requested` / `decision.diagnosis.completed` events.
+or that arrives when no request is pending, is refused with `409`. Claims are refused unless the
+bound capture record is a fresh `match` at answer time and the client-observed digest matches its
+live digest exactly (`409`); a missing digest is refused, and a mismatched or malformed digest is
+refused with `409` or `400`. The server accepts at most one answer per pending request and, under
+its final lock, rechecks that the same request and frame are current, that no choice or
+stale-decision verdict arrived, and that the evidence is still fresh. A replay or a request/frame
+race is refused with `409` and records nothing.
+
+An accepted abstention or digest-bound claim set is stored as one JSON-safe, advisory-only record
+(`"advisory_only": true`, `"verification": "unverified"` for claims or `"unverifiable"` when the
+answer makes no claims, `"evidence_association": "match"` only when the client digest matched the
+live bound image, and that evidence digest). The association records which image was inspected; it never
+proves a semantic claim. The record is surfaced through the
+`decision.diagnosis.requested` / `decision.diagnosis.completed` events.
 
 ## What it can never do
 

@@ -159,11 +159,14 @@ record is not usable at the serving instant).
 
 The agent may answer once with `POST /diagnose`: at most four bounded `scene`/`object`/`dialog`/
 `menu` claims, at most two `reobserve`/`replan`/`missing_action` follow-ups, or an abstention.
-The answer is advisory only -- it never authorizes a choice, changes legality, writes RAM, or
-creates an action id; the agent still chooses through `POST /choose`. A mismatched or superseded
-identity, stale or missing evidence, or a malformed body is refused with `409`/`400`/`413` and
-changes nothing about the pending decision. See
-[optional visual diagnosis](visual-diagnosis.md) for the request and response schema.
+A claim-bearing answer must echo the exact client-observed image digest; the server rechecks that
+digest, the still-current request/frame, the pending choice, and evidence freshness under its final
+lock, and accepts at most one answer per request. The answer is advisory only -- it never
+authorizes a choice, changes legality, writes RAM, or creates an action id; the agent still
+chooses through `POST /choose`. A mismatched or superseded identity, a missing/stale/mismatched
+digest, a replay, or a malformed body is refused with `409`/`400`/`413` and changes nothing about
+the pending decision. See [optional visual diagnosis](visual-diagnosis.md) for the request and
+response schema.
 
 ## System One and hybrid modes
 

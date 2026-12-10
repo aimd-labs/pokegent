@@ -655,14 +655,17 @@ advertised only while the bound record is actually usable at the serving instant
 
 The agent may answer once with `POST /diagnose` (schema `visual_diagnosis/1`): at most four
 bounded `scene`/`object`/`dialog`/`menu` claims, at most two `reobserve`/`replan`/
-`missing_action` follow-ups, or an explicit abstention that carries neither. The answer is
-validated against the private request the server issued for this exact decision identity and is
-gated on the bound evidence when claims reference it: a mismatched or superseded identity, a
-stale/unavailable/mismatched record, or a wrong digest is refused (`409`; `400` for malformed
-shape or digest), and an oversized body is refused (`413`). An accepted answer is stored as one
-JSON-safe record marked `advisory_only: true` with a `corroborated`/`unverifiable` verification
-status and the evidence digest when one was bound, and surfaced through the
-`decision.diagnosis.requested`/`decision.diagnosis.completed` events.
+`missing_action` follow-ups, or an explicit abstention that carries neither. A claim-bearing
+answer must echo the exact client-observed image digest in `image_sha256`; the server rejects it
+unless the bound capture record is fresh, usable, associated as a `match`, and carries the same
+live digest. A missing, mismatched, stale, unavailable, or superseded identity is refused
+(`409`; `400` for malformed shape or digest), and an oversized body is refused (`413`). Only one
+answer is accepted per pending request; the final lock rechecks the current request/frame, pending
+choice, stale-decision verdict, and evidence freshness before recording it. An accepted answer is
+stored as one JSON-safe record marked `advisory_only: true` with unverified semantic claims
+(`verification: unverified`, or `unverifiable` when the answer makes no claims), a separate
+`evidence_association: match` when a digest-bound image was inspected, and that evidence digest.
+It is surfaced through the `decision.diagnosis.requested`/`decision.diagnosis.completed` events.
 
 The diagnosis never authorizes a choice, never changes option legality, never writes RAM or game
 state, never creates an action id or executor reference, and never becomes a second input writer.

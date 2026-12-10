@@ -1205,13 +1205,32 @@ class ExternalDecider:
         """Register a best-effort callback fired once per diagnosis request."""
         self._diagnosis_observer = observer
 
+    def _diagnosis_pending_current(
+        self,
+        request: Mapping[str, Any] | None,
+        frame: Mapping[str, Any] | None,
+    ) -> bool:
+        """Whether *request* still names the one unanswered pending handoff."""
+        return (
+            request is not None
+            and frame is not None
+            and self._diagnosis_request is request
+            and self._frame is frame
+            and frame.get("frame_id") == request.get("frame_id")
+            and self._choice is None
+            and not self._stale_decision
+            and (self._decision_valid is None or self._decision_valid())
+        )
+
     def diagnose(self, body: Any) -> tuple[int, dict[str, Any]]:
         """Accept one advisory-only ``POST /diagnose`` answer for the pending handoff (#620).
 
         The answer is validated against the private diagnosis request the server issued for this
-        exact decision identity, then gated on the bound image evidence when the claims reference
-        it. It never sets a choice, never touches legality, and never writes game state; the
-        agent still chooses through ``/choose``. Rejections are (status, error, reason) tuples.
+        exact decision identity, then gated on the client-observed image digest and the bound
+        image evidence. The final lock rechecks the same pending request/frame, the absence of a
+        choice or stale-decision verdict, and current evidence freshness before recording the one
+        accepted answer. It never sets a choice, never touches legality, and never writes game
+        state; the agent still chooses through ``/choose``. Rejections are (status, error) tuples.
         """
         try:
             advisory = validate_advisory(body)
@@ -1219,18 +1238,29 @@ class ExternalDecider:
             return exc.status, {"accepted": False, "error": exc.reason}
         with self._condition:
             request = self._diagnosis_request
-            evidence = (
-                self._frame.get(_CAPTURE_EVIDENCE_KEY) if self._frame is not None else None
-            )
+            frame = self._frame
         if request is None:
             return 409, {"accepted": False, "error": "no diagnosis request is pending"}
+        evidence = frame.get(_CAPTURE_EVIDENCE_KEY) if isinstance(frame, Mapping) else None
         try:
             record = assess_advisory(advisory, request=request, evidence=evidence)
         except DiagnosisRejected as exc:
             return exc.status, {"accepted": False, "error": exc.reason}
         with self._condition:
-            if self._diagnosis_request is not request:
+            if not self._diagnosis_pending_current(request, frame):
                 return 409, {"accepted": False, "error": "diagnosis request was superseded"}
+            if self._diagnosis_advisory is not None:
+                return 409, {"accepted": False, "error": "diagnosis request was already answered"}
+            # The read/assessment above ran outside the lock. Re-assess the same answer against
+            # the evidence that is current under the final lock so an expiry or replacement
+            # during the read cannot be recorded as associated.
+            current_evidence = frame.get(_CAPTURE_EVIDENCE_KEY)
+            try:
+                record = assess_advisory(
+                    advisory, request=request, evidence=current_evidence
+                )
+            except DiagnosisRejected as exc:
+                return exc.status, {"accepted": False, "error": exc.reason}
             self._diagnosis_advisory = record
             observer = self._diagnosis_observer
         if observer is not None:

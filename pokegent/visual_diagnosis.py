@@ -7,8 +7,10 @@ handoff frame. The connected agent may answer it through ``POST /diagnose`` with
 
 The diagnosis is **advisory only**. It never authorizes a choice, never changes option legality,
 never writes RAM or game state, and never creates an action id. The agent still chooses from the
-frame through the normal handoff path. Every claim is recorded with its evidence digest and
-verification status; an answer whose image evidence is stale, mismatched, or absent is refused.
+frame through the normal handoff path. Every claim is recorded with its evidence association and
+an unverified semantic status; a matching image proves which image was inspected, never that a
+claim about it is true. An answer whose client-observed image digest is absent, stale,
+mismatched, or wrong is refused.
 """
 
 from __future__ import annotations
@@ -44,8 +46,9 @@ CLAIM_KINDS = frozenset({"scene", "object", "dialog", "menu"})
 #: Follow-up kinds the agent may request. None of these changes the offered action set.
 FOLLOW_UPS = frozenset({"reobserve", "replan", "missing_action"})
 
-#: Verification statuses attached to every recorded claim.
-STATUSES = frozenset({"unverifiable", "corroborated", "contradicted"})
+#: Claim verification vocabulary. A bound image proves only evidence association, so this slice
+#: never marks a semantic claim as corroborated.
+STATUSES = frozenset({"unverified"})
 
 #: The maximum number of advisory claims and follow-ups in one answer.
 MAX_CLAIMS = 4
@@ -174,10 +177,17 @@ def validate_advisory(body: Any) -> dict[str, Any]:
     if abstained and (claims or follows):
         raise DiagnosisRejected(400, "an abstention cannot carry claims or follow_ups")
 
+    image_sha256 = body.get("image_sha256")
+    if image_sha256 is not None and (
+        not isinstance(image_sha256, str) or not _SHA256_RE.fullmatch(image_sha256)
+    ):
+        raise DiagnosisRejected(400, "image_sha256 must be a lowercase sha256 hex digest")
+
     return {
         "schema": SCHEMA_ADVISORY,
         "decision_id": decision_id,
         "frame_id": frame_id,
+        "image_sha256": image_sha256,
         "claims": claims,
         "follow_ups": follows,
         "abstained": abstained,
@@ -192,7 +202,7 @@ def _validate_claim(raw: Any, index: int) -> dict[str, Any]:
         label = raw["label"]
     except (KeyError, TypeError) as exc:
         raise DiagnosisRejected(400, f"claim[{index}]: missing field {exc}") from exc
-    if kind not in CLAIM_KINDS:
+    if not isinstance(kind, str) or kind not in CLAIM_KINDS:
         raise DiagnosisRejected(400, f"claim[{index}]: unknown kind {kind!r}")
     if not isinstance(label, str) or not _LABEL_RE.match(label):
         raise DiagnosisRejected(400, f"claim[{index}]: invalid label {label!r}")
@@ -218,7 +228,7 @@ def _validate_follow_up(raw: Any, index: int) -> dict[str, Any]:
         kind = raw["kind"]
     except (KeyError, TypeError) as exc:
         raise DiagnosisRejected(400, f"follow_up[{index}]: missing field {exc}") from exc
-    if kind not in FOLLOW_UPS:
+    if not isinstance(kind, str) or kind not in FOLLOW_UPS:
         raise DiagnosisRejected(400, f"follow_up[{index}]: unknown kind {kind!r}")
     detail = raw.get("detail")
     if kind == "missing_action":
@@ -250,28 +260,39 @@ def assess_advisory(
 
     image_evidence = dict(request.get("image_evidence") or {})
     claims = list(advisory.get("claims", []))
-    # An abstention with no claims needs no image evidence.
-    if not claims and advisory.get("abstained"):
-        return diagnosis_record(advisory, request, evidence, verified=False)
+    # An abstention or follow-up-only answer makes no image claim and needs no image evidence.
+    if not claims:
+        return diagnosis_record(advisory, request, evidence, evidence_associated=False)
 
-    if not image_evidence:
-        raise DiagnosisRejected(409, "claims require bound image evidence; none available")
     if evidence is None or not evidence.usable():
         raise DiagnosisRejected(409, "bound image evidence is stale or unavailable")
     if evidence.association != MATCH:
         raise DiagnosisRejected(409, f"evidence association is {evidence.association!r}, not match")
 
-    png_summary = image_evidence.get("png")
-    digest = png_summary.get("sha256") if isinstance(png_summary, Mapping) else None
-    if digest is None:
-        digest = image_evidence.get("digest")
-    if digest and not _SHA256_RE.match(str(digest)):
-        raise DiagnosisRejected(400, "malformed evidence digest")
     live_digest = evidence.png_sha256()
-    if digest and live_digest and digest != live_digest:
-        raise DiagnosisRejected(409, "evidence digest does not match the live record")
+    if not isinstance(live_digest, str) or not _SHA256_RE.fullmatch(live_digest):
+        raise DiagnosisRejected(409, "bound image evidence has no live digest")
+    client_digest = advisory.get("image_sha256")
+    if client_digest is None:
+        raise DiagnosisRejected(409, "claims require the client-observed image digest")
+    if not isinstance(client_digest, str) or not _SHA256_RE.fullmatch(client_digest):
+        raise DiagnosisRejected(400, "malformed client image digest")
+    if client_digest != live_digest:
+        raise DiagnosisRejected(409, "client image digest does not match the live record")
 
-    return diagnosis_record(advisory, request, evidence, verified=True)
+    # The request summary is optional, but never accept a summary that disagrees with the image
+    # the client says it actually inspected.
+    png_summary = image_evidence.get("png")
+    request_digest = png_summary.get("sha256") if isinstance(png_summary, Mapping) else None
+    if request_digest is None:
+        request_digest = image_evidence.get("digest")
+    if request_digest is not None:
+        if not isinstance(request_digest, str) or not _SHA256_RE.fullmatch(request_digest):
+            raise DiagnosisRejected(400, "malformed evidence digest")
+        if request_digest != live_digest:
+            raise DiagnosisRejected(409, "evidence digest does not match the live record")
+
+    return diagnosis_record(advisory, request, evidence, evidence_associated=True)
 
 
 def diagnosis_record(
@@ -279,27 +300,34 @@ def diagnosis_record(
     request: Mapping[str, Any],
     evidence: Optional[Any],
     *,
-    verified: bool,
+    evidence_associated: bool,
 ) -> dict[str, Any]:
-    """Build the JSON-safe diagnosis record stored on the server for observability."""
-    status = "corroborated" if verified else "unverifiable"
+    """Build the JSON-safe diagnosis record stored on the server for observability.
+
+    ``evidence_association`` records only that the answer named the image the server also bound.
+    ``verification`` describes the semantic claims, which this slice never certifies.
+    """
+    claims = list(advisory.get("claims", []))
+    status = "unverified" if claims else "unverifiable"
+    associated = (
+        evidence_associated
+        and evidence is not None
+        and getattr(evidence, "association", None) == MATCH
+        and evidence.usable()
+    )
     record: dict[str, Any] = {
         "schema": SCHEMA_ADVISORY,
         "decision_id": advisory["decision_id"],
         "frame_id": advisory["frame_id"],
         "trigger": request.get("trigger"),
-        "claims": [
-            {**claim, "verification": status} for claim in advisory.get("claims", [])
-        ],
+        "claims": [{**claim, "verification": "unverified"} for claim in claims],
         "follow_ups": list(advisory.get("follow_ups", [])),
         "abstained": advisory.get("abstained", False),
         "advisory_only": True,
         "verification": status,
+        "evidence_association": MATCH if associated else None,
     }
-    if evidence is not None and evidence.usable():
-        record["evidence_digest"] = evidence.png_sha256()
-        return record
-    record["evidence_digest"] = None
+    record["evidence_digest"] = evidence.png_sha256() if associated else None
     return record
 
 

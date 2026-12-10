@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
+import pokegent.server as server
 from addons.system_one.hybrid import HybridDecider
 from pokegent.capture_evidence import bind_evidence, encode_png
 from pokegent.events import EventType
@@ -23,7 +24,11 @@ from pokegent.options.models import (
     Legality,
     Option,
 )
-from pokegent.server import ExternalDecider
+from pokegent.server import (
+    _CAPTURE_EVIDENCE_KEY,
+    _CAPTURE_IDENTITY_KEY,
+    ExternalDecider,
+)
 from pokegent.user_config import load_user_config
 from pokegent.visual_diagnosis import (
     SCHEMA_ADVISORY,
@@ -153,13 +158,18 @@ def test_request_is_advisory_only_and_carries_no_pixels():
 def test_claims_without_bound_evidence_are_refused():
     frame = _frame()
     request = build_diagnosis_request(frame=frame, trigger="unknown_scene")
-    advisory = _advisory(frame, request, claims=[{"kind": "scene", "label": "menu.main"}])
+    advisory = _advisory(
+        frame,
+        request,
+        claims=[{"kind": "scene", "label": "menu.main"}],
+        image_sha256="0" * 64,
+    )
     with pytest.raises(DiagnosisRejected) as refused:
         assess_advisory(advisory, request=request, evidence=None)
     assert refused.value.status == 409
 
 
-def test_fresh_bound_evidence_corroborates_a_bounded_claim():
+def test_fresh_bound_evidence_associates_but_does_not_corroborate_a_claim():
     frame = _frame()
     evidence = _bound(frame)
     request = build_diagnosis_request(
@@ -170,11 +180,14 @@ def test_fresh_bound_evidence_corroborates_a_bounded_claim():
         request,
         claims=[{"kind": "scene", "label": "menu.main", "confidence": 0.9}],
         follow_ups=[{"kind": "reobserve"}],
+        image_sha256=evidence.png_sha256(),
     )
     record = assess_advisory(advisory, request=request, evidence=evidence)
     assert record["advisory_only"] is True
-    assert record["verification"] == "corroborated"
-    assert record["claims"][0]["verification"] == "corroborated"
+    # A matching image proves only that the answer named the image the server also bound.
+    assert record["verification"] == "unverified"
+    assert record["evidence_association"] == "match"
+    assert record["claims"][0]["verification"] == "unverified"
     assert record["evidence_digest"] == evidence.png_sha256()
     # The record never carries an executable choice or an action id.
     assert "choice" not in record and "option_id" not in record
@@ -186,7 +199,12 @@ def test_expired_evidence_is_refused_even_when_the_request_advertised_it():
     request = build_diagnosis_request(
         frame=frame, trigger="unknown_scene", evidence_summary=evidence.public()
     )
-    advisory = _advisory(frame, request, claims=[{"kind": "scene", "label": "menu.main"}])
+    advisory = _advisory(
+        frame,
+        request,
+        claims=[{"kind": "scene", "label": "menu.main"}],
+        image_sha256=evidence.png_sha256(),
+    )
     # A record whose pixels are gone is no longer usable; the answer must be refused with 409,
     # never accepted on the strength of the request's frozen summary.
     expired = type(evidence)(**{**evidence.__dict__, "png": None})
@@ -210,38 +228,213 @@ def test_validate_advisory_rejects_unknown_kinds_and_contradictions():
         validate_advisory(
             {**base, "claims": [{"kind": "scene", "label": "x"}], "abstained": True}
         )
+    with pytest.raises(DiagnosisRejected) as malformed_digest:
+        validate_advisory({**base, "abstained": True, "image_sha256": "not-a-digest"})
+    assert malformed_digest.value.status == 400
     # A plain abstention is valid and needs no evidence.
     abstain = validate_advisory({**base, "abstained": True})
     assert abstain["abstained"] is True
 
 
+@pytest.mark.parametrize("bad_kind", [[], {}])
+def test_validate_advisory_rejects_non_string_kinds(bad_kind):
+    base = {
+        "schema": SCHEMA_ADVISORY,
+        "decision_id": "dec-diag-1",
+        "frame_id": "external-1",
+    }
+    with pytest.raises(DiagnosisRejected) as claim:
+        validate_advisory({**base, "claims": [{"kind": bad_kind, "label": "x"}]})
+    assert claim.value.status == 400
+    with pytest.raises(DiagnosisRejected) as follow_up:
+        validate_advisory({**base, "follow_ups": [{"kind": bad_kind}]})
+    assert follow_up.value.status == 400
+
+
+def _pending_decider(frame=None, evidence=None, *, observer=None):
+    frame = frame if frame is not None else _frame()
+    request = {
+        "schema": SCHEMA_REQUEST,
+        "decision_id": frame.decision_id,
+        "frame_id": "external-1",
+        "scene_id": frame.scene_id,
+        "trigger": "unknown_scene",
+        "image_evidence": evidence.public() if evidence is not None else None,
+    }
+    identity = _identity(frame)
+    decider = _bridge(
+        _capture_identity=identity,
+        _frame={
+            "frame_id": "external-1",
+            _CAPTURE_IDENTITY_KEY: identity,
+            _CAPTURE_EVIDENCE_KEY: evidence,
+            "options": [{"id": "walk", "criterion": "walk"}],
+        },
+        _diagnosis_request=request,
+        _diagnosis_observer=observer,
+    )
+    return decider, frame, request
+
+
+def _diagnosis_body(frame, request, *, claims=None, image_sha256=None):
+    body = {
+        "schema": SCHEMA_ADVISORY,
+        "decision_id": frame.decision_id,
+        "frame_id": request["frame_id"],
+        "claims": list(claims or []),
+        "follow_ups": [],
+        "abstained": not claims,
+    }
+    if image_sha256 is not None:
+        body["image_sha256"] = image_sha256
+    return body
+
+
 def test_diagnose_accepts_an_abstention_and_never_sets_a_choice():
     seen: list[dict] = []
-    decider = _bridge(
-        _diagnosis_observer=seen.append,
-        _diagnosis_request={
-            "schema": SCHEMA_REQUEST,
-            "decision_id": "dec-diag-1",
-            "frame_id": "external-1",
-            "trigger": "unknown_scene",
-        },
-    )
-    code, result = decider.diagnose(
-        {
-            "schema": SCHEMA_ADVISORY,
-            "decision_id": "dec-diag-1",
-            "frame_id": "external-1",
-            "claims": [],
-            "follow_ups": [],
-            "abstained": True,
-        }
-    )
+    decider, frame, request = _pending_decider(observer=seen.append)
+    code, result = decider.diagnose(_diagnosis_body(frame, request))
     assert code == 200
     assert result["accepted"] is True and result["advisory_only"] is True
     # An advisory answer never sets a choice: the bridge still has no choice queued.
     with decider._condition:
         assert decider._choice is None
     assert decider._diagnosis_advisory == result["diagnosis"]
+    assert seen == [result["diagnosis"]]
+
+
+@pytest.mark.parametrize("digest", [None, "0" * 64])
+def test_diagnose_refuses_a_correct_frame_with_a_missing_or_wrong_digest(digest):
+    frame = _frame()
+    evidence = _bound(frame)
+    decider, frame, request = _pending_decider(frame, evidence)
+    body = _diagnosis_body(
+        frame,
+        request,
+        claims=[{"kind": "scene", "label": "menu.main"}],
+        image_sha256=digest,
+    )
+    code, result = decider.diagnose(body)
+    assert code == 409
+    assert result["accepted"] is False
+    assert decider._diagnosis_advisory is None
+
+
+def test_follow_up_only_answer_needs_no_image_digest():
+    decider, frame, request = _pending_decider()
+    body = {
+        **_diagnosis_body(frame, request),
+        "abstained": False,
+        "follow_ups": [{"kind": "replan"}],
+    }
+    code, result = decider.diagnose(body)
+    assert code == 200
+    assert result["diagnosis"]["evidence_association"] is None
+    assert result["diagnosis"]["evidence_digest"] is None
+
+
+def test_false_claim_with_correct_digest_is_never_corroborated():
+    frame = _frame()
+    evidence = _bound(frame)
+    decider, frame, request = _pending_decider(frame, evidence)
+    body = _diagnosis_body(
+        frame,
+        request,
+        claims=[{
+            "kind": "scene",
+            "label": "menu.bag",
+            "text": "Deliberately false synthetic claim",
+        }],
+        image_sha256=evidence.png_sha256(),
+    )
+    code, result = decider.diagnose(body)
+    assert code == 200
+    record = result["diagnosis"]
+    assert record["verification"] == "unverified"
+    assert record["evidence_association"] == "match"
+    assert record["claims"][0]["verification"] == "unverified"
+    assert record["evidence_digest"] == evidence.png_sha256()
+
+
+def test_diagnose_accepts_only_one_answer_per_pending_request():
+    decider, frame, request = _pending_decider()
+    body = _diagnosis_body(frame, request)
+    first = decider.diagnose(body)
+    assert first[0] == 200
+    replay = decider.diagnose(body)
+    assert replay[0] == 409
+    assert replay[1]["error"] == "diagnosis request was already answered"
+    assert decider._diagnosis_advisory == first[1]["diagnosis"]
+
+
+def test_diagnose_rejects_a_choice_that_arrives_during_assessment(monkeypatch):
+    decider, frame, request = _pending_decider()
+    real_assess = server.assess_advisory
+    calls = []
+
+    def assess(advisory, *, request, evidence):
+        record = real_assess(advisory, request=request, evidence=evidence)
+        if not calls:
+            calls.append(True)
+            with decider._condition:
+                decider._choice = "walk"
+        return record
+
+    monkeypatch.setattr(server, "assess_advisory", assess)
+    code, result = decider.diagnose(_diagnosis_body(frame, request))
+    assert code == 409
+    assert result["error"] == "diagnosis request was superseded"
+    assert decider._diagnosis_advisory is None
+
+
+def test_diagnose_rejects_evidence_that_expires_during_assessment(monkeypatch):
+    frame = _frame()
+    evidence = _bound(frame)
+    decider, frame, request = _pending_decider(frame, evidence)
+    real_assess = server.assess_advisory
+    calls = []
+
+    def assess(advisory, *, request, evidence):
+        record = real_assess(advisory, request=request, evidence=evidence)
+        if not calls:
+            calls.append(True)
+            with decider._condition:
+                decider._frame[_CAPTURE_EVIDENCE_KEY] = type(evidence)(
+                    **{**evidence.__dict__, "png": None}
+                )
+        return record
+
+    monkeypatch.setattr(server, "assess_advisory", assess)
+    body = _diagnosis_body(
+        frame,
+        request,
+        claims=[{"kind": "scene", "label": "menu.main"}],
+        image_sha256=evidence.png_sha256(),
+    )
+    code, result = decider.diagnose(body)
+    assert code == 409
+    assert result["error"] == "bound image evidence is stale or unavailable"
+    assert decider._diagnosis_advisory is None
+
+
+def test_diagnose_rejects_a_frame_that_changes_during_assessment(monkeypatch):
+    decider, frame, request = _pending_decider()
+    real_assess = server.assess_advisory
+    calls = []
+
+    def assess(advisory, *, request, evidence):
+        record = real_assess(advisory, request=request, evidence=evidence)
+        if not calls:
+            calls.append(True)
+            with decider._condition:
+                decider._frame["frame_id"] = "external-2"
+        return record
+
+    monkeypatch.setattr(server, "assess_advisory", assess)
+    code, result = decider.diagnose(_diagnosis_body(frame, request))
+    assert code == 409
+    assert result["error"] == "diagnosis request was superseded"
+    assert decider._diagnosis_advisory is None
 
 
 def test_diagnose_refuses_without_a_pending_request():
@@ -429,23 +622,9 @@ def _post_request(instance, replies, body, *, path="/diagnose", host="127.0.0.1:
 
 
 def test_diagnose_route_accepts_an_abstention_and_refuses_a_stale_identity():
-    decider = _bridge(
-        _diagnosis_request={
-            "schema": SCHEMA_REQUEST,
-            "decision_id": "dec-diag-1",
-            "frame_id": "external-1",
-            "trigger": "unknown_scene",
-        }
-    )
+    decider, frame, request = _pending_decider()
     replies: list = []
-    _post_request(decider, replies, {
-        "schema": SCHEMA_ADVISORY,
-        "decision_id": "dec-diag-1",
-        "frame_id": "external-1",
-        "claims": [],
-        "follow_ups": [],
-        "abstained": True,
-    })
+    _post_request(decider, replies, _diagnosis_body(frame, request))
     assert replies[0][0] == 200
     assert replies[0][1]["accepted"] is True
     # A stale identity is refused without ever setting a choice.
@@ -461,3 +640,29 @@ def test_diagnose_route_accepts_an_abstention_and_refuses_a_stale_identity():
     assert stale[0][0] == 409
     with decider._condition:
         assert decider._choice is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {
+            "schema": SCHEMA_ADVISORY,
+            "decision_id": "dec-diag-1",
+            "frame_id": "external-1",
+            "claims": [{"kind": [], "label": "menu.main"}],
+        },
+        {
+            "schema": SCHEMA_ADVISORY,
+            "decision_id": "dec-diag-1",
+            "frame_id": "external-1",
+            "follow_ups": [{"kind": {}}],
+        },
+    ],
+)
+def test_diagnose_route_returns_400_for_non_string_kinds(body):
+    decider, _frame_value, _request = _pending_decider()
+    replies: list = []
+    _post_request(decider, replies, body)
+    assert replies[0][0] == 400
+    assert replies[0][1]["accepted"] is False
+    assert decider._diagnosis_advisory is None

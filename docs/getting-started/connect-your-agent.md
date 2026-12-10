@@ -76,11 +76,12 @@ request-time observation.
 
 Answer with one `POST /diagnose` object that echoes the served identity, abstains or states
 bounded `scene`/`object`/`dialog`/`menu` claims, and optionally asks to reobserve, replan or name a
-missing semantic action. The answer is advisory only: it cannot authorize a choice, prove a
-hidden flag, change legality, write RAM, or create a new action id. Stale or mismatched evidence
-is refused (HTTP 409/400), and the agent still chooses from the frame normally. See
-[optional visual diagnosis](../visual-diagnosis.md) for the request and response schema and the
-deterministic fallback rules.
+missing semantic action. A claim-bearing answer must also echo the exact digest of the image it
+inspected. The answer is advisory only: it cannot authorize a choice, prove a hidden flag, change
+legality, write RAM, or create a new action id. A missing, stale, or mismatched digest, a replay,
+or a request/frame race is refused (HTTP 409/400), and the agent still chooses from the frame
+normally. See [optional visual diagnosis](../visual-diagnosis.md) for the request and response
+schema and the deterministic fallback rules.
 
 ## OpenAI-compatible System One model
 
