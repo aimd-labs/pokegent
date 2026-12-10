@@ -3300,14 +3300,6 @@ class FieldMacros:
                     # water conservative; only the wandering-NPC relaxation is executable here.
                     forced = N.Navigator(state, N.Constraints(wanderers=False, forced=True))
                     plan = T.plan_target(forced, forced.search(), target)
-                if plan is None and target.info.get("role") == "cut_door":
-                    # The braille-door stand (24,25) carries a static Scientist NPC in the map
-                    # data (a target-tile occupancy conflict, not a routing gap); the same
-                    # relaxation offered at build time must apply at walking time or the Cut
-                    # can never be pressed from the one tile the ROM check accepts.
-                    relaxed = N.Navigator(state, N.Constraints(statics=False))
-                    plan = T.plan_target(relaxed, relaxed.search(ordinary_land=ordinary_land),
-                                         target)
                 if plan is None:
                     reason = (
                         "planned_seam_unavailable"

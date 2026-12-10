@@ -242,17 +242,13 @@ def offer(
     door = target(option_id)
     plan = T.plan_target(nav, search, door)
     if plan is None:
-        # map-data occupancy conflict, not a routing gap: the pret map data parks a static
-        # Scientist NPC exactly on the ROM-required Cut stand (24,25) (MOVEMENT_TYPE_FACE_UP,
-        # FLAG_HIDE_RUIN_VALLEY_SCIENTIST), so under the default ``statics=True`` constraint the
-        # stand node is absent and ``plan_target`` finds nothing.  The real game's Cut check
-        # still fires from that one tile, so teach the door's own approach to treat the standing
-        # body on it as navigable.  Scoped to this one offer: only standing-NPC occupancy is
-        # relaxed (an obstacle or a wandering body on the stand still fail closed below), and
-        # every legality gate above (map, flag clear, carrier, Cascade Badge) is untouched.
-        relaxed = N.Navigator(state, N.Constraints(statics=False))
-        plan = T.plan_target(relaxed, relaxed.search(), door)
-    if plan is None:
+        # Fail closed on reachability.  A genuinely-present, blocking static Scientist keeps
+        # the stand node absent under default ``statics=True``, so there is no path and no
+        # option — the route is never loosened.  When the Scientist is verified stale (its
+        # ROM hide flag set, or a non-colliding/hidden body) ``blocks_navigation`` is already
+        # False, so the object is not a blocker and the default navigator reaches (24,25)
+        # with no constraint downgrade at all.  No ``statics=False`` anywhere: that would
+        # open every standing NPC/item ball along the whole route.
         return None
     x, y = BRAILLE_TILE
     return Option(
