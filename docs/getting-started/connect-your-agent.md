@@ -52,7 +52,9 @@ onto a new token automatically. Request failures stop the example without retryi
 frame id without refetching, so a stale choice cannot rebind to a later frame;
 with `--frame-id`, the CLI prints the `/choose` acceptance response, which confirms
 the choice is queued but does not verify a game action. Without `--frame-id`, it
-still refetches the current frame, binds to it, and prints the subsequent fetched frame.
+refetches the current frame and binds to it; because a queued choice withdraws the
+frame atomically (first-wins admission), it then prints the frame it inspected and
+chose against rather than the post-choose wait state.
 
 Offered actions come from RAM-backed legality checks. Before input, the executor
 rechecks the scene, state fingerprint and action against fresh RAM, then verifies

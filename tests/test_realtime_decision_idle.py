@@ -122,12 +122,19 @@ def change_observable(read, case):
     return replace(read, snapshot=snapshot)
 
 
-def decision(n=0, *, scene="menu.start"):
+def decision(n=0, *, scene="menu.start", extra_option=False):
+    options = [
+        Option(id="confirm", label="Confirm", legality=Legality.LEGAL,
+               executor_ref="test.confirm", postcondition_ref="test.pressed"),
+    ]
+    if extra_option:
+        options.append(Option(id="confirm:other", label="Confirm, other",
+                              legality=Legality.LEGAL, executor_ref="test.confirm",
+                              postcondition_ref="test.pressed"))
     return DecisionFrame(
         decision_id=f"choice-{n}", run_id="synthetic", snapshot_seq=n,
         scene_id=scene, scene_confidence=1, state_fingerprint="sha256:" + "0" * 64,
-        options=(Option(id="confirm", label="Confirm", legality=Legality.LEGAL,
-                        executor_ref="test.confirm", postcondition_ref="test.pressed"),),
+        options=tuple(options),
     )
 
 
@@ -823,6 +830,94 @@ def test_external_third_reject_terminates_even_with_refresh_in_flight(monkeypatc
             with pytest.raises(RejectedChoiceLimit):
                 pending.result(timeout=5)
             assert decider._frame is None
+    finally:
+        decider.close()
+
+
+def test_external_valid_then_three_invalid_never_overwrites_or_arms_a_stop(monkeypatch):
+    """Review counterexample (P1 at e66509a): the reverse ordering of the refresh-in-flight
+    case. With the same refresh callback held open, the FIRST submission is a valid choice:
+    admission queues it and withdraws the frame in one atomic first-wins transition. The
+    three identical unknown ids that follow must then fail closed (409 stale frame) without
+    arming _choice_rejection, so they cannot stop or overwrite the already-queued decision:
+    the waiter returns the accepted choice and the run keeps going."""
+    sentinel = "synthetic-sentinel-valid-first-7ab3"
+    decider = _external_decider(monkeypatch)
+    published = threading.Event()
+    decider.bind_agent_request(lambda *args: published.set())
+    refresh_entered = threading.Event()
+    refresh_allow = threading.Event()
+
+    def refresh(frame):
+        refresh_entered.set()
+        assert refresh_allow.wait(5)
+        return decision(1, scene="field.refreshed")
+
+    decider.bind_pending_frame(refresh)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(decider.decide, decision(scene="field.free"))
+            assert published.wait(3), "decision was never served"
+            assert refresh_entered.wait(3), "waiter never entered the refresh callback"
+            served_id = decider._frame["frame_id"]
+            code, body = _choose(decider, served_id, option_id="confirm")
+            assert code == 202 and body["accepted"] is True, (code, body)
+            # Admission is first-wins: the frame is withdrawn with the queued choice.
+            assert decider._choice == "confirm"
+            assert decider._frame is None
+            # A second valid request can never overwrite the first accepted choice.
+            code, body = _choose(decider, served_id, option_id="confirm")
+            assert code == 409, (code, body)
+            # The three identical unknown ids fail closed without arming a stop: the queued
+            # decision must survive them untouched.
+            for _ in range(3):
+                code, _ = _choose(decider, served_id, option_id=sentinel)
+                assert code == 409, (code, "a queued decision must not be stoppable")
+            assert decider._choice_rejection is None
+            assert decider._choice == "confirm"
+            refresh_allow.set()
+            result = pending.result(timeout=5)
+            assert result.option_id == "confirm"
+            assert decider._frame is None
+    finally:
+        decider.close()
+
+
+def test_external_valid_then_different_valid_first_wins(monkeypatch):
+    """Control for the pre-existing admission weakness: a second VALID request carrying the
+    same admitted frame id must be refused (409) and must never overwrite the first queued
+    choice. The waiter returns the first choice."""
+    decider = _external_decider(monkeypatch)
+    published = threading.Event()
+    decider.bind_agent_request(lambda *args: published.set())
+    refresh_entered = threading.Event()
+    refresh_allow = threading.Event()
+
+    def refresh(frame):
+        refresh_entered.set()
+        assert refresh_allow.wait(5)
+        return None
+
+    decider.bind_pending_frame(refresh)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(
+                decider.decide, decision(scene="field.free", extra_option=True))
+            assert published.wait(3), "decision was never served"
+            assert refresh_entered.wait(3), "waiter never entered the refresh callback"
+            served_id = decider._frame["frame_id"]
+            allowed = {option["id"] for option in decider._frame["options"]}
+            assert {"confirm", "confirm:other"} <= allowed
+            code, body = _choose(decider, served_id, option_id="confirm")
+            assert code == 202 and body["accepted"] is True, (code, body)
+            assert decider._choice == "confirm"
+            # Same frame id, different legal option: refused, and the first choice stands.
+            code, body = _choose(decider, served_id, option_id="confirm:other")
+            assert code == 409, (code, body)
+            assert decider._choice == "confirm"
+            refresh_allow.set()
+            result = pending.result(timeout=5)
+            assert result.option_id == "confirm"
     finally:
         decider.close()
 
