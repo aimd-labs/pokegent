@@ -35,15 +35,16 @@ def test_enabled_must_be_an_exact_bool(enabled):
         project_attempt(Poison(), cohort_id="cohort-1", enabled=enabled)
 
 
-def test_example_projects_four_fields_and_hides_extras():
+def test_example_projects_projected_fields_and_hides_extras():
     attempt = project_attempt(EXAMPLE, cohort_id="cohort-1", enabled=True)
     assert attempt.campaign_id == EXAMPLE["campaign_id"]
     assert attempt.attempt_id == EXAMPLE["attempt_id"]
     assert attempt.status == EXAMPLE["status"]
+    assert attempt.gate == EXAMPLE["gate"]
     assert attempt.operator_interventions == EXAMPLE["operator_interventions"]
     assert attempt.cohort_id == "cohort-1"
     assert [field.name for field in dataclasses.fields(attempt)] == [
-        "campaign_id", "attempt_id", "cohort_id", "status", "operator_interventions",
+        "campaign_id", "attempt_id", "cohort_id", "status", "gate", "operator_interventions",
     ]
 
 
@@ -74,7 +75,7 @@ def test_root_must_be_a_plain_dict(root):
         project_attempt(root, cohort_id="cohort-1", enabled=True)
 
 
-@pytest.mark.parametrize("value", [None, 1, "pokegent-evaluation/2", ["pokegent-evaluation/1"]])
+@pytest.mark.parametrize("value", [None, 1, "pokegent-evaluation/1", ["pokegent-evaluation/2"]])
 def test_schema_version_must_be_the_exact_plain_string(value):
     with pytest.raises(CampaignAttemptRejected, match="schema_version"):
         project_attempt(dict(EXAMPLE, schema_version=value), cohort_id="c-1", enabled=True)
@@ -88,7 +89,7 @@ def test_missing_schema_version_is_rejected():
 
 
 @pytest.mark.parametrize("name", [
-    "campaign_id", "attempt_id", "status", "operator_interventions",
+    "campaign_id", "attempt_id", "status", "gate", "operator_interventions",
 ])
 def test_missing_projected_field_is_rejected_not_defaulted(name):
     manifest = dict(EXAMPLE)
