@@ -240,3 +240,108 @@ def test_open_objective_door_preferred_order_independent():
     assert "warp:open" in keys, keys
     assert "warp:3:61:0" not in keys, keys
     assert door.unmet == (), door.unmet
+
+
+# --- P1 follow-up (Franky review, #662): a sealed INTERMEDIATE landing's proof probe must not
+# --- eat the shared reserve before the open search reaches an open final-map door.
+
+# corridor to the final objective map: (3,60) is an INTERMEDIATE corridor map whose landing needs
+# a bounded onward proof; (1,70) is the final map whose landing needs none.
+INT_CORRIDOR = ((1, 59), (3, 60), (1, 70))
+_CHAIN_LEN = 10
+
+
+def _intermediate_sealed_graph(*, no_open=False, isolated=False):
+    """A sealed door to an intermediate landing on (3,60) and an open door to the final (1,70).
+
+    The sealed landing sits at the head of a ``_CHAIN_LEN``-node walk that must be explored before
+    a corridor-forward edge to (1,70) is found, so its ``_landing_continuation`` proof charges the
+    shared door-search reserve.  ``no_open`` drops the open warp; ``isolated`` removes the entire
+    onward chain so the sealed landing has no corridor-forward proof at all.
+    """
+    appr_sealed = NavigationNode(1, 59, 4, 4)
+    appr_open = NavigationNode(1, 59, 5, 5)
+    landing = [NavigationNode(3, 60, index, 0) for index in range(_CHAIN_LEN)]
+    final_node = NavigationNode(1, 70, 7, 7)
+    edges = [
+        NavigationEdge("walk:sealed", START, appr_sealed, "walk", 2),
+        NavigationEdge(
+            "warp:sealed", appr_sealed, landing[0], "warp", 2, (SEALED_DOOR,),
+            executor_target=((("kind", "warp"), ("warp", 0), ("dest", (3, 60)))),
+        ),
+    ]
+    if not no_open:
+        edges += [
+            NavigationEdge("walk:open", START, appr_open, "walk", 3),
+            NavigationEdge(
+                "warp:open", appr_open, final_node, "warp", 4, (),
+                executor_target=((("kind", "warp"), ("warp", 1), ("dest", (1, 70)))),
+            ),
+        ]
+    if not isolated:
+        edges += [
+            NavigationEdge(f"chain:{index}", landing[index], landing[index + 1], "walk", 1)
+            for index in range(_CHAIN_LEN - 1)
+        ]
+        edges.append(NavigationEdge("chain:end", landing[-1], final_node, "warp", 1))
+    return _SealedDoorGraph(edges, corridor=INT_CORRIDOR, names={
+        (1, 59): "SixIsland_RuinValley",
+        (3, 60): "SixIsland_WaterPath",
+        (1, 70): "SixIsland_DottedHole_1F",
+    })
+
+
+def _door_with_sublimit(adapter, *, sublimit):
+    return adapter.planner.plan_to_door_step(
+        START, _resolved().target, live=_snapshot().map, sublimit=sublimit,
+    )
+
+
+def test_open_final_door_not_starved_by_a_sealed_intermediate_probe():
+    """RED before the fix: the sealed intermediate landing's proof burnt the shared reserve, so the
+    search returned ``sealed_landing`` before ever reaching the open final-map door."""
+    # The shared bound covers the two current-map expansions (START, sealed approach) plus the
+    # ten-node sealed-landing proof -- exactly enough for the OLD eager probe to exhaust it right
+    # before the open door is explored.  Deferring the probe leaves room to name the OPEN door.
+    adapter = NavigationAdapter(_intermediate_sealed_graph())
+
+    door = _door_with_sublimit(adapter, sublimit=_CHAIN_LEN + 2)
+
+    assert door is not None
+    keys = [edge.stable_key for edge in door.route]
+    assert "warp:open" in keys, keys
+    assert "warp:sealed" not in keys, keys
+    assert door.unmet == (), door.unmet
+
+
+def test_sealed_intermediate_landing_still_rejected_when_isolated():
+    """Control: an intermediate sealed landing with NO onward proof stays rejected after deferral --
+    the reserved fallback is never preferred merely because it advances a map rank (#590/#661)."""
+    adapter = NavigationAdapter(_intermediate_sealed_graph(no_open=True, isolated=True))
+
+    door = _door_with_sublimit(adapter, sublimit=_CHAIN_LEN + 2)
+
+    assert door is None
+
+
+def test_sealed_final_door_still_returned_when_no_open_door_exists():
+    """Control: with only a sealed door present, the served door keeps the sealed walk prefix
+    (#661 stays open); only a truly verified landing is preferred as the fallback step."""
+    adapter = NavigationAdapter(_intermediate_sealed_graph(no_open=True))
+
+    door = _door_with_sublimit(adapter, sublimit=_CHAIN_LEN + 2)
+
+    assert door is not None
+    keys = [edge.stable_key for edge in door.route]
+    assert keys == ["walk:sealed", "warp:sealed"], keys
+    assert door.unmet == ("flag 0x2E3",)
+
+
+def test_bound_exhausted_before_any_door_is_usable_returns_nothing():
+    """Control: a hard bound smaller than even START + one approach burns out with no usable
+    door, so an unverified sealed fallback is not served -- the known frontier survives instead."""
+    adapter = NavigationAdapter(_intermediate_sealed_graph())
+
+    door = _door_with_sublimit(adapter, sublimit=2)
+
+    assert door is None
