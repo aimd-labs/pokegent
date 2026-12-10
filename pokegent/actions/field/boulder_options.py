@@ -131,68 +131,6 @@ class BoulderPlans:
 Tile2 = tuple[int, int]
 
 
-def _warp_serves_cross_map_goal(goal: Goal, options, state: MapState, objective) -> bool:
-    """Whether the step-warp ``goal`` is the objective's cross-map exit (dest maps to it).
-
-    Only a warp that actually serves the current objective is a demote candidate; an unrelated
-    legal exit is preserved.
-    """
-    target = getattr(objective, "target", None) or getattr(objective, "navigation_target", None)
-    dest_map = getattr(target, "map_key", None)
-    if dest_map is None:
-        return False
-    ident = state.identity
-    oid = f"warp:{ident.group}:{ident.number}:{goal.key[0]}"
-    for o in options:
-        t = o.facts.get("target", {})
-        if o.id != oid or not isinstance(t, dict) or t.get("kind") != "warp":
-            continue
-        dest = t.get("dest")
-        if isinstance(dest, (list, tuple)) and len(dest) == 2:
-            try:
-                return (int(dest[0]), int(dest[1])) == tuple(dest_map)
-            except (TypeError, ValueError):
-                return False
-    return False
-
-
-def _demote_warp_on_unsolvable_gate(
-    goal: Goal, options, state: MapState, capability, objective
-) -> None:
-    """Demote a goal-serving cross-map step-warp whose boulder gate is *proven* unsolvable.
-
-    Without this the child churns on a warp that cannot fire (E_POSTCONDITION_NOT_MET /
-    map_unchanged).  ``_exit_gating_boulder`` must already have proven the gate is a boulder
-    puzzle: a bare ``NoPlan`` does not distinguish a boulder gate from a Cut-only door or an
-    unrelated boulder.  The demote is frame-local: a later solvable plan leaves the warp legal.
-    """
-    if not _warp_serves_cross_map_goal(goal, options, state, objective):
-        return
-    ident = state.identity
-    oid = f"warp:{ident.group}:{ident.number}:{goal.key[0]}"
-    for i, o in enumerate(options):
-        if o.id != oid or not o.chooseable:
-            continue
-        base = dict(o.facts)
-        base["reason"] = "boulder_gate_unsolvable"
-        base["goal_blocked"] = "unsolvable_boulder_gate"
-        base["gate"] = "proven_boulder"
-        label = o.label or o.id
-        options[i] = o.model_copy(
-            update={
-                "legality": Legality.UNAVAILABLE,
-                "facts": base,
-                "description": (
-                    f"{label}. Not possible now: this entrance is behind a Strength-boulder "
-                    "puzzle the engine cannot clear from here (the boulder plan has no "
-                    "solution). Leave the map through another exit and come back to reset the "
-                    "boulders."
-                )[:600],
-            }
-        )
-        return
-
-
 def _exit_goals(options: list[Option], state: MapState, objective: Any) -> tuple[Goal, ...]:
     """Current warp/edge goals that may need a boulder plan.
 
