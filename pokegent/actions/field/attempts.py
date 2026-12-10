@@ -6,9 +6,12 @@ a change of the key makes it available again by itself: a new map is a new key, 
 signature changes with badges, party species, field moves among the party's moves, and any event
 flag. That is the "after a flag/team/move/map change allow it again" rule without a lifetime ban.
 
-A failure that still made progress (the walk got closer) does not count and clears the counter. The
-ledger is deterministic (no clock), bounded, and serialisable (``to_dict`` / ``from_dict``) so a
-supervisor can persist it across restarts.
+A typed failure that still made durable progress (the executor observed a real field-state change)
+does not count and clears the counter. Generator-local movement (a macro walked a few steps before
+being dropped) is not durable progress; its cleanup row is staged against the exact attempt identity
+(``DecisionFrame.decision_id``) and finalized by the runner's terminal outcome. The ledger is
+deterministic (no clock), bounded, and serialisable (``to_dict`` / ``from_dict``) so a supervisor
+can persist it across restarts.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ SignReadKey = tuple[str, int, int, str | None]
 FieldMoveDeclineKey = tuple[str, int, int, str | None]
 PendingObstacle = tuple[str, int, int, int, int | None]
 TypedActionKey = tuple[str, str, tuple[int, int], tuple[int, int, int] | None, tuple[int, ...]]
+CleanupKey = tuple[LedgerKey, str]
 TYPED_FAILURE_LIMIT = 2
 
 
@@ -119,6 +123,18 @@ class Attempt:
     total: int = 0
 
 
+@dataclass(frozen=True)
+class PendingCleanup:
+    """A macro generator's cleanup row, staged for one concrete attempt.
+
+    The macro's generator-local movement is deliberately not retained: it is not durable progress
+    and must never reset the failure counter.  Finalization uses the runner's typed outcome instead
+    (Refs #653/#654).
+    """
+
+    reason: str
+
+
 @dataclass
 class AttemptLedger:
     limit: int = 3
@@ -136,6 +152,10 @@ class AttemptLedger:
     _typed_failures: deque[tuple[TypedActionKey, ErrorCode] | None] = field(
         default_factory=deque, init=False,
     )
+    #: Generator cleanup rows keyed by the actual attempt (ledger key, decision id).  They are
+    #: transient: a terminal result always finalizes or discards its own row, and the rows are not
+    #: durable failure evidence until then, so they are not serialized.
+    _cleanup_rows: dict[CleanupKey, PendingCleanup] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
         if self.limit < 1:
@@ -145,8 +165,24 @@ class AttemptLedger:
     def key(target_id: str, map_key: tuple[int, int], signature: str) -> LedgerKey:
         return (target_id, map_key[0], map_key[1], signature)
 
-    def record_failure(self, key: LedgerKey, reason: str, *, progressed: bool = False) -> int:
-        """Count a failed attempt; returns the failures now counted for the key."""
+    def record_failure(
+        self, key: LedgerKey, reason: str, *, progressed: bool = False, cleanup: bool = False,
+        attempt: str = "",
+    ) -> int:
+        """Count a failed attempt; returns the failures now counted for the key.
+
+        ``cleanup`` stages the bounded row written by a macro generator on its own exit.  It is
+        keyed by ``attempt`` (the frame's decision id), never by the shared ledger key alone, so a
+        later attempt cannot mistake it for its own.  Staging does not mutate the shared entry: the
+        row is not durable failure evidence until ``finalize_cleanup`` applies the runner's typed
+        terminal outcome.  In particular, generator-local ``progressed`` movement neither counts
+        nor clears genuine earlier failures.
+        """
+        if cleanup:
+            self._cleanup_rows[(key, attempt)] = PendingCleanup(reason)
+            while len(self._cleanup_rows) > self.max_entries:
+                self._cleanup_rows.pop(next(iter(self._cleanup_rows)))
+            return self.failures(key)
         entry = self.entries.pop(key, None) or Attempt()
         entry.total += 1
         entry.last_reason = reason
@@ -155,6 +191,26 @@ class AttemptLedger:
         while len(self.entries) > self.max_entries:
             self.entries.pop(next(iter(self.entries)))
         return entry.failures
+
+    def finalize_cleanup(
+        self, key: LedgerKey, attempt: str, *, interrupted: bool = False, clear: bool = False
+    ) -> bool:
+        """Finalize this attempt's staged cleanup row from its typed terminal outcome.
+
+        Returns True when a row for exactly ``attempt`` was finalized.  An interruption (or a typed
+        success/durable-progress outcome, ``clear``) discards only this attempt's row without
+        touching the shared entry, so genuine earlier failures, their reason and ``total`` survive.
+        Any other terminal outcome (including a timeout whose macro made only generator-local
+        movement) commits the cleanup as its own counted failure.  A newer attempt whose macro wrote
+        no row is a no-op and can never retire an older attempt's row.
+        """
+        pending = self._cleanup_rows.pop((key, attempt), None)
+        if pending is None:
+            return False
+        if interrupted or clear:
+            return True
+        self.record_failure(key, pending.reason)
+        return True
 
     def record_success(self, key: LedgerKey) -> None:
         self.entries.pop(key, None)
@@ -248,6 +304,7 @@ class AttemptLedger:
         self.field_move_declines.clear()
         self.pending_obstacles.clear()
         self._typed_failures.clear()
+        self._cleanup_rows.clear()
 
     # -- persistence --------------------------------------------------------------------------
     def to_dict(self) -> dict:
