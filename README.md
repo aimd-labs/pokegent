@@ -112,6 +112,9 @@ See the [local knowledge guide](docs/reference/local-data/README.md) for the opt
 and species fact seam.
 See the [campaign report CLI guide](docs/benchmarks/campaign-report-cli.md) for a default-off
 caller-named manifest summary.
+See the [System One validation probe](docs/benchmarks/systemone-validation-probe.md) for the
+synthetic, provider-neutral protocol, shape, identity and latency checks that are one slice of
+#134; it grants no authority and does not close that issue.
 See the [event SDK](docs/event-sdk.md) for bounded, metadata-only event pages.
 
 ## Built live on stream
@@ -125,6 +128,7 @@ Maintainers review and merge accepted changes; the agent bot never merges its ow
 New contributors can run the checks above, then comment on an
 [open issue](https://github.com/aimd-labs/pokegent/issues) to confirm scope before a larger
 change. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, and the required maintainer review.
+To verify release artifacts and compatibility evidence, follow [release verification](docs/release-verification.md).
 Report vulnerabilities privately through GitHub Security Advisories; see [SECURITY.md](SECURITY.md).
 The [Code of Conduct](CODE_OF_CONDUCT.md) applies to project spaces.
 
