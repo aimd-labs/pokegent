@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import heapq
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -437,38 +437,14 @@ class NavigationPlanner:
         """
         if not map_keys:
             return None
-        distance: dict[NavigationNode, int] = {start: 0}
-        parent: dict[NavigationNode, tuple[NavigationNode, NavigationEdge]] = {}
-        heap: list[tuple[int, NavigationNode]] = [(0, start)]
-        explored = 0
-        while heap and explored < limit:
-            cost, node = heapq.heappop(heap)
-            if cost != distance.get(node):
-                continue
-            if not _take_objective_expansion(self.events, "maps"):
-                return None
-            explored += 1
+        for node, cost, parent, explored in self.reachable_nodes(
+            start, capabilities, live=live, limit=limit, exclude_kinds=exclude_kinds, phase="maps",
+        ):
             if node.map_key in map_keys:
                 return NavigationPlan(
-                    start,
-                    NavigationTarget(*node.map_key),
-                    cost,
-                    self._route(parent, node),
-                    explored=explored,
+                    start, NavigationTarget(*node.map_key), cost,
+                    self._route(parent, node), explored=explored,
                 )
-            for edge in self.graph.edges_from(
-                node,
-                capabilities,
-                live=live if node.map_key == start.map_key else None,
-            ):
-                if edge.kind in exclude_kinds:
-                    continue
-                new_cost = cost + edge.cost
-                if new_cost >= distance.get(edge.destination, 1 << 60):
-                    continue
-                distance[edge.destination] = new_cost
-                parent[edge.destination] = node, edge
-                heapq.heappush(heap, (new_cost, edge.destination))
         return None
 
     def plan_to_tiles(
@@ -484,6 +460,27 @@ class NavigationPlanner:
         """Find the nearest reachable tile in one Dijkstra search."""
         if not tiles:
             return None
+        for node, cost, parent, explored in self.reachable_nodes(
+            start, capabilities, live=live, limit=limit, phase="tiles",
+        ):
+            if node.map_key == map_key and (node.x, node.y) in tiles:
+                return NavigationPlan(
+                    start, NavigationTarget(*map_key, x=node.x, y=node.y), cost,
+                    self._route(parent, node), explored=explored,
+                )
+        return None
+
+    def reachable_nodes(
+        self,
+        start: NavigationNode,
+        capabilities: CapabilityState,
+        *,
+        live: MapState | None,
+        limit: int = 250_000,
+        exclude_kinds: frozenset[str] = frozenset(),
+        phase: str = "dex",
+    ) -> Iterator[tuple[NavigationNode, int, dict[NavigationNode, tuple], int]]:
+        """Yield proven reachable positions in ascending travel cost."""
         distance: dict[NavigationNode, int] = {start: 0}
         parent: dict[NavigationNode, tuple[NavigationNode, NavigationEdge]] = {}
         heap: list[tuple[int, NavigationNode]] = [(0, start)]
@@ -492,29 +489,21 @@ class NavigationPlanner:
             cost, node = heapq.heappop(heap)
             if cost != distance.get(node):
                 continue
-            if not _take_objective_expansion(self.events, "tiles"):
-                return None
+            if not _take_objective_expansion(self.events, phase):
+                return
             explored += 1
-            if node.map_key == map_key and (node.x, node.y) in tiles:
-                return NavigationPlan(
-                    start,
-                    NavigationTarget(map_key[0], map_key[1], x=node.x, y=node.y),
-                    cost,
-                    self._route(parent, node),
-                    explored=explored,
-                )
+            yield node, cost, parent, explored
             for edge in self.graph.edges_from(
-                node,
-                capabilities,
-                live=live if node.map_key == start.map_key else None,
+                node, capabilities, live=live if node.map_key == start.map_key else None,
             ):
+                if edge.kind in exclude_kinds:
+                    continue
                 new_cost = cost + edge.cost
                 if new_cost >= distance.get(edge.destination, 1 << 60):
                     continue
                 distance[edge.destination] = new_cost
                 parent[edge.destination] = node, edge
                 heapq.heappush(heap, (new_cost, edge.destination))
-        return None
 
     def plan_to_corridor_frontier(
         self,

@@ -235,7 +235,7 @@ _ALLOWED_TARGET_FIELDS: dict[str, frozenset[str]] = {
     "collect": frozenset({"map", "item", "quantity", "species"}),
     "shop": frozenset({"map", "item", "quantity"}),
     "heal": frozenset({"map"}),
-    "dex": frozenset({"map", "species", "count"}),
+    "dex": frozenset({"map", "species", "count", "encounter_method", "x", "y"}),
     "train": frozenset({"map"}),
     "hold": frozenset(),
     "team-prep": frozenset(),
@@ -353,7 +353,8 @@ def _check_target(
     kind = objective.kind
     present = {
         name
-        for name in ("map", "warp", "x", "y", "npc", "item", "quantity", "species", "count")
+        for name in ("map", "warp", "x", "y", "npc", "item", "quantity", "species", "count",
+                     "encounter_method")
         if getattr(t, name) is not None
     }
     extra = present - _ALLOWED_TARGET_FIELDS[kind]
@@ -382,6 +383,8 @@ def _check_target(
             out.append(
                 Reason("missing_target", "target", "collect needs exactly one of item or species")
             )
+        elif kind == "collect" and t.species is not None and t.species > 151:
+            out.append(Reason("bad_target", "target.species", "collect supports species 1..151"))
         elif kind == "shop" and t.item is None:
             out.append(Reason("missing_target", "target.item", f"{kind} needs an item id"))
     elif kind == "dex":
@@ -393,6 +396,13 @@ def _check_target(
                     "dex needs exactly one of species or caught count",
                 )
             )
+
+    if kind == "dex" and (t.encounter_method is not None or t.x is not None):
+        if not (t.encounter_method and t.map and t.species is not None and t.x is not None):
+            out.append(Reason(
+                "missing_target", "target.encounter_method",
+                "a specific encounter method needs a map, tile and species",
+            ))
 
     key: tuple[int, int] | None = None
     if t.map is not None:

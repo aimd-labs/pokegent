@@ -92,7 +92,7 @@ route assist or story successor is supplied by this feature.
 | `collect` | exactly one of `item` or gift-Pokémon `species`, optional `map` and `quantity` | item quantity, or Pokédex ownership for a gift species |
 | `shop` | required `item`, optional `map` and `quantity` | item quantity |
 | `heal` | optional `map` | every non-egg party member has full HP, no major status, and every known move at max PP (ROM base PP plus PP Ups) |
-| `dex` | exactly one of `species` or caught `count`, optional `map` | dex ownership or count |
+| `dex` | exactly one of National Dex `species` (1..386) or caught `count`, optional `map` | dex ownership or count |
 | `train` | optional `map` | none; provide `party_level` and/or `party_healthy` |
 | `hold` | none | none |
 | `team-prep` | none | none; provide a `party_species` probe |
@@ -134,12 +134,12 @@ prove success, and success is never taken from model text.
 | `party_healthy` | optional `min_fraction` | every party member has positive HP and the requested fraction (HP only) |
 | `party_level` | `min_level` 1..100 | every party member reaches that level |
 | `mon_level` | exactly one of `personality` (0..0xFFFFFFFF) or `slot` (0..5), plus `min_level` 1..100 | the identified live party member reaches that level; an absent member is unknown/not satisfied |
-| `party_species` | `species` 1..151 | party contains that species |
+| `party_species` | ROM `species` 1..411 | party contains that species |
 | `party_knows_move` | `move_id` 1..354 | a party member knows that move |
 | `game_clear` | none | game-clear flag is set |
 | `item` | `item` 1..374, optional `min` or `min_quantity` | bag quantity, summed across pockets |
 | `money_at_least` | `amount` 0..999999 | player money reaches amount |
-| `dex_owned` | `species` 1..151 | species is marked caught |
+| `dex_owned` | National Dex `species` 1..386 | species is marked caught |
 | `dex_count` | `min` 0..151 | caught count reaches min |
 
 The outer `success_probes` list remains a conjunction. For a consumable item with persistent
@@ -367,21 +367,48 @@ and pending/rejected queues take precedence. Expiry does not prove completion or
 `hold` and `pause` retain their completed-objective behavior; fallback can also fill an initially
 empty store from a fresh usable safe frame. With fallback off, empty files remain goal-less.
 
-Fallback loads encounters only from the existing private ROM cache (supported ROM and local map
-data must already be supplied outside the checkout). It ranks unowned species with land encounters,
-using the fork's encounter-probability/current-map cost. It emits a `train` objective with a
-`dex_owned` RAM probe, not a story milestone or a guarantee that the encounter is reachable.
-No species-name or town table is shipped. Surf/fishing encounters are excluded in this slice.
+The fallback uses the private ROM cache. It ranks reachable acquisitions by a deterministic cost
+heuristic, combining route steps, encounter frequency and a per-method roll allowance. That score
+is a ranking heuristic, not a measured expected capture time: RNG outcomes stay unknown.
+Land, Surf, Rock Smash and each owned rod have separate encounter tables. Active Fly destinations,
+ferries and other route requirements come from the navigation graph and current RAM. National
+species enter the ranking when the National Dex flag and variable agree and the ROM maps the
+species to a National Dex number. A map whose header table has an unresolved live variant
+(such as an alternate encounter table selected from RAM) contributes no rows and is never
+guessed at.
 
-Known full-HP non-egg party RAM, Pokedex RAM and at least ten capture balls (item IDs 2, 3 or 4)
-are required. Capture eligibility retains the fork's HP-only check; it does not prove full PP or
-absence of status. The stronger public heal completion probe (HP, status and ROM-backed PP) is unchanged.
-The fork's heal/restock prerequisite intent is retained, but automatic destinations are not inferred:
-unresolved heal/restock, unknown facts, no remaining supported candidates, expired/rejected input,
-or rejected fallback proposals emit `runtime.paused` (`fallback_unavailable`) and SAFE_PAUSE (exit 1)
-at the safe boundary. Supply an explicit valid objective and resume. Missing/invalid private
-encounter data is a setup error (exit 4). Data generation, automatic shop/healing routes and complete
-story progression are outside this slice. Synthetic tests establish frame handoff, not a real run.
+A specific encounter produces a `dex` target with a map, tile, species and `encounter_method`.
+Supported methods are `land`, `water`, `rock_smash`, `old_rod`, `good_rod` and `super_rod`. The
+existing field executors check each action against live RAM. Evolution candidates use party levels,
+friendship that already meets the threshold, bag stones, Rare Candy, and affordable stones in
+reachable shops with ROM-backed stock. With a free party slot, a reachable Pokémon Center PC can
+supply a boxed Pokémon that can evolve using items already in the bag. Buying and withdrawing
+complete on their own RAM probes before the fallback considers the evolution. Captures and
+evolutions complete on the `dex_owned` probe.
+
+Capture candidates require a full-HP non-egg party and at least ten capture balls (item IDs 2, 3
+or 4). The HP and ball thresholds apply to captures. At a safe field boundary in continue mode,
+the fallback retires a target after twelve wild encounters, six targeted walking or casting
+attempts, one verified Rock Smash attempt, or 120 input actions, recomputes the ranking and keeps
+the retired target out of it. Retirement is scoped to the one acquisition that was exhausted: the
+`(route map key, species, encounter_method)` entry under the live capability signature (the field
+moves, Surf and rods the ranking can see), held by this session's fallback only. An exhausted land
+target therefore leaves the same species reachable by Surf, Rock Smash or a rod and on another
+route, and an evolution candidate is never hidden by a retired encounter. The entry expires on its
+own terms: a different route, method or capability signature makes it inactive again, and an
+explicit replan (a newer objective revision, an agent objective or a cleared file) rearms every
+entry. A retirement whose replacement did not reach the objective file -- rejected, superseded by
+another writer, or left uncommitted by an unexpected ranking or proposal failure -- is given back,
+so a failed rotation cannot silently narrow the ranking. A newer objective revision still wins.
+
+When nothing is left but retired entries, the session reports that explicitly
+(`no alternative left: every unowned species is a target this session retired`) instead of the
+generic no-candidate message: the run needs a replan, not more of the same ranking. That diagnosis
+is distinct from a transient or unknown failure, which is reported as unavailable facts.
+
+Unresolved prerequisites, unknown facts, exhausted candidates and rejected proposals can lead to
+SAFE_PAUSE (`fallback_unavailable`, exit 1). Missing or invalid private encounter data is a setup
+error (exit 4).
 
 ## 10. Opt-in authored story source (synthetic engine slice)
 
