@@ -1219,6 +1219,11 @@ def build_decider(
         shadow = settings.get("shadow", False) if isinstance(settings, Mapping) else False
         if not isinstance(shadow, bool):
             raise AppError("hybrid decider: hybrid.shadow must be a boolean")
+        visual_diagnosis = (
+            settings.get("visual_diagnosis", False) if isinstance(settings, Mapping) else False
+        )
+        if not isinstance(visual_diagnosis, bool):
+            raise AppError("hybrid decider: hybrid.visual_diagnosis must be a boolean")
         system_one = config_raw.get("system_one")
         system_one_env = bool(os.environ.get("SYSTEM1_BASE_URL"))
         configured = system_one_env
@@ -1231,9 +1236,10 @@ def build_decider(
                 or system_one_env
             )
         if not configured:
-            if shadow:
+            if shadow or visual_diagnosis:
                 raise AppError(
-                    "hybrid decider: hybrid.shadow requires a configured system_one provider"
+                    "hybrid decider: hybrid.shadow and hybrid.visual_diagnosis require a "
+                    "configured system_one provider"
                 )
             return build_decider(
                 "agent",
@@ -1247,9 +1253,10 @@ def build_decider(
                 autoplay=autoplay,
             )
         if isinstance(system_one, Mapping) and system_one.get("enabled") is False:
-            if shadow:
+            if shadow or visual_diagnosis:
                 raise AppError(
-                    "hybrid decider: hybrid.shadow requires system_one.enabled"
+                    "hybrid decider: hybrid.shadow and hybrid.visual_diagnosis require "
+                    "system_one.enabled"
                 )
             return build_decider(
                 "agent",
@@ -1286,6 +1293,7 @@ def build_decider(
                 force_agent_after_repeats=settings.get("force_agent_after_repeats", 2),
                 events=events,
                 shadow=shadow,
+                visual_diagnosis=visual_diagnosis,
             )
         except (OSError, ValueError) as exc:
             if system1_close:

@@ -29,6 +29,11 @@ from pokegent.options.models import (
     to_system_one_payload,
 )
 from pokegent.state.briefing import BRIEFING_MAX_BYTES, build_briefing, trim_briefing
+from pokegent.visual_diagnosis import (
+    DiagnosisRejected,
+    assess_advisory,
+    validate_advisory,
+)
 
 FILTERED_REASONS = frozenset(
     {
@@ -41,6 +46,11 @@ FILTERED_REASONS = frozenset(
 NO_EFFECT_HIDDEN_PREFIX = "hidden: repeated with no effect "
 BLOCKED_DIALOG_PREFIX = "blocked by the same dialog "
 _SERVED_DIAGNOSTICS_KEY = "_served_diagnostics"
+
+#: Server-assigned diagnosis request bound to the pending handoff; private, never served raw.
+_DIAGNOSIS_REQUEST_KEY = "_diagnosis_request"
+#: Public diagnosis key on a served frame; the value is the request with truthful image state.
+_DIAGNOSIS_SERVED_KEY = "diagnosis"
 #: Private, never-served identity used to bind optional image evidence to one decision (#619).
 _CAPTURE_IDENTITY_KEY = "_capture_identity"
 #: A consumer may attach an already bound image to this pending frame.
@@ -114,6 +124,9 @@ def _filtered_reason(option: Any) -> str:
 
 MAX_OBJECTIVE_BODY = 16 * 1024
 BODY_READ_TIMEOUT = 5.0
+
+#: Byte bound for a ``POST /diagnose`` advisory body.
+MAX_DIAGNOSIS_BODY = 16 * 1024
 
 
 
@@ -274,6 +287,9 @@ class ExternalDecider:
         self._decision_valid: Any = None
         self._stale_decision = False
         self._agent_request_observer: Any = None
+        self._diagnosis_observer: Any = None
+        self._diagnosis_request: dict[str, Any] | None = None
+        self._diagnosis_advisory: dict[str, Any] | None = None
         self._planning_lock = threading.RLock()
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -334,7 +350,7 @@ class ExternalDecider:
                         return False
                 return True
 
-            def _read_json_body(self) -> Any:
+            def _read_json_body(self, max_bytes: int = MAX_OBJECTIVE_BODY) -> Any:
                 raw_length = self.headers.get("Content-Length")
                 if raw_length is None:
                     raise ValueError("Content-Length is required")
@@ -344,8 +360,8 @@ class ExternalDecider:
                     raise ValueError("Content-Length must be an integer") from None
                 if length < 0:
                     raise ValueError("Content-Length must not be negative")
-                if length > MAX_OBJECTIVE_BODY:
-                    raise OverflowError("objective body is too large")
+                if length > max_bytes:
+                    raise OverflowError("request body is too large")
                 content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
                 if content_type != "application/json":
                     raise ValueError("Content-Type must be application/json")
@@ -488,6 +504,20 @@ class ExternalDecider:
                         return
                     self._send(202, owner.interrupt())
                     return
+                if self.path == "/diagnose":
+                    if not self._authorized():
+                        return
+                    try:
+                        body = self._read_json_body(MAX_DIAGNOSIS_BODY)
+                    except OverflowError as exc:
+                        self._send(413, {"accepted": False, "error": str(exc)})
+                        return
+                    except Exception as exc:  # malformed framing/JSON must remain JSON
+                        self._send(400, {"accepted": False, "error": str(exc)})
+                        return
+                    code, result = owner.diagnose(body)
+                    self._send(code, result)
+                    return
                 if self.path == "/objective":
                     if not self._authorized():
                         return
@@ -565,6 +595,7 @@ class ExternalDecider:
         interruptible_wait: bool = False,
         handoff_timeout: bool = False,
         handoff: Mapping[str, Any] | None = None,
+        diagnosis: Mapping[str, Any] | None = None,
     ) -> ChoiceResult:
         payload = to_system_one_payload(frame)
         assert_payload_clean(payload, frame)
@@ -647,6 +678,20 @@ class ExternalDecider:
                 served_frame["handoff"] = _handoff_record(
                     served_frame, frame, handoff, deadline, time.monotonic()
                 )
+            if diagnosis is not None:
+                # One bounded, advisory-only request per escalated handoff (#620). The private
+                # copy carries the server-assigned identity; the served view is built from it
+                # below, so a reader of /frame sees the same identity the server validates.
+                self._diagnosis_request = {
+                    **diagnosis,
+                    "decision_id": frame.decision_id,
+                    "frame_id": frame_id,
+                }
+                self._diagnosis_advisory = None
+            else:
+                self._diagnosis_request = None
+                self._diagnosis_advisory = None
+            served_frame = self._with_diagnosis_view(served_frame)
             self._frame = served_frame
             self._interrupt_requested.clear()
             self._macro_running = False
@@ -657,10 +702,18 @@ class ExternalDecider:
             self._interruptible_wait = interruptible_wait
             self._condition.notify_all()
             observer = self._agent_request_observer
+            diagnosis_observer = self._diagnosis_observer
+            diagnosis_request = self._diagnosis_request
             if observer is not None and interruptible_wait:
                 self._condition.release()
                 try:
                     self._notify_agent_request(observer, frame_id, frame)
+                finally:
+                    self._condition.acquire()
+            if diagnosis_observer is not None and diagnosis_request is not None:
+                self._condition.release()
+                try:
+                    self._notify_diagnosis_requested(diagnosis_observer, diagnosis_request)
                 finally:
                     self._condition.acquire()
             while self._choice is None:
@@ -771,6 +824,16 @@ class ExternalDecider:
                             self._frame["handoff"] = _handoff_record(
                                 self._frame, frame, handoff, deadline, time.monotonic()
                             )
+                        if self._diagnosis_request is not None:
+                            # The refreshed decision supersedes the request's identity: rebind it
+                            # under the same token update, exactly like the capture identity.
+                            self._diagnosis_request = {
+                                **self._diagnosis_request,
+                                "decision_id": frame.decision_id,
+                                "frame_id": self._frame["frame_id"],
+                            }
+                            self._diagnosis_advisory = None
+                        self._frame = self._with_diagnosis_view(self._frame)
                         self._condition.notify_all()
                         new_frame_id = self._frame["frame_id"]
                         self._condition.release()
@@ -931,6 +994,7 @@ class ExternalDecider:
         interruptible_wait: bool = False,
         handoff_timeout: bool = False,
         handoff: Mapping[str, Any] | None = None,
+        diagnosis: Mapping[str, Any] | None = None,
     ) -> ChoiceResult:
         """Expose a frame to an agent, optionally returning a local default on timeout."""
         return self._wait_for_choice(
@@ -941,6 +1005,7 @@ class ExternalDecider:
             interruptible_wait=interruptible_wait,
             handoff_timeout=handoff_timeout,
             handoff=handoff,
+            diagnosis=diagnosis,
         )
 
     def _pending_capture_current(self, token: Any, identity: Any) -> bool:
@@ -1055,7 +1120,7 @@ class ExternalDecider:
         if status_result is not None:
             self._refresh_objective_status()
             evidence = result.pop(_CAPTURE_EVIDENCE_KEY, None)
-            diagnosis = result.get("diagnosis")
+            diagnosis = result.get(_DIAGNOSIS_SERVED_KEY)
             if isinstance(diagnosis, Mapping) and diagnosis.get("image") is not None:
                 with self._condition:
                     image_current = (
@@ -1069,7 +1134,7 @@ class ExternalDecider:
                 if not image_current:
                     # Preserve the issued request for advisory validation. This view only
                     # reports whether its image is still available to a reader of /frame.
-                    result["diagnosis"] = {**diagnosis, "image": None}
+                    result[_DIAGNOSIS_SERVED_KEY] = {**diagnosis, "image": None}
             result.pop(_CAPTURE_IDENTITY_KEY, None)
             return status_result
         self._refresh_objective_status()
@@ -1105,6 +1170,79 @@ class ExternalDecider:
             observer(frame_id, frame)
         except Exception:
             logging.getLogger(__name__).debug("agent request observer failed", exc_info=True)
+
+    @staticmethod
+    def _notify_diagnosis_requested(observer: Any, request: Mapping[str, Any]) -> None:
+        """Best-effort notification that one diagnosis request is pending; never blocks the wait."""
+        try:
+            observer(dict(request))
+        except Exception:
+            logging.getLogger(__name__).debug("diagnosis observer failed", exc_info=True)
+
+    def _with_diagnosis_view(self, served_frame: Mapping[str, Any]) -> dict[str, Any]:
+        """Return the served frame with a truthful public ``diagnosis`` view, if one is pending.
+
+        The public view carries the request identity, trigger and an ``image`` summary that is
+        only advertised while the bound evidence is actually usable at this instant; a late or
+        refused view advertises ``"image": null`` instead of claiming an available image.
+        """
+        request = self._diagnosis_request
+        if request is None:
+            served_frame.pop(_DIAGNOSIS_SERVED_KEY, None)
+            return dict(served_frame)
+        evidence = served_frame.get(_CAPTURE_EVIDENCE_KEY)
+        image: dict[str, Any] | None = None
+        if isinstance(evidence, Evidence) and evidence.usable():
+            summary = evidence.public().get("png")
+            if isinstance(summary, dict):
+                image = {"sha256": summary.get("sha256")}
+        return {
+            **served_frame,
+            _DIAGNOSIS_SERVED_KEY: {**request, "image": image},
+        }
+
+    def bind_diagnosis_observer(self, observer: Any) -> None:
+        """Register a best-effort callback fired once per diagnosis request."""
+        self._diagnosis_observer = observer
+
+    def diagnose(self, body: Any) -> tuple[int, dict[str, Any]]:
+        """Accept one advisory-only ``POST /diagnose`` answer for the pending handoff (#620).
+
+        The answer is validated against the private diagnosis request the server issued for this
+        exact decision identity, then gated on the bound image evidence when the claims reference
+        it. It never sets a choice, never touches legality, and never writes game state; the
+        agent still chooses through ``/choose``. Rejections are (status, error, reason) tuples.
+        """
+        try:
+            advisory = validate_advisory(body)
+        except DiagnosisRejected as exc:
+            return exc.status, {"accepted": False, "error": exc.reason}
+        with self._condition:
+            request = self._diagnosis_request
+            evidence = (
+                self._frame.get(_CAPTURE_EVIDENCE_KEY) if self._frame is not None else None
+            )
+        if request is None:
+            return 409, {"accepted": False, "error": "no diagnosis request is pending"}
+        try:
+            record = assess_advisory(advisory, request=request, evidence=evidence)
+        except DiagnosisRejected as exc:
+            return exc.status, {"accepted": False, "error": exc.reason}
+        with self._condition:
+            if self._diagnosis_request is not request:
+                return 409, {"accepted": False, "error": "diagnosis request was superseded"}
+            self._diagnosis_advisory = record
+            observer = self._diagnosis_observer
+        if observer is not None:
+            self._notify_diagnosis_completed(observer, record)
+        return 200, {"accepted": True, "advisory_only": True, "diagnosis": record}
+
+    @staticmethod
+    def _notify_diagnosis_completed(observer: Any, record: Mapping[str, Any]) -> None:
+        try:
+            observer(dict(record))
+        except Exception:
+            logging.getLogger(__name__).debug("diagnosis completed observer failed", exc_info=True)
 
     def choose(self, body: Any) -> dict[str, Any]:
         if (
