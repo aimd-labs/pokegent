@@ -1,31 +1,34 @@
 # PokeJEV CODEOWNERS (issue 140)
 #
 # Ordered path patterns with owners. Last matching pattern wins, so the most
-# specific patterns are listed after broader ones. References:
+# specific patterns are listed after broader ones. Owners must be GitHub users or
+# teams with repository write access; @artguerilla is the repository maintainer
+# (public merge history). Contributor and agency bot handles are not eligible.
+# References:
 # https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
 
 # --- CI workflows, issue templates and PR metadata ------------------------
-.github/  @aimd-pg-lead
+.github/  @artguerilla
 
 # --- Runtime: live service, emulator actor, decision loop, recovery ------
-pokegent/app.py                           @aimd-pg-lead
-pokegent/server.py                        @aimd-pg-lead
-pokegent/live.py                          @aimd-pg-lead
-pokegent/loop.py                          @aimd-pg-lead
-pokegent/pipeline.py                      @aimd-pg-lead
-pokegent/supervisor.py                    @aimd-pg-lead
-pokegent/emulator.py                      @aimd-pg-lead
-pokegent/recovery.py                      @aimd-pg-lead
-pokegent/events.py                        @aimd-pg-lead
-pokegent/sdk.py                           @aimd-pg-lead
-pokegent/sdk_events.py                    @aimd-pg-lead
-pokegent/sdk_objectives.py                @aimd-pg-lead
-pokegent/sdk_progress.py                  @aimd-pg-lead
+pokegent/app.py                           @artguerilla
+pokegent/server.py                        @artguerilla
+pokegent/live.py                          @artguerilla
+pokegent/loop.py                          @artguerilla
+pokegent/pipeline.py                      @artguerilla
+pokegent/supervisor.py                    @artguerilla
+pokegent/emulator.py                      @artguerilla
+pokegent/recovery.py                      @artguerilla
+pokegent/events.py                        @artguerilla
+pokegent/sdk.py                           @artguerilla
+pokegent/sdk_events.py                    @artguerilla
+pokegent/sdk_objectives.py                @artguerilla
+pokegent/sdk_progress.py                  @artguerilla
 
 # --- Providers: System One / option-provider registry --------------------
-addons/system_one/                        @aimd-pg-lead
-pokegent/options/                         @aimd-pg-lead
+addons/system_one/                        @artguerilla
+pokegent/options/                         @artguerilla
 
 # --- Memory readers: RAM reader subsystem ---------------------------------
-pokegent/memory/                          @aimd-pg-lead
-pokegent/games/gen3/firered/reader/       @aimd-pg-lead
+pokegent/memory/                          @artguerilla
+pokegent/games/gen3/firered/reader/       @artguerilla
