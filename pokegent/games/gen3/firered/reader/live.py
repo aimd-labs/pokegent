@@ -157,7 +157,7 @@ class LiveReader:
             emulator_frame=atomic.frame,
             seq=live_snapshot_seq(atomic),
             defer_hash=defer_hash,
-        )
+        ).model_copy(update={"restore_epoch": atomic.load_epoch})
         return LiveRead(snapshot, atomic.frame, atomic.load_epoch, atomic.ram_digest)
 
     def after_state_load(self, name: str = "state") -> LoadCheck:

@@ -118,6 +118,35 @@ are captured by the core frame source and requests serve the last completed
 capture, so a screenshot request never pauses emulation. This works with both
 optional addons disabled. No overlay or internal decision data is included.
 
+### Bound capture evidence (opt-in)
+
+`GET /screenshot` serves the last completed capture, which can be a different instant than the
+decision served by `GET /frame`. `GET /capture` is the additive, opt-in alternative: it reads one
+RAM snapshot and one framebuffer copy at the same emulator read boundary and serves them only when
+the emulator frame and known restore epoch agree with the pending decision's original observation.
+A second read of the same paused frame can match even when the actor allocates a new private read
+number. After reading, encoding and scaling, the route verifies the exact external frame token,
+that the decision is still valid and awaiting a choice, and that the image is still fresh.
+
+```bash
+curl -H 'Host: 127.0.0.1:19760' 'http://127.0.0.1:19760/capture'          # identity record
+curl -H 'Host: 127.0.0.1:19760' 'http://127.0.0.1:19760/capture?png=1'    # the bound image
+curl -H 'Host: 127.0.0.1:19760' 'http://127.0.0.1:19760/capture?png=1&scale=2&decision=<id>'
+```
+
+The JSON record carries the schema `capture-evidence/1`, an `association` of `match`, `stale`,
+`mismatch` or `unavailable`, the decision identity it was bound to (`decision_id`, `run_id`,
+`snapshot_seq` -- frame plus restore epoch, `state_fingerprint`, objective id/revision), the
+capture's own `emulator_frame` and `restore_epoch`, its `fresh` flag with `age_s` and `max_age_s`,
+a bounded known/unknown RAM context, and a `png` digest (sha256, byte length, width, height).
+Expiry removes the image digest and reports `stale`. Failed enlargement returns `encode_failed`.
+Pixels are served only for a
+`match`, only on request, and only to the loopback same-origin client; nothing is written to disk,
+persisted in run output, or sent anywhere else. A stale, mismatched, missing, unsupported or
+interrupted capture returns `409` or `503` with the reason and no image, and `?decision=` refuses a
+request whose decision has been superseded. `/screenshot`, `/frame` and the default provider payload
+are unchanged.
+
 ## System One and hybrid modes
 
 System One is optional: use `--decider system1` for it directly, or `--decider hybrid` to keep

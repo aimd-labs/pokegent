@@ -46,7 +46,10 @@ set it. Existing `source` and `source_label` fields retain their meanings.
 The old upstream REST server and its mutable `/action`, `/save`, `/load`, and `/control` API are
 removed. The run interface remains read-only, and the external `/screenshot` contract is unchanged.
 The one-release compatibility implementation in `addons/runtime.py` is the only addon listener
-that mounts `/screenshot`; explicit stream and dashboard listeners do not expose it.
+that mounts `/screenshot`; explicit stream and dashboard listeners do not expose it. The additive
+opt-in `GET /capture` route (`capture-evidence/1`, see
+[contracts](contracts.md#21-capture-evidence1-additive-an-optional-game-image-bound-to-one-decision))
+is not part of the addon listener and never changes the `/screenshot` contract.
 
 Public telemetry's `state.player` contains `name`, `trainer_id` (the public 16-bit
 ID only), `money`, and `play_time` (`hours`, `minutes`, `seconds`). The reader uses

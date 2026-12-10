@@ -113,7 +113,7 @@ WALK_IN_GRASS = "field.walk_in_grass"
 #: SixIsland_DottedHole_1F (the map behind the Ruin Valley braille Cut door)
 DOTTED_HOLE_MAP = (3, 67)
 TOGGLE_BIKE = "field.toggle_bike"
-TEACH_HM = "field.teach_hm"
+TEACH_HM = cut_door.TEACH_HM
 USE_FLASH = "field.use_flash"
 FLY_MAP_CANCEL = "field.fly_map_cancel"
 FLY_MAP_RESUME = "field.fly_map_resume"
@@ -963,64 +963,43 @@ class FieldBuilder:
         door_option = cut_door.offer(snap, state, nav, search)
         if door_option is not None:
             options.append(door_option)
-        elif (state.identity.group, state.identity.number) == cut_door.RUIN_VALLEY_MAP:
-            # pokegent #634: only when the door is still closed AND Cut is genuinely missing
-            # (no carrier and/or no Cascade Badge). cut_door.offer() fails closed for many
-            # reasons (already-open door, unreadable flags, unreachable braille tile), so it
-            # is NOT enough to emit the diagnostic on offer()==None alone; otherwise we would
-            # claim "missing Cut" against an already-open door. Mirror the boulder/surf
-            # missing_capability diagnostic so the decider sees a terminal reason and stops
-            # re-offering the #624 Strength loop.
-            _flags = snap.flags
-            _door_open = False
-            if _flags is not None:
-                try:
-                    _door_open = _flags.is_set(
-                        cut_door.FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE
-                    )
-                except KeyError:
-                    _door_open = False
-            _cut_ok = field_capability(snap, "cut").available
-            if (not _door_open) and _cut_ok:
-                # The door is a closed reachable forward goal but the full plan to it is
-                # unavailable (a ``route search truncated to keep the frontier reserve``
-                # frame withholds the deep goal-warp).  When the objective is the Dotted
-                # Hole reach, still give the child a concrete forward step: a short bounded
-                # walk toward the door tile (it cannot frame-limit like a far one-shot warp,
-                # live-0681).
-                if resolved is not None and resolved.target.map_key == DOTTED_HOLE_MAP:
-                    door_walk = cut_door.walk_toward(snap, state, nav, search)
-                    if door_walk is not None:
-                        options.append(door_walk)
-            elif (not _door_open) and not _cut_ok:
-                options.append(
-                    Option(
-                        id="cut_door:missing",
-                        label="Use Cut on the braille door",
-                        description=(
-                            "Not possible now: missing field move. This door opens with Cut; a "
-                            "party member must know Cut and you need the Cascade Badge. "
-                            "{render}".format(
-                                render=render_facts(
-                                    {"needs": {"move": "Cut", "badge": "Cascade"}}
-                                )
-                            )
-                        ),
-                        legality=Legality.UNAVAILABLE,
-                        facts={
-                            "missing_capability": "cut",
-                            "reason": "missing_capability",
-                            "needs": {"move": "Cut", "badge": "Cascade"},
-                            "field_move": "cut",
-                        },
-                    )
-                )
+        cut_gate = cut_door.gate_closed(snap, state) and cut_door.serves_objective(
+            resolved or objective
+        )
+        cut_step = door_option if cut_gate else None
+        needs_cut = cut_gate and (
+            not field_capability(snap, "cut").available or cut_door.carrier_slot(snap) is None
+        )
+        if needs_cut:
+            menu_openable = (
+                _start_menu_openable(ctx, snap)
+                and snap.ui.script.running is False
+                and snap.ui.field.forced_movement is False
+            )
+            cut_step = cut_door.carrier_offer(
+                snap, self.tables, menu_openable=menu_openable,
+                teaching_allowed="tm" not in (*ctx.forbid, *objective.forbid),
+            )
+            options.append(cut_step)
+        elif cut_gate and not needs_cut:
+            # The gate is a closed reachable forward goal and Cut is genuinely available, but
+            # cut_door.offer() gave no full route to the door tile (a ``route search truncated
+            # to keep the frontier reserve`` frame withholds the deep goal-warp). Still hand the
+            # child a concrete forward step toward Dotted Hole: a short bounded walk that cannot
+            # frame-limit like a far one-shot warp (live-0681). walk_toward's own fail-closed
+            # guards keep this additive and never redundant with carrier_offer above.
+            door_walk = cut_door.walk_toward(snap, state, nav, search)
+            if door_walk is not None:
+                options.append(door_walk)
         # Icefall Cave 1F thin ice has no ROM warp row: the map-specific fall option
         # cracks the tile twice (or steps once onto a live cracked tile) to drop to B1F.
         options += thin_ice.offer(snap, state, nav, search)
         options += self._coord_trigger_options(
             ctx, state, nav, search, signature, objective, resolved, navigation_plan
         )
+        # The closed Cut gate never proves an unrelated boulder or exit irrelevant: keep the
+        # normal boulder plans so a separate Strength puzzle can still be solved, and let the
+        # scoped repeated-failure ledger below retire only options that demonstrably failed.
         options += boulder_options(
             self.plans, snapshot=snap, state=state, options=options,
             objective=resolved or objective, graph=self.graph,
@@ -1075,6 +1054,7 @@ class FieldBuilder:
             option
             for option in field_items
             if "teach_move" in option.facts.get("effect_classes", ())
+            and not (needs_cut and option.facts.get("item_id") == I.ITEM_HM01_CUT)
         ]
         teach_options = _mark_teach_options_serving_objective(
             teach_options, resolved or objective, snap
@@ -1188,6 +1168,27 @@ class FieldBuilder:
                 )
             )
         options += blocked
+        if cut_gate:
+            # The navigation graph can see the warp row before the door's script opens it.
+            options = [
+                _unavailable_action(o, "cut_door_closed", "The braille door is closed.",
+                                    serves_goal=False, route_step=False, next_route_step=False)
+                if o.facts.get("target", {}).get("kind") == "warp"
+                and tuple(o.facts["target"].get("dest") or ()) == cut_door.DOTTED_HOLE_MAP else o
+                for o in options
+            ]
+            if cut_step is not None and any(o.id == cut_step.id and o.chooseable for o in options):
+                for index, option in enumerate(options):
+                    facts = dict(option.facts)
+                    if option.id == cut_step.id:
+                        facts.update(serves_goal=True, route_step=True, next_route_step=True,
+                                     on_route=True, route_relation="next route step")
+                    elif facts.get("next_route_step") or facts.get("route_step"):
+                        facts.update(route_step=False, next_route_step=False,
+                                     route_relation="on route")
+                    else:
+                        continue
+                    options[index] = option.model_copy(update={"facts": facts})
         chooseable = [o for o in options if o.chooseable]
         chooseable.sort(key=lambda option: _objective_order_key(option, objective))
         diagnostics = [o for o in options if not o.chooseable]
@@ -1392,6 +1393,8 @@ class FieldBuilder:
             no_route = "active heal objective has no route because no target map was given"
             prior = context.get("blocked_route")
             context["blocked_route"] = f"{prior}; {no_route}" if prior else no_route
+        if needs_cut and cut_step is not None and not cut_step.chooseable:
+            context["blocked_route"] = cut_step.description
 
         fp = fingerprint(
             scene_id,
@@ -3298,6 +3301,11 @@ class FieldBuilder:
             facts["trigger"] = info["trigger"]
         elif target.kind == "edge":
             t.update(direction=info["direction"], dest=info["dest"])
+            # Same-heading distinct exits (Six Island Water Path: three west edges)
+            # must stay distinguishable in FACTS, not only in executor args (#501):
+            # downstream consumers key same-direction edges by exact seam coords.
+            if isinstance(info.get("seam_x"), int) and isinstance(info.get("seam_y"), int):
+                t.update(seam_x=info["seam_x"], seam_y=info["seam_y"])
             facts["destination"] = info["dest_name"]
         elif target.kind in ("npc", "item"):
             obj = state.object_by_local_id(info["local_id"])

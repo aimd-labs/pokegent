@@ -38,3 +38,8 @@ Save and segment identities are explicit. Stored references remain data and are 
 paths. The repository's [`ops/pokegent-ledger.timer.example`](../ops/pokegent-ledger.timer.example)
 shows an operator-managed timer. The operator owns any installation or enablement; this CLI does not
 deploy it.
+
+Diagnosed incidents can be converted into bounded local evidence, deterministic replay fixtures
+and advisory recovery notes without a second telemetry service. See
+[incident evidence and recovery knowledge](incident-evidence.md). That seam is additive: it never
+executes input, changes executor legality, or publishes a note without owner consent.
