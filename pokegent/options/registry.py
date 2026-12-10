@@ -226,6 +226,7 @@ class BuilderRegistry:
             decision_id=decision_id,
             run_id=ctx.run_id or ctx.snapshot.run_id,
             snapshot_seq=ctx.snapshot.snapshot_seq,
+            restore_epoch=getattr(ctx.snapshot, "restore_epoch", None),
             scene_id=ctx.scene.scene_id,
             scene_confidence=ctx.scene.confidence,
             state_fingerprint=draft.state_fingerprint,

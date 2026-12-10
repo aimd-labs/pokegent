@@ -13,8 +13,10 @@ from second_title_fixture import (
     GAME,
     PROFILE_ID,
     ROM,
+    SCENE_ID,
     SecondTitlePlugin,
-    make_observation,
+    SecondTitleServices,
+    SecondTitleSnapshot,
 )
 
 import pokegent.games.observation as observation
@@ -43,14 +45,22 @@ def test_fixture_identity_is_bounded_and_exact():
 def test_fixture_admission_composes_once_and_observes():
     plugin_obj = SecondTitlePlugin()
     selection = _admit(plugin_obj)
+    services = selection.services
 
+    assert isinstance(services, SecondTitleServices)
     assert selection.descriptor.capabilities == CAPABILITIES
-    assert selection.services["scene"] == "overworld"
+    assert services.descriptor == selection.descriptor
+    assert services.scene_id == SCENE_ID
+    assert services.source.read_snapshot().snapshot_seq == 1
+    assert [detector.name for detector in services.detectors.detectors] == [
+        "second_title_field"
+    ]
+    assert services.builders.for_scene(SCENE_ID) is not None
     assert plugin_obj.compose_calls == 1
 
-    scene = selection.services["scene"]
     assert observation.validate_transition(
-        make_observation(1, scene), make_observation(2, scene)
+        services.projection(SecondTitleSnapshot(1)),
+        services.projection(SecondTitleSnapshot(2)),
     ) == "sequence_advanced"
 
 

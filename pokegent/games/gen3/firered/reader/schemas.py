@@ -353,6 +353,8 @@ class StateSnapshot(_Frozen):
     rom_profile: str
     snapshot_seq: int = Field(ge=0)
     emulator_frame: int | None = None
+    # Live observation provenance, omitted when serializing snapshots.
+    restore_epoch: int | None = Field(default=None, ge=0, exclude=True)
     state_hash: str
     health: Health
     diagnostics: tuple[str, ...] = ()
@@ -452,6 +454,7 @@ class StateSnapshot(_Frozen):
         diagnostics: tuple[str, ...] = (),
         run_id: str = "",
         emulator_frame: int | None = None,
+        restore_epoch: int | None = None,
         player: Player | None = None,
         party: tuple[PartyMember, ...] = (),
         bag: tuple[BagPocket, ...] = (),
@@ -484,6 +487,7 @@ class StateSnapshot(_Frozen):
                 "rom_profile": rom_profile,
                 "snapshot_seq": snapshot_seq,
                 "emulator_frame": emulator_frame,
+                "restore_epoch": restore_epoch,
                 "state_hash": state_hash,
                 "health": health,
                 "diagnostics": diagnostics,
@@ -514,6 +518,7 @@ class StateSnapshot(_Frozen):
             diagnostics=self.diagnostics,
             run_id=self.run_id,
             emulator_frame=self.emulator_frame,
+            restore_epoch=self.restore_epoch,
             player=self.player,
             party=self.party,
             bag=self.bag,
@@ -584,6 +589,7 @@ class StateSnapshot(_Frozen):
             health=health,
             run_id=self.run_id,
             emulator_frame=self.emulator_frame,
+            restore_epoch=self.restore_epoch,
             player=self.player,
             party=self.party,
             bag=self.bag,
