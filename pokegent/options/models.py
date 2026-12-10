@@ -169,6 +169,8 @@ class DecisionFrame(_Frozen):
     #: the same build seam as ``goal_id``; it is internal identity and is never included in the
     #: System One payload.
     goal_revision: int | None = Field(default=None, ge=0)
+    #: Restore epoch from the original live observation, when the source provides it.
+    restore_epoch: int | None = Field(default=None, ge=0, exclude=True)
     decision_type: Literal["choice"] = "choice"
     deadline_ms: int = Field(default=1500, gt=0, le=600_000)
     context: FrozenMap = Field(default_factory=dict)

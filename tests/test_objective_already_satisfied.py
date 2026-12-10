@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from pokegent.games.gen3.firered.reader.schemas import (
+    BagItem,
+    BagPocket,
     FlagSet,
     Health,
     Player,
@@ -34,7 +36,7 @@ class Directory:
         return None
 
 
-def snapshot(*, usable=True, map_key=MAP_KEY, x=4, y=5, flags=(), owned=()):
+def snapshot(*, usable=True, map_key=MAP_KEY, x=4, y=5, flags=(), owned=(), bag=()):
     return StateSnapshot.create(
         rom_profile="synthetic",
         snapshot_seq=1,
@@ -43,6 +45,7 @@ def snapshot(*, usable=True, map_key=MAP_KEY, x=4, y=5, flags=(), owned=()):
             valid=usable,
             read_errors=() if usable else (ReadError("test", "invalid", "synthetic"),),
         ),
+        bag=bag,
         player=Player(
             name="Test",
             gender="male",
@@ -91,6 +94,20 @@ def dex(revision, *, species=None, count=None, objective_id=None):
 
 def hold(revision=1):
     return {"objective_id": f"hold{revision}", "revision": revision, "kind": "hold"}
+
+
+def collect(revision, *, item=None, quantity=None, objective_id=None):
+    target = {}
+    if item is not None:
+        target["item"] = item
+    if quantity is not None:
+        target["quantity"] = quantity
+    return {
+        "objective_id": objective_id or f"collect{revision}",
+        "revision": revision,
+        "kind": "collect",
+        "target": target,
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -199,6 +216,43 @@ def test_already_owned_dex_species_is_rejected_not_accepted(tmp_path):
     result = store.propose(dex(2, species=63))
 
     assert_rejected_cleanly(store, result)
+
+
+def test_already_held_item_collect_is_rejected_not_accepted(tmp_path):
+    # A collect objective whose target item is already held in the bag at min_quantity
+    # must be rejected at admission, not accepted and then self-completed/cleared to
+    # null on the first usable frame (HM01 Cut postgame NO_OBJECTIVE churn).
+    store = store_with_active(tmp_path)
+    held = (BagPocket(pocket="items", capacity=20, items=(BagItem(item_id=15, quantity=1),)),)
+    store.bind_snapshot(lambda: snapshot(bag=held))
+
+    result = store.propose(collect(2, item=15))
+
+    assert_rejected_cleanly(store, result)
+
+
+def test_shortheld_item_collect_is_still_accepted(tmp_path):
+    # Mirror negative: holding the item below min_quantity must still be accepted.
+    store = store_with_active(tmp_path)
+    held = (BagPocket(pocket="items", capacity=20, items=(BagItem(item_id=15, quantity=1),)),)
+    store.bind_snapshot(lambda: snapshot(bag=held))
+
+    result = store.propose(collect(2, item=15, quantity=5))
+
+    assert result.accepted is True
+    assert store.current().objective_id == "collect2"
+    assert store.current().revision == 2
+
+
+def test_unheld_item_collect_is_still_accepted(tmp_path):
+    store = store_with_active(tmp_path)
+    store.bind_snapshot(lambda: snapshot(bag=()))
+
+    result = store.propose(collect(2, item=15))
+
+    assert result.accepted is True
+    assert store.current().objective_id == "collect2"
+    assert store.current().revision == 2
 
 
 def test_dex_count_already_met_is_rejected_not_accepted(tmp_path):

@@ -1258,6 +1258,9 @@ profiles:
           - "ui_survey: historical local validation over 1279 raw mGBA states of this ROM in local RAM fixtures (RAM images), 2026-10-08: seen as an active task in 84 states"
           - "rom_pool_refs: holds gTasks, gQuestLogState, gTextFlags (see source)"
           - "ui_probe: historical local validation, real inputs on the real emulator via EmulatorActor, 2026-10-08, scenario dialog_advance, dialog_script_wait: exists exactly while the message printer is active; ends when the text ended"
+      Task_Fishing:
+        address: 0x0805D304
+        source: "FireRed USA Rev 0 symbol reference: 40Cakes/pokebot-gen3 f14ab79db960315db02333928ba444f9d425b6fc modules/data/symbols/pokefirered.sym; task dispatch and data[0] in pret/pokefirered 037335f4 src/field_player_avatar.c"
       Task_WarpAndLoadMap:
         address: 0x0807E718
         source: "discovered on the host ROM (not in the oracle table): pool holds gTasks and CB2_LoadMap; appears when the player steps on a warp tile, together with a gPaletteFade fade to black (y 2..16, target 16), ~23 frames before callback2 becomes CB2_LoadMap; observed live; decomp: static void Task_WarpAndLoadMap (src/field_fadetransition.c)"
