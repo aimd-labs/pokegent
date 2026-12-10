@@ -435,13 +435,13 @@ class FieldBuilder:
             or (result.progressed is True and not approach_only)
         )
         if interrupted:
-            # The macro's generator can be dropped at a scene handoff after its finally block
-            # recorded a bound failure (notably ``no_warp`` for a battle on the final warp
-            # input).  The runner reports the real outcome as an interruption, so that cleanup
-            # row is not evidence against the option.
+            # A field macro generator dropped at a scene handoff writes a bounded cleanup row
+            # (notably ``no_warp`` for a battle on the final warp input).  That row describes
+            # only the current attempt, so retire exactly it -- never the whole entry, so genuine
+            # prior failures of the same key stay counted (review of #653/#654).
             state = snapshot.map
             if state is not None:
-                self.ledger.record_success(self.ledger.key(
+                self.ledger.retire_cleanup(self.ledger.key(
                     option_id,
                     (state.identity.group, state.identity.number),
                     capability_signature(snapshot),

@@ -3276,6 +3276,7 @@ class FieldMacros:
         # Thread the claimable proof into _adopt's interrupted-approach fallback too, so a
         # set-hidden claimable NPC (gem-giver) is not re-refused mid-walk. Reset per _run.
         self._claimable_collect_npcs = claimable_collect_npcs
+        dropped = False
         try:
             target = resolve(state0, N.Navigator(state0))
             if target is None:
@@ -3458,6 +3459,7 @@ class FieldMacros:
             self.ledger.record_success(key)
         except GeneratorExit:
             # the executor dropped the macro: a bound ran out while we waited for the effect
+            dropped = True
             if walk.phase == "interact":
                 reason = "no_effect"
             elif walk.phase == "await_map":
@@ -3465,7 +3467,11 @@ class FieldMacros:
             raise
         finally:
             if reason and reason != "unexpected_map":
-                self.ledger.record_failure(key, reason, progressed=progressed)
+                # A row written on the generator's own exit describes only the current attempt:
+                # an interruption may retire exactly it (Refs #653).
+                self.ledger.record_failure(
+                    key, reason, progressed=progressed, cleanup=dropped
+                )
 
     def _break_ice(
         self, walk: _Walk, target: T.Target, start_map: tuple[int, int]
@@ -3617,6 +3623,7 @@ class FieldMacros:
         walk = _Walk(state0, Observation(ctx.snapshot, ctx.scene))
         progressed = False
         reason = ""
+        dropped = False
         try:
             endpoint = 0
             while walk.steps < max_steps:
@@ -3640,11 +3647,18 @@ class FieldMacros:
                 progressed = progressed or walk.steps > 0
                 endpoint = 1 - endpoint
             return
+        except GeneratorExit:
+            # The executor dropped the generator: the row describes only the current attempt
+            # and an interruption may retire exactly it (Refs #653).
+            dropped = True
+            raise
         finally:
             if not reason and walk.steps == 0:
                 reason = "no_effect"
             if reason:
-                self.ledger.record_failure(key, reason, progressed=progressed)
+                self.ledger.record_failure(
+                    key, reason, progressed=progressed, cleanup=dropped
+                )
             else:
                 self.ledger.record_success(key)
 

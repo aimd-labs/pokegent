@@ -119,6 +119,7 @@ class BoulderMacro:
         walk = _Walk(state0, Observation(ctx.snapshot, ctx.scene))
         reason = ""
         progressed = False
+        dropped = False
         try:
             plan = self._replan(state0, goal)
             if isinstance(plan, str):
@@ -161,9 +162,16 @@ class BoulderMacro:
                 reason = outcome  # left_map / interrupted / failed
                 return
             m.ledger.record_success(key)
+        except GeneratorExit:
+            # The executor dropped the generator: the row describes only the current attempt
+            # and an interruption may retire exactly it (Refs #653).
+            dropped = True
+            raise
         finally:
             if reason and reason != "left_map":
-                m.ledger.record_failure(key, reason, progressed=progressed)
+                m.ledger.record_failure(
+                    key, reason, progressed=progressed, cleanup=dropped
+                )
 
     def _one_push(
         self, walk: _Walk, push: Push, start_map: tuple[int, int]

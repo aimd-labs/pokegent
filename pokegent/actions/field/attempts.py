@@ -117,6 +117,12 @@ class Attempt:
     failures: int = 0
     last_reason: str = ""
     total: int = 0
+    #: The bounded cleanup row written by the CURRENT attempt's macro generator (its ``finally``
+    #: block on a dropped or early exit, e.g. ``no_warp``).  Held apart from ``failures`` so an
+    #: interruption can retire exactly that one row without erasing genuine prior failure
+    #: evidence, and so a cleanup written after progress cannot reset the counter (Refs #653).
+    cleanup_reason: str = ""
+    cleanup_progressed: bool = False
 
 
 @dataclass
@@ -145,12 +151,33 @@ class AttemptLedger:
     def key(target_id: str, map_key: tuple[int, int], signature: str) -> LedgerKey:
         return (target_id, map_key[0], map_key[1], signature)
 
-    def record_failure(self, key: LedgerKey, reason: str, *, progressed: bool = False) -> int:
-        """Count a failed attempt; returns the failures now counted for the key."""
+    def record_failure(
+        self, key: LedgerKey, reason: str, *, progressed: bool = False, cleanup: bool = False
+    ) -> int:
+        """Count a failed attempt; returns the failures now counted for the key.
+
+        ``cleanup`` marks a row written by a macro generator's bounded cleanup on the generator's
+        own exit: it describes only the current attempt, never resets the failure counter (a
+        cleanup after progress must not erase earlier failures either) and an interruption can
+        retire it on its own.
+        """
         entry = self.entries.pop(key, None) or Attempt()
         entry.total += 1
         entry.last_reason = reason
+        if cleanup:
+            # A cleanup row is still a counted failure until retired: it describes the current
+            # attempt's bounded cleanup (e.g. a dropped generator's ``no_warp``), never resets
+            # the counter, and an interruption retires exactly this one row.
+            entry.failures = 0 if progressed else entry.failures + 1
+            entry.cleanup_reason = reason
+            entry.cleanup_progressed = progressed
+            self.entries[key] = entry  # most recently touched last
+            while len(self.entries) > self.max_entries:
+                self.entries.pop(next(iter(self.entries)))
+            return entry.failures
         entry.failures = 0 if progressed else entry.failures + 1
+        entry.cleanup_reason = ""
+        entry.cleanup_progressed = False
         self.entries[key] = entry  # most recently touched last
         while len(self.entries) > self.max_entries:
             self.entries.pop(next(iter(self.entries)))
@@ -158,6 +185,24 @@ class AttemptLedger:
 
     def record_success(self, key: LedgerKey) -> None:
         self.entries.pop(key, None)
+
+    def retire_cleanup(self, key: LedgerKey) -> bool:
+        """Retire the current attempt's cleanup failure row after an interruption.
+
+        Returns True only when an unprogressed cleanup row existed and was retired.  Genuine
+        earlier failures (and ``total``) stay counted; an interrupted attempt whose macro wrote no
+        cleanup row leaves the ledger untouched.
+        """
+        entry = self.entries.get(key)
+        if entry is None or not entry.cleanup_reason or entry.cleanup_progressed:
+            return False
+        entry.failures = max(0, entry.failures - 1)
+        entry.last_reason = ""
+        entry.cleanup_reason = ""
+        entry.cleanup_progressed = False
+        if not entry.failures:
+            del self.entries[key]
+        return True
 
     def observe_field_scope(self, scope: tuple) -> None:
         if scope != self._field_scope:
