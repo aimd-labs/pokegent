@@ -1,6 +1,8 @@
 # Release verification
 
 These steps let a reader check a release without trusting the maintainers.
+Each section checks one claim and fails closed; keep its output with the release so
+another person can repeat the same command at the same source commit.
 ## 1. Regenerate and diff the public-checks lock
 `requirements-public-checks.lock` is generated with uv and records its own command
 in the header. Regenerate it in a scratch directory so the repository file changes
@@ -43,3 +45,43 @@ exits 0 when each required name has one completed run at `HEAD_SHA` with a
 `success` conclusion; anything else is not ready (exit 1); malformed input or
 arguments exit 2. It is check evidence for one head, not review, mergeability or
 admin policy, and it is not merge authorization.
+## 4. Recompute and reference-check compatibility evidence
+`tools/capability_baseline.py` derives the failure baseline and capability summary
+from the two tracked documents. Add `--check-references` to verify that every
+cited source and test path exists and that a named `file.py::test_name` is defined
+in that file:
+
+```sh
+python tools/capability_baseline.py docs/capabilities/failure-scenarios.yaml \
+  --capabilities docs/capabilities/compatibility.yaml --check-references
+python tools/capability_baseline.py docs/capabilities/failure-scenarios.yaml \
+  --capabilities docs/capabilities/compatibility.yaml --format markdown
+```
+
+The JSON output is deterministic and includes `reference_checks` counts. A
+missing path, an unreadable test file, an undefined test name, an unknown evidence
+definition or a malformed document exits 1; without `--check-references` the tool
+does not read any other path. Path presence is not content review, native
+verification or proof that a test passes. `native_verified` remains independent
+of implementation status, so a supported capability is not thereby a native one.
+## 5. Check build provenance attestations
+A wheel manifest proves recorded bytes, not who built them. If a release publishes a
+GitHub artifact attestation for the wheel, verify the signature and signer
+independently, then compare the attested source digest with the reviewed commit:
+
+```sh
+gh attestation verify /path/to/pokegent.whl --repo aimd-labs/pokegent
+```
+
+Treat a missing attestation, an unresolved signer or a different source digest as
+not provenance-verified. No checked-in tool can create or substitute for that
+signature, and a byte-verified wheel without an attestation is only byte-verified.
+## 6. Use OpenSSF Scorecard as an ongoing reference
+OpenSSF Scorecard is a periodic public posture check, not release evidence. Its
+results are available from the public viewer:
+
+<https://securityscorecards.dev/viewer/?uri=github.com/aimd-labs/pokegent>
+
+Use it to compare project-level practices over time and to follow up on specific
+findings. The score is time-varying, can change without a release, and does not
+verify wheel bytes, dependency pins, compatibility claims or any artifact above.

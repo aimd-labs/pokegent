@@ -2,9 +2,11 @@
 
 The tool reads only caller-named repository documents (inventory + compatibility).  It never
 starts an emulator, reads a ROM/save, calls a provider, scans a directory or writes outside the
-explicit ``--output`` path.  Scenario classifications are derived by
-:func:`pokegent.failure_layers.classify_incident`; a reviewed ``primary_layer`` that the recorded
-signals do not support is a report error, not a silently preferred label.
+explicit ``--output`` path.  With ``--check-references`` it additionally checks that cited
+tracked sources and tests exist; it still makes no content, native or support claim.  Scenario
+classifications are derived by :func:`pokegent.failure_layers.classify_incident`; a reviewed
+``primary_layer`` that the recorded signals do not support is a report error, not a silently
+preferred label.
 """
 
 from __future__ import annotations
@@ -246,7 +248,7 @@ def _scenarios(document: Mapping[str, Any]) -> tuple[tuple[dict[str, Any], ...],
     return rows, baseline
 
 
-def _capability_rows(document: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
+def _capability_mapping(document: Mapping[str, Any]) -> Mapping[str, Any]:
     game = document.get("games")
     if isinstance(game, Mapping) and isinstance(game.get("firered_us_rev0"), Mapping):
         rows = game["firered_us_rev0"].get("capabilities")
@@ -254,6 +256,11 @@ def _capability_rows(document: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
         rows = document.get("capabilities")
     if not isinstance(rows, Mapping):
         raise ReportError("invalid capability rows")
+    return rows
+
+
+def _capability_rows(document: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
+    rows = _capability_mapping(document)
     out = []
     for capability, row in rows.items():
         if not isinstance(capability, str) or not isinstance(row, Mapping):
@@ -361,7 +368,93 @@ def _capability_summary(
     }
 
 
-def build_report(inventory: Any = None, capabilities: Any = None) -> dict[str, Any]:
+def _reference_file(root: Path, value: Any, field: str) -> Path:
+    path = _repo_path(value, field)
+    candidate = root / path
+    if not candidate.is_file():
+        raise ReportError(f"missing {field}")
+    return candidate
+
+
+def _check_scenario_references(rows: Sequence[Mapping[str, Any]], root: Path) -> int:
+    checked = 0
+    for row in rows:
+        for evidence in row["evidence"]:
+            if not evidence["available_in_baseline"]:
+                continue
+            for source in evidence["sources"]:
+                _reference_file(root, source, f"evidence source for {row['id']}")
+                checked += 1
+            for test in evidence["tests"]:
+                file_name, separator, test_name = test.partition("::")
+                source = _reference_file(
+                    root, file_name, f"evidence test for {row['id']}"
+                )
+                if separator:
+                    try:
+                        text = source.read_text(encoding="utf-8")
+                    except (OSError, UnicodeDecodeError):
+                        raise ReportError(
+                            f"cannot read evidence test for {row['id']}"
+                        ) from None
+                    if not re.search(
+                        rf"^\s*(?:async\s+)?def\s+{re.escape(test_name)}\s*\(",
+                        text,
+                        re.MULTILINE,
+                    ):
+                        raise ReportError(f"missing evidence test for {row['id']}")
+                checked += 1
+    return checked
+
+
+def _check_capability_references(document: Mapping[str, Any], root: Path) -> int:
+    rows = _capability_mapping(document)
+    definitions = document.get("evidence_definitions", {})
+    if not isinstance(definitions, Mapping):
+        raise ReportError("invalid evidence_definitions")
+    checked = 0
+    for capability, row in rows.items():
+        if not isinstance(row, Mapping):
+            raise ReportError("invalid capability row")
+        for value in _list(row.get("evidence"), "capability evidence"):
+            name = _text(value, "capability evidence", limit=80)
+            assert name is not None
+            if name not in definitions:
+                raise ReportError(f"unknown evidence definition for {capability}")
+            checked += 1
+        for key, field in (("sources", "evidence source"), ("test_paths", "evidence test")):
+            for value in _list(row.get(key), field):
+                _reference_file(root, value, f"{field} for {capability}")
+                checked += 1
+    return checked
+
+
+def _check_references(
+    rows: Sequence[Mapping[str, Any]],
+    capabilities: Mapping[str, Any],
+    reference_root: str | Path | None,
+) -> dict[str, Any]:
+    root = (
+        Path(reference_root)
+        if reference_root is not None
+        else Path(__file__).resolve().parents[1]
+    )
+    if not root.is_dir():
+        raise ReportError("invalid reference root")
+    return {
+        "scenario_references": _check_scenario_references(rows, root),
+        "capability_references": _check_capability_references(capabilities, root),
+        "scope": "tracked repository paths only; presence is not content or native proof",
+    }
+
+
+def build_report(
+    inventory: Any = None,
+    capabilities: Any = None,
+    *,
+    check_references: bool = False,
+    reference_root: str | Path | None = None,
+) -> dict[str, Any]:
     """Return the deterministic report for the two caller-named documents."""
     inventory_doc = _load(inventory, _DEFAULT_INVENTORY, "inventory")
     scenarios, baseline = _scenarios(inventory_doc)
@@ -412,7 +505,7 @@ def build_report(inventory: Any = None, capabilities: Any = None) -> dict[str, A
         }
         for row in sorted(scenarios, key=lambda item: item["id"])
     ]
-    return {
+    report = {
         "tool": "capability_baseline",
         "version": 1,
         "schema_version": 1,
@@ -449,6 +542,11 @@ def build_report(inventory: Any = None, capabilities: Any = None) -> dict[str, A
         "examples": examples,
         "capabilities": _capability_summary(capability_doc, scenarios),
     }
+    if check_references:
+        report["reference_checks"] = _check_references(
+            scenarios, capability_doc, reference_root
+        )
+    return report
 
 
 def build_markdown(report: Mapping[str, Any]) -> str:
@@ -542,9 +640,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--capabilities", default=None, help="compatibility YAML")
     parser.add_argument("--format", choices=("json", "markdown"), default="json")
     parser.add_argument("--output", default=None, help="write the report to this file")
+    parser.add_argument(
+        "--check-references",
+        action="store_true",
+        help="verify cited tracked sources and tests exist",
+    )
     args = parser.parse_args(argv)
     try:
-        report = build_report(args.inventory, args.capabilities)
+        report = build_report(
+            args.inventory,
+            args.capabilities,
+            check_references=args.check_references,
+        )
         text = (
             json.dumps(report, sort_keys=True, allow_nan=False)
             if args.format == "json"

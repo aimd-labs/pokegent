@@ -421,6 +421,60 @@ def test_repository_inventory_is_derived_by_the_classifier_and_paths_exist():
     assert len(report["examples"]) == len(document["scenarios"])
 
 
+def test_reference_check_is_opt_in_and_counts_tracked_evidence(capsys):
+    plain = build_report(INVENTORY, COMPATIBILITY)
+    assert "reference_checks" not in plain
+    report = build_report(INVENTORY, COMPATIBILITY, check_references=True)
+    checks = report["reference_checks"]
+    assert checks["scenario_references"] >= 1
+    assert checks["capability_references"] >= 1
+    assert "not content or native proof" in checks["scope"]
+    assert main(
+        [str(INVENTORY), "--capabilities", str(COMPATIBILITY), "--check-references"]
+    ) == 0
+    assert json.loads(capsys.readouterr().out)["reference_checks"] == checks
+
+
+def test_reference_check_refuses_a_missing_synthetic_test_without_echoing_it():
+    document = yaml.safe_load(INVENTORY.read_text(encoding="utf-8"))
+    for evidence in document["scenarios"][0]["evidence"]:
+        if evidence["kind"] == "synthetic":
+            evidence["tests"] = [
+                "tests/test_reach_step_warp_typed.py::test_missing_reference"
+            ]
+    with pytest.raises(ReportError, match="missing evidence test") as caught:
+        build_report(
+            document,
+            COMPATIBILITY,
+            check_references=True,
+            reference_root=ROOT,
+        )
+    assert "test_missing_reference" not in str(caught.value)
+
+
+@pytest.mark.parametrize(("mutation", "message"), [
+    (
+        lambda row: row.__setitem__("sources", ["missing_source.py"]),
+        "missing evidence source",
+    ),
+    (
+        lambda row: row.__setitem__("evidence", ["unknown_evidence"]),
+        "unknown evidence definition",
+    ),
+])
+def test_reference_check_refuses_uncheckable_capability_evidence(mutation, message):
+    document = yaml.safe_load(COMPATIBILITY.read_text(encoding="utf-8"))
+    row = document["games"]["firered_us_rev0"]["capabilities"]["runtime.backend"]
+    mutation(row)
+    with pytest.raises(ReportError, match=message):
+        build_report(
+            INVENTORY,
+            document,
+            check_references=True,
+            reference_root=ROOT,
+        )
+
+
 def test_capability_report_separates_status_from_native_verification():
     report = build_report(INVENTORY, COMPATIBILITY)
     capabilities = report["capabilities"]

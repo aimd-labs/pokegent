@@ -79,11 +79,14 @@ failure scenarios that touch implemented (`present`/`partial`) versus recognized
 
 ```sh
 python tools/capability_baseline.py docs/capabilities/failure-scenarios.yaml \
-  --capabilities docs/capabilities/compatibility.yaml
+  --capabilities docs/capabilities/compatibility.yaml --check-references
 python tools/capability_baseline.py docs/capabilities/failure-scenarios.yaml \
   --capabilities docs/capabilities/compatibility.yaml --format markdown
 ```
 
-The JSON output is deterministic. A malformed document, mismatched primary layer, duplicate id
-or unsupported capability row fails closed with a field-level error and no echoed private value.
-The report is offline: it only reads the two caller-named paths.
+The JSON output is deterministic. `--check-references` additionally verifies that cited
+sources and `file.py::test_name` references exist in the checkout; it makes no content,
+native or passing-test claim. A malformed document, mismatched primary layer, duplicate id,
+unsupported capability row or missing reference fails closed with a field-level error and no
+echoed private value. The report is offline: it reads the two caller-named paths and, only with
+`--check-references`, the cited tracked paths.
