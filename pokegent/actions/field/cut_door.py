@@ -24,7 +24,7 @@ from pokegent.options.models import Legality, Option, Risk
 USE_CUT_DOOR = "field.use_cut_door"
 PC_CUT_DOOR_DONE = "field.cut_door_done"
 TEACH_HM = "field.teach_hm"
-DOTTED_HOLE_MAP = (3, 67)
+DOTTED_HOLE_MAP = (1, 115)  # SixIsland_DottedHole_1F (pret map (1, 115)); (3, 67) does not exist
 
 #: pret ``include/constants/map_groups.h``: SIX_ISLAND_RUIN_VALLEY is map (3, 61)
 RUIN_VALLEY_MAP = (3, 61)
