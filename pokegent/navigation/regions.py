@@ -134,6 +134,93 @@ class RegionGraph:
                     needs,
                     str(trans.get("kind", "transition")),
                 )
+        self._seagallop_ferry_edges()
+
+    # The Seagallop ferry stops are a stable game fact, but the ferry is a scripted warp, so the
+    # ROM static tables never expose it. Without it Kanto and the Sevii archipelago are two
+    # disconnected components: a Kanto reach to a Sevii island (e.g. the Sapphire at Six Island
+    # Dotted Hole) had NO region route, ``serves`` refused every candidate - including the correct
+    # Vermilion-port approach - and the frame degenerated into arbitrary Kanto travel (live
+    # 2026-12-10: fly to PalletTown / CeruleanCity offered as the reach's route step, and
+    # mid-Vermilion emitted no southward route to the dock). Model the ferry so the port approach
+    # is route-provable and an unrelated Kanto interior town is provably NOT serving the reach.
+    SEAGALLOP_FERRY_STOPS: tuple[MapKey, ...] = (
+        (3, 5),   # Kanto: Vermilion City (the harbour the Seagallop boards from)
+        (3, 12),  # One Island
+        (3, 13),  # Two Island
+        (3, 14),  # Three Island
+        (3, 15),  # Four Island
+        (3, 16),  # Five Island
+        (3, 18),  # Six Island
+        (3, 17),  # Seven Island
+        (3, 8),   # Kanto: Cinnabar Island (ferried directly from Vermilion)
+    )
+    _FERRY_SIDE_BRANCHES: tuple[tuple[MapKey, MapKey], ...] = (
+        ((3, 16), (3, 17)),  # Five Island <-> Seven Island
+        ((3, 5), (3, 8)),    # Vermilion <-> Cinnabar Island
+    )
+
+    def _seagallop_ferry_edges(self) -> None:
+        """Add the Seagallop ferry as low-cost edges between the stable island stops.
+
+        The ferry boards at the southern dock of a port town (e.g. Vermilion's dock is region 5),
+        not at the town-centre region, and the coarse map-to-map region graph keeps a town's own
+        regions disconnected. So for each stop we also bridge its other regions to the dock with a
+        cheap walk edge - that is what lets a reach from Kanto (which walks into Vermilion at a
+        northern region) and a mid-city position both route to the dock and then take the ferry.
+        """
+
+        def dock_region(map_key: MapKey) -> int | None:
+            grid = self._grid(map_key)
+            if not grid or not grid[0]:
+                return None
+            bottom = grid[-1][len(grid[0]) // 2]
+            if bottom is not None:
+                return bottom
+            # Some port towns have open sea along their bottom edge; fall back to the town
+            # ground region (min region id) the ferry disembarks onto.
+            return min(
+                (cell for row in grid for cell in row if cell is not None),
+                default=None,
+            )
+
+        def region_ids(map_key: MapKey) -> set[int]:
+            grid = self._grid(map_key)
+            return {cell for row in grid for cell in row if cell is not None}
+
+        stops = [
+            stop for stop in self.SEAGALLOP_FERRY_STOPS if _map_name(stop) in self.maps
+        ]
+        if len(stops) < 2:
+            return
+        for stop in stops:
+            dock = dock_region(stop)
+            if dock is None:
+                continue
+            # Anything inside the port town can walk to the dock to board the ferry.
+            for region in region_ids(stop):
+                if region == dock:
+                    continue
+                self._add(
+                    (stop[0], stop[1], region), (stop[0], stop[1], dock), 1, (), "walk"
+                )
+                self._add(
+                    (stop[0], stop[1], dock), (stop[0], stop[1], region), 1, (), "walk"
+                )
+
+        def node(map_key: MapKey):
+            return (map_key[0], map_key[1], dock_region(map_key))
+
+        pairs: list[tuple[MapKey, MapKey]] = list(zip(stops, stops[1:]))
+        pairs.extend(self._FERRY_SIDE_BRANCHES)
+        for src, dst in pairs:
+            if _map_name(src) not in self.maps or _map_name(dst) not in self.maps:
+                continue
+            s, d = node(src), node(dst)
+            if s[2] is None or d[2] is None:
+                continue
+            self._add(s, d, 2, (), "ferry")
+            self._add(d, s, 2, (), "ferry")
 
     def _add(
         self, src: RegionKey, dest: RegionKey, cost: int, needs: tuple[str, ...], kind: str
