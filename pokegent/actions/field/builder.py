@@ -528,6 +528,9 @@ class FieldBuilder:
         self.item_options = ItemOptionBuilder(item_catalog) if item_catalog is not None else None
         self.navigation = navigation
         self.world = world
+        #: Battle-cut warp whose retry is pending the next field.free build (Refs #653/#654).
+        self._interrupted_attempt: tuple[str, str | None, int | None] | None = None
+        self._approach_retry: tuple[str, str | None] | None = None
 
     # -- entry -------------------------------------------------------------------------------------
 
@@ -556,6 +559,19 @@ class FieldBuilder:
         interrupted = result.interrupted_scene is not None or (
             result.status is ActionStatus.INTERRUPTED
         )
+        self.ledger.clear_interrupted_approach(option_id)
+        if (
+            interrupted
+            and isinstance(result.interrupted_scene, str)
+            and result.interrupted_scene.startswith("battle.")
+            and option.executor_ref == ENTER_WARP
+            and option.facts.get("serves_goal") is not False
+        ):
+            # The next field.free snapshot is the post-battle state.  Recording the retry there
+            # (not from this pre-action snapshot) compares against where the game put the player.
+            self._interrupted_attempt = (
+                option_id, frame.goal_id, frame.goal_revision,
+            )
         # A partial walk toward a boulder can report positional progress without moving it.
         # An eventual boulder move changes the observed geometry and retires the evidence.
         approach_only = (
@@ -572,8 +588,9 @@ class FieldBuilder:
         # its own row, while any other terminal outcome (including a timeout) commits it.  Genuine
         # prior failures, their reason and ``total`` are never rewritten here (review of #653/#654).
         state = snapshot.map
+        cleanup_finalized = False
         if state is not None:
-            self.ledger.finalize_cleanup(
+            cleanup_finalized = self.ledger.finalize_cleanup(
                 self.ledger.key(
                     option_id,
                     (state.identity.group, state.identity.number),
@@ -583,11 +600,16 @@ class FieldBuilder:
                 interrupted=interrupted,
                 clear=clear,
             )
+        # A dropped generator's completed step is not a success of the option: its timeout or
+        # later-tap interruption must leave earlier typed failures in place (review of #653/#654).
+        clear_typed = clear and (
+            not cleanup_finalized or result.status is ActionStatus.APPLIED
+        )
         failed = result.status in (ActionStatus.TIMED_OUT, ActionStatus.UNCERTAIN)
         self.ledger.record_typed_outcome(
             scope, typed_action_key(snapshot, option),
-            result.error_code if failed and not interrupted and not clear else None,
-            clear=clear, window=window,
+            result.error_code if failed and not interrupted and not clear_typed else None,
+            clear=clear_typed, window=window,
         )
 
     def _fly_map(self, ctx: BuildContext) -> FrameDraft:
@@ -713,6 +735,14 @@ class FieldBuilder:
         scope = field_failure_scope(snap, ctx.goal_id, ctx.goal_revision)
         if scope is not None:
             self.ledger.observe_field_scope(scope)
+        request, self._interrupted_attempt = self._interrupted_attempt, None
+        if request is not None:
+            self.ledger.note_interrupted_approach(
+                request[0], snap, request[1], request[2]
+            )
+        self._approach_retry = self.ledger.take_interrupted_approach(
+            snap, ctx.goal_id, ctx.goal_revision
+        )
         if state is None or state.player is None:
             diag = self._diagnostic("map_unreadable", "The map could not be read",
                                     Legality.UNKNOWN, "map_unreadable")  # fmt: skip
@@ -1226,7 +1256,7 @@ class FieldBuilder:
         options = []
         for option in built:
             code = self.ledger.repeated_failure(typed_action_key(snap, option))
-            if code is not None:
+            if code is not None and not self._is_interrupted_approach_retry(option.id):
                 hint = f"The action failed twice for the same target and approach ({code.value})."
                 blocked.append(_unavailable_action(
                     option, "repeated_failure", hint, history_hint=hint, error_code=code.value
@@ -1291,6 +1321,7 @@ class FieldBuilder:
         # objective just completed, or every shore tile is blocked) must still be able to get
         # off the Bicycle: Surf options return nothing while biking (live Four Island deadlock).
         options = bike.ensure_dismount_fallback(options, snap, state)
+        options = self._pin_interrupted_approach(options)
         if navigation_result is not None and navigation_result.unknown_reason is not None:
             options.append(
                 self._diagnostic(
@@ -1369,6 +1400,11 @@ class FieldBuilder:
             ]
         if resolved is not None and resolved.navigation_reason is not None:
             context["blocked_route"] = resolved.navigation_reason
+        if self._approach_retry is not None and self._approach_retry[1] is not None:
+            context["interrupted_approach"] = {
+                "option_id": self._approach_retry[0],
+                "reason": self._approach_retry[1],
+            }
         if p.biking:
             context["mode"] = "biking: mounted; walking macros verify each tile"
         elif p.surfing:
@@ -1874,6 +1910,67 @@ class FieldBuilder:
             for o in options
         ]
         return out if any(o.chooseable for o in out) else options
+
+    def _is_interrupted_approach_retry(self, option_id: str) -> bool:
+        retry = self._approach_retry
+        return retry is not None and retry[0] == option_id and retry[1] is None
+
+    def _pin_interrupted_approach(self, options: list[Option]) -> list[Option]:
+        """Offer the battle-cut objective warp as the next step while its state is unchanged.
+
+        A battle is a handoff, not evidence that the warp's route is gone.  The planner may now
+        prefer a boulder stage from the tile the battle left the player on; the previously proven
+        objective warp stays legal and is re-offered ahead of that stage.  A state change has
+        already consumed the permission and surfaced its reason in the frame context.
+        """
+        retry = self._approach_retry
+        if retry is None or retry[1] is not None:
+            return options
+        option_id = retry[0]
+        target = next((option for option in options if option.id == option_id), None)
+        if target is None or target.executor_ref != ENTER_WARP:
+            return options
+        if target.legality is Legality.UNSUPPORTED:
+            return options
+        restorable = {"route_focus", "local_objective_focus", "alternating_without_progress"}
+        if (
+            target.legality is Legality.UNAVAILABLE
+            and target.facts.get("selection_reason") not in restorable
+        ):
+            return options
+        out: list[Option] = []
+        for option in options:
+            facts = dict(option.facts)
+            if option.id == option_id:
+                for key in (
+                    "reason", "selection_reason", "selection_suppressed", "history_hint",
+                    "objective_relation",
+                ):
+                    facts.pop(key, None)
+                facts.update(
+                    route_step=True,
+                    next_route_step=True,
+                    on_route=True,
+                    serves_goal=True,
+                    route_relation="next route step",
+                    battle_interrupted_retry=True,
+                )
+                legality = (
+                    Legality.CONDITIONAL
+                    if option.legality is Legality.CONDITIONAL
+                    else Legality.LEGAL
+                )
+                out.append(
+                    option.model_copy(update={"legality": legality, "facts": facts})
+                )
+            elif facts.get("route_step") or facts.get("next_route_step"):
+                facts.update(route_step=False, next_route_step=False)
+                if "route_relation" in facts:
+                    facts["route_relation"] = "on route"
+                out.append(option.model_copy(update={"facts": facts}))
+            else:
+                out.append(option)
+        return out
 
     @staticmethod
     def _selection_suppressed(
@@ -3252,7 +3349,18 @@ class FieldBuilder:
         # Special-family field interactions do not share the field macro's ledger.  The runner's
         # bounded recent-failure window is the common demotion source for those options and for
         # field macros whose generator was stopped before its finally block recorded a ledger row.
-        repeated_failure = self.ledger.hidden(key) or recent_failures >= self.ledger.limit
+        retry = self._is_interrupted_approach_retry(target.option_id)
+        repeated_failure = (
+            self.ledger.hidden(key) or recent_failures >= self.ledger.limit
+        ) and not retry
+        if retry:
+            facts["battle_interrupted_retry"] = True
+        elif (
+            self._approach_retry is not None
+            and self._approach_retry[0] == target.option_id
+            and self._approach_retry[1] is not None
+        ):
+            facts["battle_interrupted_blocked"] = self._approach_retry[1]
         if attempt is not None and attempt.total:
             facts["history_hint"] = (
                 f"history: tried this target {attempt.total} time(s) without a verified completion"

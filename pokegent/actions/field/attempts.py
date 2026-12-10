@@ -93,6 +93,57 @@ def field_failure_scope(
     )
 
 
+def _approach_scope(
+    snapshot: StateSnapshot, goal_id: str | None, goal_revision: int | None
+) -> tuple:
+    """Only the evidence a battle must not disturb: map, player tile, Strength and boulders."""
+    state = snapshot.map
+    assert state is not None and state.player is not None
+    p = state.player
+    return (
+        (goal_id, goal_revision),
+        (state.identity.group, state.identity.number, state.identity.layout_id),
+        (p.avatar_x, p.avatar_y, p.elevation, p.surfing, p.biking, p.underwater),
+        state.strength_active,
+        tuple(sorted(
+            (
+                obj.local_id, obj.x, obj.y, obj.elevation,
+                obj.hidden_flag_set, obj.blocks_navigation,
+            )
+            for obj in state.objects
+            if obj.role == "boulder"
+        )),
+        state.grid.blocks,
+    )
+
+
+def _approach_change_reason(
+    pending: InterruptedApproach,
+    snapshot: StateSnapshot,
+    goal_id: str | None,
+    goal_revision: int | None,
+) -> str | None:
+    state = snapshot.map
+    if state is None or state.player is None:
+        return "map_unreadable"
+    now = _approach_scope(snapshot, goal_id, goal_revision)
+    old = pending.scope
+    if now[0] != old[0]:
+        return "objective_changed"
+    if now[1] != old[1] or now[5] != old[5]:
+        return "map_changed"
+    if now[2] != old[2]:
+        return "player_moved"
+    if now[3] != old[3]:
+        return "strength_changed"
+    if now[4] != old[4]:
+        return "boulders_moved"
+    p = state.player
+    if (p.avatar_x, p.avatar_y) != pending.player:
+        return "player_moved"
+    return None
+
+
 def typed_action_key(snapshot: StateSnapshot, option: Option) -> TypedActionKey:
     """Distinguish a changed target or approach from a shorter walk to the same stand tile."""
     state = snapshot.map
@@ -135,6 +186,23 @@ class PendingCleanup:
     reason: str
 
 
+@dataclass(frozen=True)
+class InterruptedApproach:
+    """The objective warp that a battle cut off, scoped to the state it was offered in.
+
+    A battle handoff is not failure evidence.  If the player and the boulders are still where
+    the game put them when control returned to the field, the same warp can be offered again
+    without weakening the bounded failure ledger.  Any changed evidence turns the retry into an
+    explicit reason instead (Refs #653/#654).
+    """
+
+    option_id: str
+    goal_id: str | None
+    goal_revision: int | None
+    scope: tuple
+    player: tuple[int, int]
+
+
 @dataclass
 class AttemptLedger:
     limit: int = 3
@@ -156,6 +224,8 @@ class AttemptLedger:
     #: transient: a terminal result always finalizes or discards its own row, and the rows are not
     #: durable failure evidence until then, so they are not serialized.
     _cleanup_rows: dict[CleanupKey, PendingCleanup] = field(default_factory=dict, init=False)
+    #: Transient retry permission for a battle-interrupted objective warp; not durable evidence.
+    _interrupted_approach: InterruptedApproach | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
         if self.limit < 1:
@@ -211,6 +281,48 @@ class AttemptLedger:
             return True
         self.record_failure(key, pending.reason)
         return True
+
+    def note_interrupted_approach(
+        self,
+        option_id: str,
+        snapshot: StateSnapshot,
+        goal_id: str | None,
+        goal_revision: int | None,
+    ) -> None:
+        """Remember a battle-cut objective warp at the field state control returned in."""
+        state = snapshot.map
+        if state is None or state.player is None:
+            return
+        p = state.player
+        self._interrupted_approach = InterruptedApproach(
+            option_id=option_id,
+            goal_id=goal_id,
+            goal_revision=goal_revision,
+            scope=_approach_scope(snapshot, goal_id, goal_revision),
+            player=(p.avatar_x, p.avatar_y),
+        )
+
+    def take_interrupted_approach(
+        self, snapshot: StateSnapshot, goal_id: str | None, goal_revision: int | None
+    ) -> tuple[str, str | None] | None:
+        """``(option id, None)`` while the state is unchanged, else ``(option id, reason)``.
+
+        A changed player tile, boulder, map or objective consumes the permission and exposes why
+        the warp is not being re-offered; an unchanged state keeps it for the next decision.
+        """
+        pending = self._interrupted_approach
+        if pending is None:
+            return None
+        reason = _approach_change_reason(pending, snapshot, goal_id, goal_revision)
+        if reason is None:
+            return pending.option_id, None
+        self._interrupted_approach = None
+        return pending.option_id, reason
+
+    def clear_interrupted_approach(self, option_id: str | None = None) -> None:
+        pending = self._interrupted_approach
+        if pending is not None and (option_id is None or pending.option_id == option_id):
+            self._interrupted_approach = None
 
     def record_success(self, key: LedgerKey) -> None:
         self.entries.pop(key, None)
@@ -305,6 +417,7 @@ class AttemptLedger:
         self.pending_obstacles.clear()
         self._typed_failures.clear()
         self._cleanup_rows.clear()
+        self._interrupted_approach = None
 
     # -- persistence --------------------------------------------------------------------------
     def to_dict(self) -> dict:
