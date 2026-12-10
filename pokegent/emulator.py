@@ -1304,6 +1304,28 @@ class ScreenRead:
 
 
 @dataclass(frozen=True)
+class PairedCapture:
+    """One RAM snapshot and one framebuffer copy taken at the SAME actor read boundary.
+
+    Both halves come from a single queued read, so they carry the backend's frame counter and
+    load epoch for one instant: no gameplay input, no frame advance and no second writer. A
+    backend that cannot hand out both at one boundary is reported by omitting the pair entirely
+    (see :meth:`EmulatorActor.paired_read_screen`); identity is never invented here.
+    """
+
+    snapshot: AtomicSnapshot  # RAM + counters at the boundary
+    screen: ScreenRead  # framebuffer from that same boundary
+
+    @property
+    def frame(self) -> int:
+        return self.screen.frame
+
+    @property
+    def load_epoch(self) -> int:
+        return self.screen.load_epoch
+
+
+@dataclass(frozen=True)
 class StateFileInfo:
     path: str
     size: int
@@ -1636,6 +1658,39 @@ class EmulatorActor:
 
         return self._await(self._clock.submit_read(grab), self.call_timeout_s)
 
+    def paired_read_screen(self) -> Optional[PairedCapture]:
+        """One RAM snapshot and one framebuffer copy from the same read boundary, or ``None``.
+
+        This is the optional image-evidence seam: a single queued read on the emulator thread
+        (ahead of any queued input), so fetching it advances nothing and cannot become a second
+        writer. ``None`` means the backend gave no coherent pair -- it cannot answer, it raised, or
+        the two halves came from different frames or restores. Identity is then unknown, never
+        guessed.
+        """
+        self._check_alive()
+        if not callable(getattr(self._backend, "get_screen", None)):
+            return None
+
+        def grab(emu: Emulator) -> Optional[PairedCapture]:
+            frame = getattr(emu, "frame_count", None)
+            epoch = getattr(emu, "load_epoch", None)
+            if type(frame) is not int or type(epoch) is not int:
+                return None
+            screen = ScreenRead(frame, epoch, emu.get_screen())
+            if screen.frame != frame or screen.load_epoch != epoch:
+                return None  # the backend did not answer for this instant: no pair, no identity
+            snapshot = self._snapshot_now(emu)
+            if snapshot.frame != screen.frame or snapshot.load_epoch != screen.load_epoch:
+                return None
+            return PairedCapture(snapshot=snapshot, screen=screen)
+
+        try:
+            return self._await(self._clock.submit_read(grab), self.call_timeout_s)
+        except (EmulatorError, MemoryAccessError, ActorStopped):
+            # An unsupported or failing backend is unknown evidence, not a failure a caller must
+            # retry: the pair is reported as unavailable.
+            return None
+
     def attach_audio_sink(self, sink: Optional[Callable[[bytes], None]]) -> None:
         """Install an optional non-blocking audio observer on the emu thread."""
         self._check_alive()
@@ -1754,6 +1809,9 @@ class ReadOnlyEmulatorView:
 
     def read_screen(self) -> ScreenRead:
         return self._actor.read_screen()
+
+    def paired_read_screen(self) -> Optional[PairedCapture]:
+        return self._actor.paired_read_screen()
 
     @property
     def frames_run(self) -> int:
