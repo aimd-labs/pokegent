@@ -1,0 +1,463 @@
+"""Synthetic regression control for the optional visual diagnosis slice (#620).
+
+No ROM, save, network, provider or real game data: a plain ``ExternalDecider`` bridge and
+in-memory PNG bytes only.
+"""
+
+from __future__ import annotations
+
+import io
+import threading
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+
+from addons.system_one.hybrid import HybridDecider
+from pokegent.capture_evidence import bind_evidence, encode_png
+from pokegent.events import EventType
+from pokegent.options.models import (
+    AgentHandoffTimeout,
+    ChoiceResult,
+    DecisionFrame,
+    Legality,
+    Option,
+)
+from pokegent.server import ExternalDecider
+from pokegent.user_config import load_user_config
+from pokegent.visual_diagnosis import (
+    SCHEMA_ADVISORY,
+    SCHEMA_REQUEST,
+    DiagnosisRejected,
+    assess_advisory,
+    build_diagnosis_request,
+    diagnosis_triggers,
+    validate_advisory,
+)
+
+
+def _png_bytes() -> bytes:
+    image = Image.new("RGB", (240, 160), (10, 200, 30))
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+    return out.getvalue()
+
+
+def _frame() -> DecisionFrame:
+    return DecisionFrame(
+        decision_id="dec-diag-1",
+        run_id="run-diag",
+        snapshot_seq=7,
+        scene_id="scene.unknown",
+        scene_confidence=0.0,
+        state_fingerprint="sha256:" + "a" * 64,
+    )
+
+
+def _identity(frame: DecisionFrame) -> dict:
+    return {
+        "decision_id": frame.decision_id,
+        "run_id": frame.run_id,
+        "snapshot_seq": frame.snapshot_seq,
+        "restore_epoch": 0,
+        "state_fingerprint": frame.state_fingerprint,
+    }
+
+
+def _bound(frame: DecisionFrame):
+    import time
+
+    png = encode_png(_png_bytes())
+    assert png is not None
+    now = time.monotonic()
+    pair = SimpleNamespace(
+        screen=SimpleNamespace(image=png, frame=7, load_epoch=0),
+        snapshot=SimpleNamespace(frame=7, load_epoch=0, taken_at=now),
+    )
+    return bind_evidence(pair, **_identity(frame))
+
+
+def _bridge(**overrides):
+    decider = ExternalDecider.__new__(ExternalDecider)
+    decider._condition = threading.Condition()
+    decider._frame = None
+    decider._status = "running"
+    decider._stop_reason = None
+    decider._autoplay = False
+    decider._stop_requested = threading.Event()
+    decider._sequence = 0
+    decider._capture_identity = None
+    decider._capture_source = None
+    decider._choice = None
+    decider._stale_decision = False
+    decider._interrupt_requested = threading.Event()
+    decider._macro_running = False
+    decider._interruptible_wait = False
+    decider._decision_valid = None
+    decider._pending_frame_refresh = None
+    decider._objective_store = None
+    decider._objective_status = None
+    decider._objective_status_cache = {}
+    decider._objective_status_refreshing = False
+    decider._agent_request_observer = None
+    decider._diagnosis_observer = None
+    decider._diagnosis_request = None
+    decider._diagnosis_advisory = None
+    decider._feedback = None
+    decider._actions_since_decision = []
+    decider._agent_choice_pending = False
+    decider._has_external_decision = False
+    decider._outcome = None
+    decider._decided_frame = None
+    decider._planning_lock = threading.RLock()
+    decider.frame_wait_timeout = 0.0
+    decider.timeout = 300.0
+    for key, value in overrides.items():
+        setattr(decider, key, value)
+    return decider
+
+
+def _advisory(frame: DecisionFrame, request, **fields):
+    return {
+        "schema": SCHEMA_ADVISORY,
+        "decision_id": frame.decision_id,
+        "frame_id": request["frame_id"],
+        "claims": [],
+        "follow_ups": [],
+        "abstained": False,
+        **fields,
+    }
+
+
+def test_diagnosis_trigger_vocabulary_is_bounded():
+    assert diagnosis_triggers(scene_id="scene.unknown") == "unknown_scene"
+    assert diagnosis_triggers(escalation_reason="no_progress") == "bounded_no_progress"
+    assert diagnosis_triggers(escalation_reason="repeated_option") == (
+        "absent_expected_options"
+    )
+    assert diagnosis_triggers(escalation_reason="low_confidence") is None
+    with pytest.raises(ValueError):
+        build_diagnosis_request(frame=_frame(), trigger="not_a_trigger")
+
+
+def test_request_is_advisory_only_and_carries_no_pixels():
+    frame = _frame()
+    request = build_diagnosis_request(frame=frame, trigger="unknown_scene")
+    assert request["schema"] == SCHEMA_REQUEST
+    assert request["decision_id"] == "dec-diag-1"
+    assert request["image_evidence"] is None
+    # The request references the existing screenshot endpoint; it never embeds image bytes.
+    assert request["screenshot_endpoint"] == "/screenshot"
+
+
+def test_claims_without_bound_evidence_are_refused():
+    frame = _frame()
+    request = build_diagnosis_request(frame=frame, trigger="unknown_scene")
+    advisory = _advisory(frame, request, claims=[{"kind": "scene", "label": "menu.main"}])
+    with pytest.raises(DiagnosisRejected) as refused:
+        assess_advisory(advisory, request=request, evidence=None)
+    assert refused.value.status == 409
+
+
+def test_fresh_bound_evidence_corroborates_a_bounded_claim():
+    frame = _frame()
+    evidence = _bound(frame)
+    request = build_diagnosis_request(
+        frame=frame, trigger="unknown_scene", evidence_summary=evidence.public()
+    )
+    advisory = _advisory(
+        frame,
+        request,
+        claims=[{"kind": "scene", "label": "menu.main", "confidence": 0.9}],
+        follow_ups=[{"kind": "reobserve"}],
+    )
+    record = assess_advisory(advisory, request=request, evidence=evidence)
+    assert record["advisory_only"] is True
+    assert record["verification"] == "corroborated"
+    assert record["claims"][0]["verification"] == "corroborated"
+    assert record["evidence_digest"] == evidence.png_sha256()
+    # The record never carries an executable choice or an action id.
+    assert "choice" not in record and "option_id" not in record
+
+
+def test_expired_evidence_is_refused_even_when_the_request_advertised_it():
+    frame = _frame()
+    evidence = _bound(frame)
+    request = build_diagnosis_request(
+        frame=frame, trigger="unknown_scene", evidence_summary=evidence.public()
+    )
+    advisory = _advisory(frame, request, claims=[{"kind": "scene", "label": "menu.main"}])
+    # A record whose pixels are gone is no longer usable; the answer must be refused with 409,
+    # never accepted on the strength of the request's frozen summary.
+    expired = type(evidence)(**{**evidence.__dict__, "png": None})
+    assert expired.usable() is False
+    with pytest.raises(DiagnosisRejected) as refused:
+        assess_advisory(advisory, request=request, evidence=expired)
+    assert refused.value.status == 409
+
+
+def test_validate_advisory_rejects_unknown_kinds_and_contradictions():
+    base = {
+        "schema": SCHEMA_ADVISORY,
+        "decision_id": "dec-diag-1",
+        "frame_id": "external-1",
+    }
+    with pytest.raises(DiagnosisRejected):
+        validate_advisory({**base, "claims": [{"kind": "teleport", "label": "x"}]})
+    with pytest.raises(DiagnosisRejected):
+        validate_advisory({**base, "claims": [{"kind": "scene", "label": "menu." + "a" * 80}]})
+    with pytest.raises(DiagnosisRejected):
+        validate_advisory(
+            {**base, "claims": [{"kind": "scene", "label": "x"}], "abstained": True}
+        )
+    # A plain abstention is valid and needs no evidence.
+    abstain = validate_advisory({**base, "abstained": True})
+    assert abstain["abstained"] is True
+
+
+def test_diagnose_accepts_an_abstention_and_never_sets_a_choice():
+    seen: list[dict] = []
+    decider = _bridge(
+        _diagnosis_observer=seen.append,
+        _diagnosis_request={
+            "schema": SCHEMA_REQUEST,
+            "decision_id": "dec-diag-1",
+            "frame_id": "external-1",
+            "trigger": "unknown_scene",
+        },
+    )
+    code, result = decider.diagnose(
+        {
+            "schema": SCHEMA_ADVISORY,
+            "decision_id": "dec-diag-1",
+            "frame_id": "external-1",
+            "claims": [],
+            "follow_ups": [],
+            "abstained": True,
+        }
+    )
+    assert code == 200
+    assert result["accepted"] is True and result["advisory_only"] is True
+    # An advisory answer never sets a choice: the bridge still has no choice queued.
+    with decider._condition:
+        assert decider._choice is None
+    assert decider._diagnosis_advisory == result["diagnosis"]
+
+
+def test_diagnose_refuses_without_a_pending_request():
+    decider = _bridge()
+    code, result = decider.diagnose(
+        {
+            "schema": SCHEMA_ADVISORY,
+            "decision_id": "dec-diag-1",
+            "frame_id": "external-1",
+            "abstained": True,
+        }
+    )
+    assert code == 409
+    assert result == {"accepted": False, "error": "no diagnosis request is pending"}
+
+# -- hybrid decider integration (synthetic bridge; no provider, no sockets, no game) --------------
+
+
+class _OfferBridge:
+    """Stand in for the external transport; records what each offer carries."""
+
+    port = 19760
+
+    def __init__(self, *, expire=False):
+        self.expire = expire
+        self.offers = []
+        self.observers = []
+
+    def bind_agent_request(self, callback):
+        self.callback = callback
+
+    def bind_diagnosis_observer(self, callback):
+        self.observers.append(callback)
+
+    def bind_pending_frame(self, refresh):
+        pass
+
+    def bind_decision_valid(self, valid):
+        pass
+
+    def discard_stale_decision(self):
+        pass
+
+    def offer(self, offered, **kwargs):
+        self.offers.append((offered, kwargs))
+        if self.expire:
+            raise AgentHandoffTimeout("external choice timed out")
+        return ChoiceResult(
+            option_id="walk", provider_id="agent", decision_id=offered.decision_id
+        )
+
+
+def _options_frame():
+    return DecisionFrame(
+        decision_id="dec-h-1",
+        run_id="run-h",
+        snapshot_seq=3,
+        scene_id="field.free",
+        scene_confidence=1.0,
+        state_fingerprint="sha256:" + "b" * 64,
+        options=(
+            Option(id="walk", label="walk", legality=Legality.LEGAL, executor_ref="test.walk"),
+        ),
+    )
+
+
+def _hybrid(monkeypatch, *, bridge=None, events=None, **settings):
+    bridge = bridge if bridge is not None else _OfferBridge()
+    monkeypatch.setattr("addons.system_one.hybrid.ExternalDecider", lambda *a, **k: bridge)
+    system1 = SimpleNamespace(
+        decide=lambda _frame: ChoiceResult(
+            option_id="sign", confidence=0.1, provider_id="system1", model_id="model-x"
+        )
+    )
+    decider = HybridDecider(
+        system1, port=19760, external_timeout=1, events=events, **settings
+    )
+    return decider, bridge
+
+
+def test_visual_diagnosis_is_default_off_and_strictly_configured(tmp_path):
+    config = tmp_path / "config.yaml"
+    config.write_text("decider: hybrid\n")
+    loaded = load_user_config(str(config))
+    assert loaded["hybrid"]["visual_diagnosis"] is False
+    config.write_text("decider: agent\nhybrid:\n  visual_diagnosis: true\n")
+    with pytest.raises(ValueError, match="hybrid.visual_diagnosis requires decider hybrid"):
+        load_user_config(str(config))
+    config.write_text("decider: hybrid\nhybrid:\n  visual_diagnosis: maybe\n")
+    with pytest.raises(ValueError, match="hybrid.visual_diagnosis must be a boolean"):
+        load_user_config(str(config))
+
+
+def test_off_by_default_the_offer_carries_no_diagnosis(monkeypatch):
+    decider, bridge = _hybrid(monkeypatch)
+    result = decider.decide(_options_frame())
+    assert result.option_id == "walk"
+    assert len(bridge.offers) == 1
+    assert "diagnosis" not in bridge.offers[0][1]
+
+
+def test_unknown_scene_handoff_requests_a_bounded_diagnosis(monkeypatch):
+    decider, bridge = _hybrid(monkeypatch, visual_diagnosis=True)
+    frame = _options_frame()
+    frame = frame.model_copy(update={"scene_id": "scene.unknown"})
+    result = decider.decide(frame)
+    assert result.option_id == "walk"
+    offered, kwargs = bridge.offers[0]
+    request = kwargs["diagnosis"]
+    assert request["schema"] == SCHEMA_REQUEST
+    assert request["trigger"] == "unknown_scene"
+    # The request is advisory: no pixels, no choice, no legality change.
+    assert request["image_evidence"] is None
+    assert "option_id" not in request and "choice" not in request
+    assert offered.scene_id == "scene.unknown"
+
+
+def test_no_progress_recovery_requests_a_diagnosis_only_when_enabled(monkeypatch):
+    decider, bridge = _hybrid(monkeypatch, visual_diagnosis=True)
+    assert decider.request_no_progress_recovery() is True
+    decider.decide(_options_frame())
+    assert bridge.offers[0][1]["diagnosis"]["trigger"] == "bounded_no_progress"
+
+    decider2, bridge2 = _hybrid(monkeypatch)
+    decider2.request_no_progress_recovery()
+    decider2.decide(_options_frame())
+    assert "diagnosis" not in bridge2.offers[0][1]
+
+
+def test_diagnosis_trigger_vocabulary_maps_hybrid_escalation_reasons():
+    assert diagnosis_triggers(escalation_reason="stuck") == "bounded_no_progress"
+    assert diagnosis_triggers(escalation_reason="repeated_option") == (
+        "absent_expected_options"
+    )
+    assert diagnosis_triggers(force_agent=True) == "disagreement"
+    assert diagnosis_triggers(escalation_reason="low_confidence") is None
+
+
+def test_diagnosis_events_are_emitted_only_when_observed(monkeypatch):
+    from pokegent.events import MemoryEventLog
+
+    events = MemoryEventLog(run_id="run-h")
+    decider, bridge = _hybrid(monkeypatch, events=events, visual_diagnosis=True)
+    frame = _options_frame().model_copy(update={"scene_id": "scene.unknown"})
+    decider.decide(frame)
+    # The observer is bound; simulate the server publishing the request through it.
+    assert bridge.observers, "the hybrid must bind a diagnosis observer when enabled"
+    bridge.observers[0](
+        {
+            "schema": SCHEMA_REQUEST,
+            "decision_id": "dec-h-1",
+            "frame_id": "external-1",
+            "scene_id": "scene.unknown",
+            "trigger": "unknown_scene",
+        }
+    )
+    types = [event.type for event in events.events]
+    assert EventType.DIAGNOSIS_REQUESTED in types
+
+
+# -- the loopback /diagnose endpoint (handler driven in-process; no sockets) ---------------------
+
+
+def _post_request(instance, replies, body, *, path="/diagnose", host="127.0.0.1:19770"):
+    import json
+
+    payload = json.dumps(body).encode("utf-8")
+
+    class Request(SimpleNamespace):
+        def _authorized(self) -> bool:
+            return host == "127.0.0.1:19770"
+
+        def _read_json_body(self, max_bytes=None):
+            if max_bytes is not None and len(payload) > max_bytes:
+                raise OverflowError("request body is too large")
+            return json.loads(payload)
+
+    request = Request(
+        path=path,
+        headers={"Host": host, "Content-Type": "application/json"},
+        _send=lambda code, value: replies.append((code, value)),
+    )
+    instance._handler().do_POST(request)
+    return replies
+
+
+def test_diagnose_route_accepts_an_abstention_and_refuses_a_stale_identity():
+    decider = _bridge(
+        _diagnosis_request={
+            "schema": SCHEMA_REQUEST,
+            "decision_id": "dec-diag-1",
+            "frame_id": "external-1",
+            "trigger": "unknown_scene",
+        }
+    )
+    replies: list = []
+    _post_request(decider, replies, {
+        "schema": SCHEMA_ADVISORY,
+        "decision_id": "dec-diag-1",
+        "frame_id": "external-1",
+        "claims": [],
+        "follow_ups": [],
+        "abstained": True,
+    })
+    assert replies[0][0] == 200
+    assert replies[0][1]["accepted"] is True
+    # A stale identity is refused without ever setting a choice.
+    stale: list = []
+    _post_request(decider, stale, {
+        "schema": SCHEMA_ADVISORY,
+        "decision_id": "dec-diag-1",
+        "frame_id": "external-999",
+        "claims": [],
+        "follow_ups": [],
+        "abstained": True,
+    })
+    assert stale[0][0] == 409
+    with decider._condition:
+        assert decider._choice is None

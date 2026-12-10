@@ -60,6 +60,28 @@ the outcome. Unsafe or unknown legality fails closed. Some unknown scenes in hyb
 mode have a bounded conservative primitive window; it does not grant arbitrary input.
 See [runtime contracts](../contracts.md) and [bridge details](../server.md).
 
+## Optional visual diagnosis (hybrid agent handoff)
+
+If your agent is handling an escalated hybrid frame and wants an optional visual second opinion,
+enable `hybrid.visual_diagnosis: true`. It is default-off and requires `decider: hybrid` plus a
+configured System One provider. It is not needed for text-only agent mode and does not change the
+offered action set or legality.
+
+On an unknown-scene, bounded no-progress, repeated-option, or disagreement handoff, the served
+frame may include a top-level `diagnosis` request with the decision/frame identity, trigger,
+compact recent feedback, unavailable-option reasons, and a reference to the existing screenshot
+endpoint. Pixels are not sent on ordinary decisions. If a decision-bound image record is
+available, the request identifies its digest and binding; a fresh `/screenshot` is only a
+request-time observation.
+
+Answer with one `POST /diagnose` object that echoes the served identity, abstains or states
+bounded `scene`/`object`/`dialog`/`menu` claims, and optionally asks to reobserve, replan or name a
+missing semantic action. The answer is advisory only: it cannot authorize a choice, prove a
+hidden flag, change legality, write RAM, or create a new action id. Stale or mismatched evidence
+is refused (HTTP 409/400), and the agent still chooses from the frame normally. See
+[optional visual diagnosis](../visual-diagnosis.md) for the request and response schema and the
+deterministic fallback rules.
+
 ## OpenAI-compatible System One model
 
 Create a private YAML file with this user configuration, replacing the endpoint
