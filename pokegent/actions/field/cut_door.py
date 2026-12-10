@@ -96,7 +96,9 @@ def serves_objective(objective: Objective | ResolvedObjective | None) -> bool:
     if isinstance(objective, ResolvedObjective):
         return bool(
             objective.navigation_reason is None and objective.objective.kind == "reach"
-            and objective.target.map_key == DOTTED_HOLE_MAP
+            and objective.objective.target.map is not None
+            and normalize_map_name(objective.objective.target.map)
+            == "sixislanddottedhole1f"
         )
     return bool(
         objective is not None and objective.kind == "reach" and objective.target.map
