@@ -28,6 +28,7 @@
     "preparation",
     "seed_lineage",
     "objective_id",
+    "gate",
     "required_probes",
     "budgets",
     "provider_ids",
@@ -37,7 +38,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "pokegent-evaluation/1"
+      "const": "pokegent-evaluation/2"
     },
     "attempt_id": {
       "type": "string",
@@ -198,6 +199,14 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 128
+    },
+    "gate": {
+      "enum": [
+        "main_story",
+        "postgame",
+        "general_exploration",
+        "supported_action_coverage"
+      ]
     },
     "required_probes": {
       "type": "array",

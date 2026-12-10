@@ -45,7 +45,7 @@ def test_validate_off_keeps_legacy_partial_projection(tmp_path):
     path = saved(tmp_path, "legacy.json", document(status="completed"))
     off = build_report([path], cohort_id="c", enabled=True, validate_manifests=False)
     assert off == build_report([path], cohort_id="c", enabled=True)
-    assert off["counts"]["completed"] == 1
+    assert off["row_counts"]["completed"] == 1
 
 
 def test_valid_manifest_matches_legacy_output(tmp_path):

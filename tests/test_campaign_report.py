@@ -43,14 +43,17 @@ def test_example_files_follow_the_started_denominator(tmp_path):
     planned = written(tmp_path / "planned.json", document(
         attempt_id="planned", status="planned"))
     report = build_report([completed, invalid, planned], cohort_id="cohort-1", enabled=True)
-    assert report["counts"] == {
+    assert report["row_counts"] == {
         "supplied": 3, "planned": 1, "started": 2, "completed": 1, "failed": 0,
         "timed_out": 0, "censored": 0, "infrastructure_invalid": 1, "assisted": 0,
         "reported_unassisted_completed": 1,
     }
-    assert report["reported_unassisted_completion_rate"] == 0.5
-    assert report["cohorts"][0]["infrastructure_invalid"] == 1
-    assert report["cohorts"][0]["reported_unassisted_completion_rate"] == 0.5
+    assert report["physical_attempts"] == 3
+    assert report["gates"]["main_story"]["reported_unassisted_completion_rate"] == 0.5
+    assert report["cohorts"][0]["gates"]["main_story"][
+        "infrastructure_invalid"] == 1
+    assert report["cohorts"][0]["gates"]["main_story"][
+        "reported_unassisted_completion_rate"] == 0.5
 
 
 def test_repeated_segment_of_one_attempt_is_refused(tmp_path):
@@ -64,7 +67,7 @@ def test_repeated_segment_of_one_attempt_is_refused(tmp_path):
     (b"{not json " + SENTINEL.encode(), "JSON"),
     (b"\xff\xfe" + SENTINEL.encode(), "UTF-8"),
     (json.dumps([SENTINEL]).encode(), "manifest"),
-    (json.dumps(document(schema_version="pokegent-evaluation/2")).encode(), "schema_version"),
+    (json.dumps(document(schema_version="pokegent-evaluation/1")).encode(), "schema_version"),
     (json.dumps({key: value for key, value in document().items()
                  if key != "campaign_id"}).encode(), "campaign_id"),
 ])
@@ -119,7 +122,7 @@ def test_main_enabled_prints_one_sorted_json_report(tmp_path, capsys):
     report = json.loads(captured.out)
     assert captured.err == ""
     assert captured.out.strip() == json.dumps(report, sort_keys=True)
-    assert report["enabled"] is True and report["counts"]["started"] == 1
+    assert report["enabled"] is True and report["row_counts"]["started"] == 1
 
 
 def test_main_default_off_ignores_missing_paths(capsys):
