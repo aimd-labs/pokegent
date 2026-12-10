@@ -85,8 +85,10 @@ python tools/capability_baseline.py docs/capabilities/failure-scenarios.yaml \
 ```
 
 The JSON output is deterministic. `--check-references` additionally verifies that cited
-sources and `file.py::test_name` references exist in the checkout; it makes no content,
-native or passing-test claim. A malformed document, mismatched primary layer, duplicate id,
+sources and `file.py::test_name` references exist in a clean exported copy of the tracked HEAD
+tree (`git archive`; symlinks are rejected before reading, and the test name must be an AST
+`def`), and it makes no content, native or passing-test claim. A malformed document, mismatched
+primary layer, duplicate id,
 unsupported capability row or missing reference fails closed with a field-level error and no
 echoed private value. The report is offline: it reads the two caller-named paths and, only with
-`--check-references`, the cited tracked paths.
+`--check-references`, the cited tracked paths inside that export.

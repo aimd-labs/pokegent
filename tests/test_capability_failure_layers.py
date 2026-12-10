@@ -9,6 +9,7 @@ silently drift from the code that classifies it.
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -428,6 +429,7 @@ def test_reference_check_is_opt_in_and_counts_tracked_evidence(capsys):
     checks = report["reference_checks"]
     assert checks["scenario_references"] >= 1
     assert checks["capability_references"] >= 1
+    assert "tracked HEAD tree only" in checks["scope"]
     assert "not content or native proof" in checks["scope"]
     assert main(
         [str(INVENTORY), "--capabilities", str(COMPATIBILITY), "--check-references"]
@@ -473,6 +475,159 @@ def test_reference_check_refuses_uncheckable_capability_evidence(mutation, messa
             check_references=True,
             reference_root=ROOT,
         )
+
+
+def _scenario_reference_document() -> dict:
+    """A minimal synthetic success scenario whose only cited evidence is a test reference."""
+    return {
+        "schema_version": 1,
+        "baseline_commit": "0" * 40,
+        "scenarios": [
+            {
+                "id": "synthetic.reference_control",
+                "title": "Synthetic control for the tracked-tree reference boundary",
+                "outcome": "success",
+                "capability_ids": ["synthetic.control"],
+                "primary_layer": "none",
+                "signals": {
+                    "observation_valid": True,
+                    "scene_recognized": True,
+                    "expected_legal": True,
+                    "offered": True,
+                    "selected_option_id": "walk",
+                    "expected_option_id": "walk",
+                    "status": "applied",
+                    "verified_outcome": True,
+                    "expected_state_observed": True,
+                    "stale": False,
+                },
+                "evidence": [
+                    {
+                        "kind": "synthetic",
+                        "tests": ["tests/fake_control.py::test_control_defined"],
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def _run_reference_check(root: Path, tests: list[str]) -> None:
+    """Run one reference check against ``root``; raises :class:`ReportError` when refused."""
+    document = _scenario_reference_document()
+    document["scenarios"][0]["evidence"][0]["tests"] = tests
+    build_report(
+        document,
+        yaml.safe_load('{"schema_version": 1, "capabilities": {}}'),
+        check_references=True,
+        reference_root=root,
+    )
+
+
+def _init_repository(path: Path) -> None:
+    subprocess.run(
+        ["git", "init", "-q", str(path)], check=True, capture_output=True
+    )
+    subprocess.run(
+        ["git", "-C", str(path), "config", "user.email", "control@example.invalid"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(path), "config", "user.name", "Control"],
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_reference_check_accepts_a_real_tracked_test_definition(tmp_path):
+    _init_repository(tmp_path)
+    tracked = tmp_path / "tests"
+    tracked.mkdir()
+    (tracked / "fake_control.py").write_text(
+        "async def test_control_defined():\n    assert True\n", encoding="utf-8"
+    )
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", "tests/fake_control.py"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "commit", "-qm", "control fixture"],
+        check=True,
+        capture_output=True,
+    )
+    _run_reference_check(tmp_path, ["tests/fake_control.py::test_control_defined"])
+
+
+def test_reference_check_refuses_an_untracked_local_file(tmp_path):
+    _init_repository(tmp_path)
+    target = tmp_path / "tests"
+    target.mkdir()
+    # Present in the working tree but never committed, so the tracked-tree export lacks it.
+    (target / "fake_control.py").write_text(
+        "def test_control_defined():\n    assert True\n", encoding="utf-8"
+    )
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "commit", "--allow-empty", "-m", "empty control"],
+        check=True,
+        capture_output=True,
+    )
+    with pytest.raises(ReportError, match="missing evidence test"):
+        _run_reference_check(tmp_path, ["tests/fake_control.py"])
+
+
+def test_reference_check_refuses_an_outside_root_symlink(tmp_path):
+    _init_repository(tmp_path)
+    outside = tmp_path.parent / "outside_control_target.py"
+    outside.write_text("def test_control_defined():\n    assert True\n", encoding="utf-8")
+    tracked = tmp_path / "tests"
+    tracked.mkdir()
+    (tracked / "escape.py").symlink_to("../outside_control_target.py")
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", "tests/escape.py"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "commit", "-qm", "symlink control"],
+        check=True,
+        capture_output=True,
+    )
+    with pytest.raises(ReportError, match="symlinked evidence test"):
+        _run_reference_check(tmp_path, ["tests/escape.py"])
+
+
+def test_reference_check_refuses_a_string_only_fake_test_definition(tmp_path):
+    _init_repository(tmp_path)
+    tracked = tmp_path / "tests"
+    tracked.mkdir()
+    (tracked / "fake_control.py").write_text(
+        'TEXT = """\ndef test_control_defined():\n    pass\n"""\n', encoding="utf-8"
+    )
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "add", "tests/fake_control.py"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "commit", "-qm", "string-only control"],
+        check=True,
+        capture_output=True,
+    )
+    with pytest.raises(ReportError, match="missing evidence test"):
+        _run_reference_check(
+            tmp_path, ["tests/fake_control.py::test_control_defined"]
+        )
+
+
+def test_reference_check_refuses_a_root_that_is_not_a_git_tree(tmp_path):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "fake_control.py").write_text(
+        "def test_control_defined():\n    assert True\n", encoding="utf-8"
+    )
+    with pytest.raises(ReportError, match="not a git repository"):
+        _run_reference_check(tmp_path, ["tests/fake_control.py"])
 
 
 def test_capability_report_separates_status_from_native_verification():

@@ -48,8 +48,12 @@ admin policy, and it is not merge authorization.
 ## 4. Recompute and reference-check compatibility evidence
 `tools/capability_baseline.py` derives the failure baseline and capability summary
 from the two tracked documents. Add `--check-references` to verify that every
-cited source and test path exists and that a named `file.py::test_name` is defined
-in that file:
+cited source and test path exists in a clean exported copy of the tracked HEAD tree
+(`git archive --format=tar HEAD`, extracted without following symlinks) and that a
+named `file.py::test_name` is an actual `def`/`async def` in that exported file,
+checked with the Python AST rather than a text pattern. Untracked local files,
+references that resolve outside the export, symlinked references and test names that
+only appear inside a string all fail closed:
 
 ```sh
 python tools/capability_baseline.py docs/capabilities/failure-scenarios.yaml \
@@ -60,10 +64,13 @@ python tools/capability_baseline.py docs/capabilities/failure-scenarios.yaml \
 
 The JSON output is deterministic and includes `reference_checks` counts. A
 missing path, an unreadable test file, an undefined test name, an unknown evidence
-definition or a malformed document exits 1; without `--check-references` the tool
-does not read any other path. Path presence is not content review, native
-verification or proof that a test passes. `native_verified` remains independent
-of implementation status, so a supported capability is not thereby a native one.
+definition, a reference root that is not a git repository or a malformed document
+exits 1; without `--check-references` the tool does not read any other path.
+Path presence is not content review, native
+verification or proof that a test passes, and a definition check proves a named
+function exists in the exported file, not that its body is a meaningful test.
+`native_verified` remains independent of implementation status, so a supported
+capability is not thereby a native one.
 ## 5. Check build provenance attestations
 A wheel manifest proves recorded bytes, not who built them. If a release publishes a
 GitHub artifact attestation for the wheel, verify the signature and signer

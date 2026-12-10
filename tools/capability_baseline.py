@@ -2,8 +2,11 @@
 
 The tool reads only caller-named repository documents (inventory + compatibility).  It never
 starts an emulator, reads a ROM/save, calls a provider, scans a directory or writes outside the
-explicit ``--output`` path.  With ``--check-references`` it additionally checks that cited
-tracked sources and tests exist; it still makes no content, native or support claim.  Scenario
+explicit ``--output`` path.  With ``--check-references`` it additionally checks that every cited
+source, test path and named test definition stays inside a clean exported-tree boundary of a
+git repository: the reference root is exported with ``git archive`` (tracked files only) and
+each reference must resolve inside that export and stay symlink-free.  It still makes no
+content, native or support claim beyond a defined Python test function.  Scenario
 classifications are derived by :func:`pokegent.failure_layers.classify_incident`; a reviewed
 ``primary_layer`` that the recorded signals do not support is a report error, not a silently
 preferred label.
@@ -12,9 +15,13 @@ preferred label.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -61,6 +68,7 @@ _ID = re.compile(r"^[a-z0-9][a-z0-9._-]{2,80}$")
 _CAPABILITY_ID = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$")
 _COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
 _TEST_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_EXPORT_TIMEOUT_SECONDS = 120
 _DEFAULT_INVENTORY = (
     Path(__file__).resolve().parents[1] / "docs/capabilities/failure-scenarios.yaml"
 )
@@ -368,12 +376,88 @@ def _capability_summary(
     }
 
 
+def _exported_tree(repository: Path) -> tuple[Path, tempfile.TemporaryDirectory[str]]:
+    """Export the tracked tree with ``git archive`` so reference checks read only tracked files.
+
+    The export comes from the repository's HEAD (``--format=tar``); untracked local files and
+    uncommitted edits are therefore never part of the boundary.  Symlinks in the tree are not
+    followed, so a repository-relative symlink cannot resolve outside the reference root.  The
+    caller removes the temporary export.
+    """
+    if not repository.is_dir():
+        raise ReportError("invalid reference root")
+    export = tempfile.TemporaryDirectory(prefix="pokegent-reference-export-")
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed argv, repository path is caller-named
+            ["git", "-C", str(repository), "archive", "--format=tar", "HEAD"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=_EXPORT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        shutil.rmtree(export.name, ignore_errors=True)
+        raise ReportError("cannot export tracked tree for reference checks") from None
+    if result.returncode != 0:
+        shutil.rmtree(export.name, ignore_errors=True)
+        raise ReportError("reference root is not a git repository at HEAD")
+    extraction = subprocess.run(  # noqa: S603 - fixed argv; tar refuses symlink extraction
+        ["tar", "-x", "-f", "-", "-C", export.name],
+        input=result.stdout,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=_EXPORT_TIMEOUT_SECONDS,
+        check=False,
+    )
+    if extraction.returncode != 0:
+        shutil.rmtree(export.name, ignore_errors=True)
+        raise ReportError("cannot extract tracked-tree export")
+    return Path(export.name), export
+
+
+def _inside_root(root: Path, candidate: Path) -> bool:
+    """True only when the normalized candidate path stays inside the export root."""
+    try:
+        candidate.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 def _reference_file(root: Path, value: Any, field: str) -> Path:
+    """Resolve one reference inside the clean export; never follow a symlink out of it."""
     path = _repo_path(value, field)
     candidate = root / path
+    for part in (candidate, *candidate.parents):
+        if part == root:
+            break
+        if part.is_symlink():
+            raise ReportError(f"symlinked {field}")
     if not candidate.is_file():
         raise ReportError(f"missing {field}")
+    if not _inside_root(root, candidate):
+        raise ReportError(f"{field} resolves outside the exported tree")
     return candidate
+
+
+def _defines_test(source: Path, test_name: str) -> bool:
+    """True only for an AST ``def``/``async def`` named ``test_name`` in the parsed module.
+
+    A regex match inside a string literal is not a defined test, so the reference must parse.
+    """
+    try:
+        text = source.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    return any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == test_name
+        for node in ast.walk(tree)
+    )
 
 
 def _check_scenario_references(rows: Sequence[Mapping[str, Any]], root: Path) -> int:
@@ -390,19 +474,8 @@ def _check_scenario_references(rows: Sequence[Mapping[str, Any]], root: Path) ->
                 source = _reference_file(
                     root, file_name, f"evidence test for {row['id']}"
                 )
-                if separator:
-                    try:
-                        text = source.read_text(encoding="utf-8")
-                    except (OSError, UnicodeDecodeError):
-                        raise ReportError(
-                            f"cannot read evidence test for {row['id']}"
-                        ) from None
-                    if not re.search(
-                        rf"^\s*(?:async\s+)?def\s+{re.escape(test_name)}\s*\(",
-                        text,
-                        re.MULTILINE,
-                    ):
-                        raise ReportError(f"missing evidence test for {row['id']}")
+                if separator and not _defines_test(source, test_name):
+                    raise ReportError(f"missing evidence test for {row['id']}")
                 checked += 1
     return checked
 
@@ -434,18 +507,24 @@ def _check_references(
     capabilities: Mapping[str, Any],
     reference_root: str | Path | None,
 ) -> dict[str, Any]:
-    root = (
+    repository = (
         Path(reference_root)
         if reference_root is not None
         else Path(__file__).resolve().parents[1]
     )
-    if not root.is_dir():
-        raise ReportError("invalid reference root")
-    return {
-        "scenario_references": _check_scenario_references(rows, root),
-        "capability_references": _check_capability_references(capabilities, root),
-        "scope": "tracked repository paths only; presence is not content or native proof",
-    }
+    root, export = _exported_tree(repository)
+    try:
+        return {
+            "scenario_references": _check_scenario_references(rows, root),
+            "capability_references": _check_capability_references(capabilities, root),
+            "scope": (
+                "clean git-archive export of the tracked HEAD tree only; "
+                "untracked or outside-root references fail; "
+                "presence is not content or native proof"
+            ),
+        }
+    finally:
+        export.cleanup()
 
 
 def build_report(
