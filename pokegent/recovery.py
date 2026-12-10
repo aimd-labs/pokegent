@@ -263,6 +263,10 @@ class ProgressMonitor:
             return None
         return "exit_cycle:entries=9,actions=3,maps=2"
 
+    def _loop_band(self) -> list[tuple[str, str, tuple[int, int] | None]]:
+        """The recent tail band that proves recurrence for the current loop verdict."""
+        return self._window[max(0, len(self._window) - self.loop_window):]
+
     def loop_reason(self) -> str | None:
         """``option_loop`` when the CURRENT tail is a closed loop of a few states/options.
 
@@ -297,8 +301,8 @@ class ProgressMonitor:
         # Recurrence on the CURRENT tail: count genuine returns-after-leaving.
         # A return is a non-adjacent re-entry: sig[i] when i>0 differs from sig[i-1]
         # AND sig[i] was already present before position i in the tail.
-        band_start = max(0, len(self._window) - self.loop_window)
-        band = self._window[band_start:]
+        band = self._loop_band()
+        band_start = len(self._window) - len(band)
         tip_size = min(len(band), self.loop_signature_limit)
         tip = band[-tip_size:]
         earlier_sigs = {sig for _, sig, _ in self._window[:band_start]}
@@ -362,13 +366,24 @@ class ProgressMonitor:
 
         ``option_loop`` and ``alternating_without_progress`` can repeat choices on one map
         (menus, same-map edge hops) or cross one way into a new map and never return; only a
-        verified return to the same exact map distinguishes a real map cycle.  ``exit_cycle``
-        already requires the two-map block shape.
+        verified return to the same exact map distinguishes a real map cycle.  For
+        ``option_loop`` that return must appear in the same current recurrence band that proves
+        the loop, so an old closed excursion followed by a single-map tail stays historical
+        evidence only.  ``exit_cycle`` already requires the two-map block shape.
         """
         if not isinstance(reason, str):
             return False
         if reason.startswith("option_loop:"):
-            return self._has_map_return(self._window)
+            # Keep the return evidence in the current recurrence band.  Extend its start
+            # backwards only across map identities already present in that band, so a return
+            # straddling the band boundary stays visible while an older excursion through a
+            # map the current tail no longer visits remains historical only.
+            band = self._loop_band()
+            current_maps = {key for _, _, key in band if key is not None}
+            start = len(self._window) - len(band)
+            while start > 0 and self._window[start - 1][2] in current_maps:
+                start -= 1
+            return self._has_map_return(self._window[start:])
         if reason.startswith("alternating_without_progress:"):
             return self._has_map_return(self._hop_window)
         if reason.startswith("exit_cycle:"):

@@ -249,6 +249,26 @@ def test_option_loop_map_cycle_requires_a_verified_return(map_keys, expected):
     assert runner._stop_reason_override[1]["recovery_reason"] == expected
 
 
+def test_stale_map_excursion_then_current_single_map_loop_is_not_map_cycle():
+    # An old A -> B -> A excursion in the full interval must not name the CURRENT failure
+    # map_cycle when the recurrence band that proves the option loop never leaves A.
+    map_keys = ((0, 0), (0, 0), (0, 1), (0, 1),
+                (0, 0), (0, 0), (0, 0), (0, 0))
+    monitor, reason = _option_loop_with_maps(map_keys)
+    assert monitor.map_cycle_proven(reason) is False
+
+    events = MemoryEventLog("synthetic")
+    runner = _escalation_runner(events, PauseOnEscalation())
+    runner._progress = monitor
+    frame = _Perceiver().perceive("d1").frame
+    status = runner._report_no_progress(reason, frame)
+
+    assert status is not None
+    stuck = events.of_type(EventType.PROGRESS_STUCK)
+    assert stuck[-1].details["recovery_reason"] == "option_loop"
+    assert runner._stop_reason_override[1]["recovery_reason"] == "option_loop"
+
+
 # -- generic decision exhaustion and the hybrid window are not map cycles ---
 
 
