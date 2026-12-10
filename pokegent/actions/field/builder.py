@@ -1117,10 +1117,12 @@ class FieldBuilder:
             # to keep the frontier reserve`` frame withholds the deep goal-warp). Still hand the
             # child a concrete forward step toward Dotted Hole: a short bounded walk that cannot
             # frame-limit like a far one-shot warp (live-0681). walk_toward's own fail-closed
-            # guards keep this additive and never redundant with carrier_offer above.
-            door_walk = cut_door.walk_toward(snap, state, nav, search)
-            if door_walk is not None:
-                options.append(door_walk)
+            # guards keep this additive and never redundant with carrier_offer above. Scoped to
+            # the Dotted Hole approach so a random closed Cut gate elsewhere is not misled.
+            if resolved is not None and resolved.target.map_key == DOTTED_HOLE_MAP:
+                door_walk = cut_door.walk_toward(snap, state, nav, search)
+                if door_walk is not None:
+                    options.append(door_walk)
         # Icefall Cave 1F thin ice has no ROM warp row: the map-specific fall option
         # cracks the tile twice (or steps once onto a live cracked tile) to drop to B1F.
         options += thin_ice.offer(snap, state, nav, search)
