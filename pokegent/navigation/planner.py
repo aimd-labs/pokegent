@@ -848,6 +848,14 @@ class NavigationPlanner:
             isolated component of the destination map with no way onward.  ``_landing_continuation``
             boundedly re-walks the landing map and confirms a corridor-forward edge before the door
             is preferred, preserving the known advancing frontier as the negative control.
+
+        A sealed objective door is still the door to approach.  When the terminal warp carries an
+        unmet requirement (Ruin Valley's strength/Cut-sealed Dotted Hole door, #661), return the
+        same walk prefix with the warp's labels as ``unmet`` instead of dropping it for the cheaper
+        open corridor crossing.  Unmet edges are only expanded so this terminal warp can be found;
+        every other unmet edge is skipped, so the prefix never walks through a closed gate while the
+        caller still sees why the step is blocked and the boulder maze and walk in front of it stay
+        on the served route.
         """
         # Reserve one bounded, shared charged budget for ALL of this optional search -- the door
         # walk AND every landing-continuation probe charge the same counter, computed as a share
@@ -893,12 +901,11 @@ class NavigationPlanner:
                 node,
                 effective,
                 live=live if node.map_key == start.map_key else None,
-                include_unmet=False,
+                include_unmet=True,
             ):
                 dest_rank = rank.get(edge.destination.map_key)
                 if (
                     edge.kind == "warp"
-                    and not edge.unmet
                     and dest_rank is not None
                     and dest_rank > start_rank
                     and self._landing_continuation(
@@ -911,9 +918,13 @@ class NavigationPlanner:
                         target,
                         sum(row.cost for row in route),
                         route,
-                        unmet=(),
+                        unmet=tuple(dict.fromkeys(edge.unmet)),
                         explored=explored,
                     )
+                if edge.unmet:
+                    # Only the terminal warp may be unmet: it is the blocked step the frame must
+                    # name.  Never walk the prefix through a closed gate.
+                    continue
                 # Current-map only: never expand through an edge that leaves ``start``'s map. The
                 # terminal warp handled above is the only transition allowed across a boundary.
                 if edge.destination.map_key != start.map_key:
