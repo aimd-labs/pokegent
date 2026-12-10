@@ -111,8 +111,9 @@ CLAIM_COLLECT = "field.claim_collect"
 FACE = "field.face"
 WAIT_SCRIPT = "field.wait_script"
 WALK_IN_GRASS = "field.walk_in_grass"
-#: SixIsland_DottedHole_1F (the map behind the Ruin Valley braille Cut door)
-DOTTED_HOLE_MAP = (3, 67)
+#: SixIsland_DottedHole_1F (the map behind the Ruin Valley braille Cut door) —
+#: pret map groups: map (1, 115), not (3, 67)
+DOTTED_HOLE_MAP = (1, 115)
 TOGGLE_BIKE = "field.toggle_bike"
 TEACH_HM = cut_door.TEACH_HM
 USE_FLASH = "field.use_flash"
