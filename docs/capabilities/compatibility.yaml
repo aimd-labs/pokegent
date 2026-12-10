@@ -1,6 +1,6 @@
 schema_version: 1
-baseline_commit: c73774285e5e164d01629ca14a5e8e551e03493f
-inspected_on: '2026-11-24'
+baseline_commit: bb6af5a9b09a71882551a0ec5eb369b8ed27d3e5
+inspected_on: '2026-12-09'
 status_definitions:
   present: Implementation surface exists; not proof of complete feature.
   partial: Known limited scope or incomplete evidence.
@@ -70,12 +70,15 @@ games:
         evidence:
         - path_inventory
         - source_inspected
+        - test_path
         sources:
         - pokegent/pipeline.py
         - pokegent/actions/ownership.py
         - pokegent/actions/coverage.py
-        test_paths: []
-        limitations: Existing catalog dispositions include five explicit gaps.
+        test_paths:
+        - tests/test_bag_open_not_unknown.py
+        - tests/test_unknown_scene_escalation.py
+        limitations: Existing catalog dispositions include four explicit gaps; bag-open setup callbacks are now claimed.
       runtime.execution:
         implementation: present
         evidence:
@@ -87,6 +90,8 @@ games:
         - pokegent/emulator.py
         test_paths:
         - tests/emulator/test_emulator_input.py
+        - tests/test_action_outcomes.py
+        - tests/test_reach_step_warp_typed.py
       runtime.agent:
         implementation: present
         evidence:
@@ -124,6 +129,7 @@ games:
         test_paths:
         - tests/test_hybrid_adaptive_gate.py
         - tests/test_hybrid_stuck_escalation.py
+        - tests/test_hybrid_route_step_veto.py
         limitations: Default missing-confidence handoff; provider/scene calibration not demonstrated.
       runtime.objectives:
         implementation: present
@@ -187,7 +193,11 @@ games:
         - pokegent/actions/field/macros.py
         test_paths:
         - tests/test_serving_city_crossing.py
-        limitations: 'Reported Seafoam navigation loop #180; no-goal movement #162.'
+        - tests/test_reach_step_warp_typed.py
+        - tests/test_step_warp_trigger_map_unchanged.py
+        - tests/test_warp_battle_interrupt.py
+        - tests/test_field_surf_movement.py
+        limitations: 'Seafoam loop #180 and no-goal movement #162 remain; step-warp and battle-interrupt recovery are synthetic tests, not a complete route proof.'
       world.exploration:
         implementation: partial
         evidence:
@@ -219,6 +229,7 @@ games:
         test_paths: []
       world.hidden_items:
         implementation: gap
+        recognized: true
         evidence:
         - path_inventory
         - source_inspected
@@ -241,7 +252,9 @@ games:
         test_paths:
         - tests/test_field_surf_movement.py
         - tests/test_tm_options.py
-        limitations: 'Fly issue #181; prerequisite issue #168; individual move acceptance still needed.'
+        - tests/test_field_missing_prereq_context.py
+        - tests/test_start_teach_reachability.py
+        limitations: 'Fly issue #181 remains; prerequisite facts #168 are now context-only; no complete field-move campaign proof.'
       world.transport:
         implementation: partial
         evidence:
@@ -268,6 +281,7 @@ games:
         limitations: Ice slide and unknown obstacle are explicit real gaps.
       world.ice_slide:
         implementation: gap
+        recognized: true
         evidence:
         - path_inventory
         - source_inspected
@@ -276,6 +290,7 @@ games:
         test_paths: []
       world.unknown_obstacle:
         implementation: gap
+        recognized: true
         evidence:
         - path_inventory
         - source_inspected
@@ -283,16 +298,22 @@ games:
         - pokegent/actions/coverage.py
         test_paths: []
       world.fishing:
-        implementation: gap
+        implementation: partial
         evidence:
         - path_inventory
         - source_inspected
+        - test_path
         sources:
+        - pokegent/actions/field/fishing.py
+        - pokegent/actions/field/macros.py
         - pokegent/actions/coverage.py
-        test_paths: []
-        limitations: 'field.fishing real gap; #176.'
+        test_paths:
+        - tests/test_field_fishing.py
+        - tests/test_fishing_dex_route.py
+        limitations: 'Rod/bite/result flow is implemented and tested synthetically; the result-dialog fix is #614 and native acceptance is not established.'
       world.sweet_scent:
         implementation: gap
+        recognized: true
         evidence:
         - path_inventory
         - source_inspected
@@ -311,7 +332,8 @@ games:
         - docs/contracts.md
         test_paths:
         - tests/test_wild_match_decision_fallback.py
-        limitations: Grass/Surf facts documented; fishing missing.
+        - tests/test_fishing_dex_route.py
+        limitations: Grass/Surf/fishing route facts exist; fishing result-dialog and native acceptance remain unverified.
       battle.moves:
         implementation: present
         evidence:
@@ -321,7 +343,8 @@ games:
         - pokegent/actions/battle/builder.py
         - pokegent/actions/battle/macros.py
         - pokegent/actions/battle/verifiers.py
-        test_paths: []
+        test_paths:
+        - tests/test_battle_move_option_facts.py
       battle.switch:
         implementation: present
         evidence:
@@ -331,7 +354,8 @@ games:
         - pokegent/actions/battle/builder.py
         - pokegent/actions/battle/macros.py
         - pokegent/actions/coverage.py
-        test_paths: []
+        test_paths:
+        - tests/test_party_swap_training_fact.py
       battle.items:
         implementation: present
         evidence:
@@ -451,17 +475,20 @@ games:
         - pokegent/actions/coverage.py
         test_paths:
         - tests/test_tm_options.py
+        - tests/test_start_teach_reachability.py
         limitations: Tutor, relearner, deleter are E4-scope omissions in coverage report.
       pokemon.leveling:
         implementation: partial
         evidence:
         - path_inventory
         - source_inspected
+        - test_path
         sources:
         - pokegent/games/gen3/mechanics/team_planning.py
         - pokegent/actions/battle/builder.py
         - pokegent/navigation/adapter.py
-        test_paths: []
+        test_paths:
+        - tests/test_party_swap_training_fact.py
         limitations: Core training strategy and verified progression scenarios need audit.
       pokemon.ev_iv:
         implementation: unknown
@@ -538,6 +565,7 @@ games:
         test_paths:
         - tests/test_dex_fallback.py
         - tests/test_species_dex.py
+        - tests/test_fishing_dex_route.py
         limitations: Opt-in fallback and encounter facts; no full dex completion proof.
       strategy.dex_ui:
         implementation: unknown
@@ -572,6 +600,7 @@ games:
         - pokegent/actions/coverage.py
         test_paths:
         - tests/test_field_item_use.py
+        - tests/test_start_teach_reachability.py
         limitations: Some bag management operations outside E4 plan.
       inventory.shop:
         implementation: present
