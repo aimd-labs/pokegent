@@ -3112,10 +3112,11 @@ class FieldBuilder:
             and fly.can_launch(state)
         ):
             # No planner edge or explicit objective selected Fly, but the scene is otherwise
-            # ready.  Expose a small, stable set of visited destinations as general travel
-            # choices.  They are never marked as serving the objective because no route proves
-            # that; the executor still proves the live cursor before input, and an indoor or
-            # unverified map still refuses above.
+            # ready. Expose every visited destination as a general travel choice. They are
+            # never marked as serving the objective because no route proves that; the executor
+            # still proves the live cursor before input, and an indoor or unverified map still
+            # refuses above. A provably unvisited known destination gets a typed diagnostic so
+            # its absence is explainable instead of looking like a missing option (issue #664).
             for destination in fly.offered_destinations(snap, state):
                 out.append(
                     Option(
@@ -3151,6 +3152,15 @@ class FieldBuilder:
                         expected_postcondition=(
                             f"Arrive at {T.pretty_map_name(destination.name)}."
                         ),
+                    )
+                )
+            for destination, reason in fly.unavailable_destinations(snap, state):
+                out.append(
+                    self._diagnostic(
+                        f"fly:{destination.name}",
+                        f"Fly to {T.pretty_map_name(destination.name)}",
+                        Legality.UNAVAILABLE,
+                        reason,
                     )
                 )
         return out

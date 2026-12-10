@@ -68,6 +68,7 @@ from pokegent.options.models import (
     DecisionFrame,
     Legality,
     PayloadLeakError,
+    RejectedChoiceLimit,
     StaleDecision,
     check_choice,
     to_system_one_payload,
@@ -1842,6 +1843,35 @@ class Runner:
                 # decision starts from a clear budget.
                 self._decision_stale_streak = 0
                 break
+            except RejectedChoiceLimit as exc:
+                last_decision = getattr(self.decider, "last_decision", None)
+                if isinstance(last_decision, dict):
+                    self._emit_shadow_observation(shown, last_decision, None)
+                self.counters.invalid_choices += 1
+                self.counters.stuck += 1
+                details = {
+                    "reason": (
+                        f"repeated rejected choice {exc.option_id}: "
+                        f"{exc.code.value} ({exc.repeats} identical)"
+                    ),
+                    "option_id": exc.option_id,
+                    "repeats": exc.repeats,
+                    "error_code": exc.code.value,
+                    **self._objective_ids(),
+                }
+                self._emit(
+                    EventType.PROGRESS_STUCK,
+                    scene_id=frame.scene_id,
+                    outcome="rejected_choice",
+                    details=details,
+                )
+                return self._stop_stuck(
+                    EscalationKind.NO_PROGRESS,
+                    frame.scene_id,
+                    exc.code,
+                    details,
+                    terminal=True,
+                )
             except StaleDecision as exc:
                 key = (frame.scene_id, self._goal_key(frame))
                 self._decision_stales[key] = self._decision_stales.get(key, 0) + 1
