@@ -32,3 +32,9 @@ pokegent/options/                         @artguerilla
 # --- Memory readers: RAM reader subsystem ---------------------------------
 pokegent/memory/                          @artguerilla
 pokegent/games/gen3/firered/reader/       @artguerilla
+
+# --- Governance: this CODEOWNERS file ------------------------------------
+# Without this rule a change that deletes every routing rule above needs no
+# review from an owner at all, so the file that carries review routing is
+# itself review-sensitive.
+/CODEOWNERS                               @artguerilla

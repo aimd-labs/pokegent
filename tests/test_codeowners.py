@@ -139,3 +139,20 @@ def test_codeowners_last_matching_rule_wins() -> None:
     rules = [("*", ("@broad",)), ("*.py", ("@specific",))]
     assert _owners_for("pokegent/app.py", rules) == ("@specific",)
     assert _owners_for("README.md", rules) == ("@broad",)
+
+
+def test_codeowners_file_is_routed_by_the_real_rules() -> None:
+    """Positive control: the actual rule set owns changes to CODEOWNERS itself."""
+    assert _owners_for("CODEOWNERS") == (VERIFIED_OWNER,)
+
+
+def test_codeowners_file_owner_comes_from_its_own_rule() -> None:
+    """Negative control: drop that rule and the positive control above breaks."""
+    rules = _rules()
+    without = [
+        (pattern, owners)
+        for pattern, owners in rules
+        if not _matches(pattern, "CODEOWNERS")
+    ]
+    assert len(without) == len(rules) - 1, "CODEOWNERS must be routed by exactly one rule"
+    assert _owners_for("CODEOWNERS", without) == ()
