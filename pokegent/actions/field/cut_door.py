@@ -24,7 +24,9 @@ from pokegent.options.models import Legality, Option, Risk
 USE_CUT_DOOR = "field.use_cut_door"
 PC_CUT_DOOR_DONE = "field.cut_door_done"
 TEACH_HM = "field.teach_hm"
-DOTTED_HOLE_MAP = (3, 67)
+#: pret map groups: SixIsland_DottedHole_1F is map (1, 115), not (3, 67). Map (3, 67)
+#: does not exist; the door warp (Ruin Valley (3,61) index 0) dest is (1,115).
+DOTTED_HOLE_MAP = (1, 115)
 
 #: pret ``include/constants/map_groups.h``: SIX_ISLAND_RUIN_VALLEY is map (3, 61)
 RUIN_VALLEY_MAP = (3, 61)
