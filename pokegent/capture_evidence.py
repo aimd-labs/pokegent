@@ -200,9 +200,20 @@ class Evidence:
         return self.png if scale == 1 else encode_png(self.png, scale)
 
     def scaled(self, scale: int) -> "Evidence":
-        """A copy of this record with its image enlarged; unbound records are returned as-is."""
+        """A copy of this record with its image enlarged by nearest neighbour.
+
+        Only a usable record produces pixels, and a bound record whose enlargement fails is a
+        refusal (``encode_failed``, no pixels) -- never the original-size image under a request
+        that asked for a scale. Unbound records are returned unchanged.
+        """
         image = self.png_at(scale)
-        return self if image is None else replace(self, png=image)
+        if image is None:
+            if self.usable():
+                # The record was usable and the enlargement could not be produced: the refusal
+                # states ``encode_failed`` even when the bind-time reason was empty.
+                return self.refusal(REASON_ENCODE_FAILED)
+            return self
+        return replace(self, png=image)
 
 
 class CaptureUnavailable(ValueError):

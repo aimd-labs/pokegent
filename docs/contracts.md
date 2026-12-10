@@ -664,7 +664,13 @@ state fingerprint and, when the request carried an image, its sha256 digest. It 
 change legality, add an action or make the executor accept an unoffered option. Exactly one
 advisory is accepted per request. Malformed validation errors are constant and do not echo the
 submitted payload. The `/capture` route serves the image already bound to the pending diagnosis
-when one exists; otherwise its section 21 behavior is unchanged.
+when one exists; otherwise its section 21 behavior is unchanged. The requested enlargement is
+performed before the final identity/age/pending re-checks and they are repeated after it, so a
+record that expires, changes identity or is superseded while being scaled is refused with `409`
+and no pixels; an enlargement that cannot be produced is refused with `encode_failed`, never
+served as the original-size image. `/frame` reports the served request truthfully at the serving
+instant: once the bound record passes its freshness bound, the request is reported text-only
+(`image: null`) with its identity and advisory-only semantics unchanged.
 
 Both `POST /diagnose` and `POST /choose` cap the JSON body at 16 KiB, require
 `application/json`, and check `Content-Length` before reading the body. Text-only clients keep the

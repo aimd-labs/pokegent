@@ -283,6 +283,44 @@ def test_real_actor_binds_a_non_null_objective_without_a_patched_binder(bridge):
         assert actor.close(timeout=3)
 
 
+def test_a_late_frame_reports_no_available_image_after_the_bound_record_expires(bridge):
+    # The review's control for the served diagnosis metadata: the bound image is advertised when
+    # the request is published, but once its age passes the freshness bound `/frame` must report
+    # a truthful text-only request instead of an image `/capture` now refuses. The advisory-only
+    # identity semantics (decision id, frame id, triggers, response contract) are preserved.
+    source = Source(paired(taken_at=time.monotonic()))
+    bridge.attach_screen_source(source)
+    real_bind = server.bind_evidence
+
+    def short_lived(*args, **kwargs):
+        return real_bind(*args, **kwargs, max_age_s=0.05)
+
+    server.bind_evidence = short_lived
+    try:
+        offered = offered_frame()
+        request = build_diagnosis_request(offered, [DiagnosisTrigger.UNKNOWN_SCENE])
+        thread, result = serve(bridge, request)
+        served = server.request(PORT, "/frame?wait=0")
+        assert served["diagnosis"]["image"] is not None  # usable while fresh at serve time
+        time.sleep(0.12)  # the clock runs past the bound while the same token is still pending
+        late = server.request(PORT, "/frame?wait=0")
+        assert late["diagnosis"]["image"] is None
+        assert late["frame_id"] == served["frame_id"]
+        assert late["diagnosis"]["decision_id"] == offered.decision_id
+        assert late["diagnosis"]["triggers"] == ["unknown_scene"]
+        assert late["diagnosis"]["response"]["authority"] == "advisory_only"
+        with pytest.raises(HTTPError) as refused:
+            server.request_bytes(PORT, "/capture?png=1")
+        assert refused.value.code == 409  # the endpoint stays truthful: no image to serve
+        server.request(
+            PORT, "/choose", body={"frame_id": served["frame_id"], "option_id": "sign"}
+        )
+        thread.join(timeout=1)
+        assert result["choice"].option_id == "sign"
+    finally:
+        server.bind_evidence = real_bind
+
+
 def test_a_goal_revision_change_cannot_inherit_a_cached_image():
     frame = offered_frame(goal_id="goal-route", goal_revision=1)
     request = with_frame_id(

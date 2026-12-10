@@ -85,8 +85,14 @@ When `image` is present, `GET /capture?png=1` serves those same bound bytes rath
 second capture that could belong to a later instant, after re-checking that record against the
 current published identity, its age at the serving instant, and whether the decision is still
 pending: the observation can be chosen, re-scoped or withdrawn while the read-only capture is in
-flight, and a superseded one is served with `409` and no pixels. The existing `?decision=` and
-scale rules are unchanged.
+flight, and a superseded one is served with `409` and no pixels. The requested enlargement runs
+before those final checks and identity, age and pending state are revalidated after it, so a
+record that expires or changes while it is being scaled is refused with `409` and no pixels, and
+an enlargement that cannot be produced is refused with `encode_failed` instead of falling back to
+the original-size image. `GET /frame` reports the served request truthfully at the serving
+instant: once the bound record passes its freshness bound, the request is reported text-only
+(`image: null`) with its identity and advisory-only semantics unchanged. The existing
+`?decision=` and scale rules are unchanged.
 
 `recent_actions` contains at most six compact action/outcome rows from the existing feedback.
 `unavailable` is the same bounded read-only diagnostics view as `GET /frame?diagnostics=1`.

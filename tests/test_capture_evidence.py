@@ -22,6 +22,8 @@ from PIL import Image
 from pokegent.capture_evidence import (
     MATCH,
     MISMATCH,
+    REASON_CAPTURE_TOO_OLD,
+    REASON_ENCODE_FAILED,
     REASON_UNKNOWN_RESTORE_EPOCH,
     SCHEMA_VERSION,
     STALE,
@@ -221,6 +223,29 @@ def test_optional_enlargement_is_nearest_neighbour_and_stays_in_memory():
         evidence.scaled(9)
 
 
+def test_a_failed_enlargement_is_refused_and_never_falls_back_to_the_original_image():
+    # A bound record whose enlargement cannot be produced is an encode refusal with no pixels:
+    # the original-size bytes must never be served under a request that asked for a scale, and
+    # the refused record stops advertising an image at serving time.
+    import pokegent.capture_evidence as module
+
+    evidence = bind_evidence(pair(11, taken_at=time.monotonic()), **identity())
+    original = module.Evidence.png_at
+    module.Evidence.png_at = lambda self, scale=1: (
+        None if self.usable() and scale > 1 else original(self, scale)
+    )
+    try:
+        refused = evidence.scaled(2)
+        assert (refused.association, refused.reason, refused.png) == (
+            STALE, REASON_ENCODE_FAILED, None
+        )
+        assert not refused.usable() and refused.public()["png"] is None
+    finally:
+        module.Evidence.png_at = original
+    # The untouched record still serves its own image; the refusal changed nothing on it.
+    assert evidence.usable() and evidence.png_at(2) is not None
+
+
 # -- the loopback endpoint --------------------------------------------------------------------
 
 
@@ -412,7 +437,39 @@ def test_a_revalidated_cached_record_still_serves_when_nothing_was_superseded():
     )
     assert (code, mime) == (200, "image/png")
     assert body == evidence.scaled(2).png
-    assert source.reads == 0  # the cached record is served, never a second capture
+    # A positive scaled image keeps the requested dimensions, and serving it made no new actor
+    # read: the cached record was enlarged, never re-captured.
+    from pokegent.capture_evidence import _png_size
+
+    assert _png_size(body) == {"width": 480, "height": 320}
+    assert source.reads == 0
+
+
+def test_a_cached_image_that_expires_during_the_scale_serves_no_pixels():
+    # The review's control: the enlargement outlives the freshness bound while the token is
+    # unchanged. Scaling used to happen after the last token/freshness checks, so the original
+    # bytes could leave with HTTP 200. The scale now runs before the final re-checks, so the
+    # expired record is refused with 409 and no bytes.
+    evidence = bind_evidence(pair(11, taken_at=time.monotonic()), **identity(), max_age_s=0.01)
+    source = Source(pair(11, taken_at=time.monotonic()))
+    instance = bridge(source=source, frame=served())
+    real_scaled = evidence.scaled
+
+    def slow_scale(scale):
+        record = real_scaled(scale)
+        time.sleep(0.03)  # the clock runs past the bound while the enlargement is produced
+        return record
+
+    object.__setattr__(evidence, "scaled", slow_scale)  # frozen dataclass: instance attribute
+    code, body, mime = instance.capture_response(
+        instance._frame, png=True, scale=2, evidence=evidence
+    )
+    assert (code, mime) == (409, "application/json")
+    assert body["png"] is None and body["fresh"] is False
+    # The record expired during the enlargement, so the refusal says capture_too_old rather
+    # than blaming the encoder (the two refusal reasons stay distinguishable).
+    assert body["reason"] == REASON_CAPTURE_TOO_OLD
+    assert source.reads == 0  # a refused scale never becomes a second capture
 
 
 def test_a_stale_discard_during_the_read_serves_no_pixels():

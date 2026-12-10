@@ -157,8 +157,15 @@ instant, but only after re-checking it against the current published identity, i
 the still-pending decision. The decision can be chosen or withdrawn while the read-only capture is
 in flight, so the observation is revalidated after the read and encode work (never under a lock
 held across the call) and a superseded one is answered with `409`, reason
-`decision_superseded` and no pixels.
-`/screenshot`, `/frame` and the default provider payload are unchanged.
+`decision_superseded` and no pixels. The requested enlargement happens before those final checks
+and the identity, freshness and pending decision are revalidated after it, so a record that
+expires, changes identity or is superseded while it is being scaled is answered with `409` and no
+pixels; an enlargement that cannot be produced is refused with `encode_failed` and never falls
+back to the original-size image.
+`/screenshot` and the default provider payload are unchanged. `GET /frame` reports the served
+diagnosis request truthfully at the serving instant: when the bound image record has passed its
+freshness bound, the request is reported text-only (`image: null`) and its identity and
+advisory-only semantics are preserved unchanged.
 
 ## System One and hybrid modes
 

@@ -17,6 +17,8 @@ from urllib.request import Request, urlopen
 from pokegent.capture_evidence import (
     MATCH,
     MISMATCH,
+    REASON_CAPTURE_TOO_OLD,
+    REASON_ENCODE_FAILED,
     REASON_SNAPSHOT_CHANGED,
     REASON_SUPERSEDED,
     REASON_UNKNOWN_RESTORE_EPOCH,
@@ -126,6 +128,21 @@ def _superseded_record(evidence: Any, reason: str) -> dict[str, Any]:
     It carries the serving-time status (never a frozen match) and no image summary.
     """
     return evidence.refusal(reason).public()
+
+
+def _served_diagnosis(request: Any, evidence: Any) -> dict[str, Any]:
+    """The ``diagnosis`` object as ``GET /frame`` must report it at this serving instant.
+
+    The bound image metadata (digest, dimensions) advertises pixels a client can still fetch, so
+    it is truthful only while the bound evidence is usable. Once the record's age passes the
+    freshness bound the served request drops to text-only (``image: null``) instead of advertising
+    an image ``GET /capture`` now refuses. Everything else -- identity, triggers, the
+    advisory-only response contract -- is preserved unchanged.
+    """
+    dump = request.model_dump(mode="json")
+    if dump.get("image") is not None and (evidence is None or not evidence.usable()):
+        dump["image"] = None
+    return dump
 
 
 def _filtered_reason(option: Any) -> str:
@@ -727,7 +744,9 @@ class ExternalDecider:
                 diagnosis_request, diagnosis_evidence = self._bind_diagnosis_capture(
                     diagnosis_request, frame, capture_identity
                 )
-                served_frame["diagnosis"] = diagnosis_request.model_dump(mode="json")
+                served_frame["diagnosis"] = _served_diagnosis(
+                    diagnosis_request, diagnosis_evidence
+                )
                 if diagnosis_evidence is not None:
                     served_frame[_DIAGNOSIS_EVIDENCE_KEY] = diagnosis_evidence
             self._frame = served_frame
@@ -875,8 +894,8 @@ class ExternalDecider:
                                     diagnosis_request, frame, capture_identity
                                 )
                             )
-                            self._frame["diagnosis"] = diagnosis_request.model_dump(
-                                mode="json"
+                            self._frame["diagnosis"] = _served_diagnosis(
+                                diagnosis_request, diagnosis_evidence
                             )
                         else:
                             self._frame.pop("diagnosis", None)
@@ -1194,7 +1213,40 @@ class ExternalDecider:
             if not _observation_still_current(self):
                 return 409, _superseded_record(evidence, REASON_SUPERSEDED), "application/json"
             if png:
-                return 200, evidence.scaled(scale).png or b"", "image/png"
+                # Enlarge before the final checks: scaling takes unbounded time and the record's
+                # age keeps running during it. A failed enlargement is refused, never served as
+                # the original bytes; identity, freshness and the pending decision are then
+                # revalidated so no stale pixels leave the bridge.
+                usable_before = evidence.usable()
+                enlarged = evidence.scaled(scale)
+                if not enlarged.usable():
+                    # The two failure modes stay distinguishable and neither falls back to the
+                    # original bytes: a record that failed to enlarge is refused ``encode_failed``
+                    # (stamped by ``scaled()``); one that expired during the scale keeps its own
+                    # record reason (``capture_too_old``).
+                    reason = (
+                        enlarged.reason
+                        if usable_before and enlarged.reason == REASON_ENCODE_FAILED
+                        else (evidence.reason or REASON_CAPTURE_TOO_OLD)
+                    )
+                    return (
+                        409,
+                        enlarged.refusal(reason).public(),
+                        "application/json",
+                    )
+                if not _evidence_matches_identity(enlarged, identity):
+                    return (
+                        409,
+                        enlarged.refusal(REASON_SNAPSHOT_CHANGED).public(),
+                        "application/json",
+                    )
+                if not _observation_still_current(self):
+                    return (
+                        409,
+                        _superseded_record(enlarged, REASON_SUPERSEDED),
+                        "application/json",
+                    )
+                return 200, enlarged.png or b"", "image/png"
             return 200, evidence.public(), "application/json"
         source = self._capture_source
         if source is None:
@@ -1230,7 +1282,38 @@ class ExternalDecider:
         if not _observation_still_current(self):
             return 409, _superseded_record(evidence, REASON_SUPERSEDED), "application/json"
         if png:
-            return 200, evidence.scaled(scale).png or b"", "image/png"
+            # Enlarge before the final checks (see the cached-record branch above): scaling takes
+            # unbounded time, so the record can expire, the identity can change or the decision
+            # can be superseded while the enlargement runs. Failed scaling is refused, never
+            # served as the original image.
+            usable_before = evidence.usable()
+            enlarged = evidence.scaled(scale)
+            if not enlarged.usable():
+                # Encode failure or expiry during the scale: refused either way, never served as
+                # the original image, and the two reasons stay distinguishable (see above).
+                reason = (
+                    enlarged.reason
+                    if usable_before and enlarged.reason == REASON_ENCODE_FAILED
+                    else (evidence.reason or REASON_CAPTURE_TOO_OLD)
+                )
+                return (
+                    409,
+                    enlarged.refusal(reason).public(),
+                    "application/json",
+                )
+            if not _evidence_matches_identity(enlarged, identity):
+                return (
+                    409,
+                    enlarged.refusal(REASON_SNAPSHOT_CHANGED).public(),
+                    "application/json",
+                )
+            if not _observation_still_current(self):
+                return (
+                    409,
+                    _superseded_record(enlarged, REASON_SUPERSEDED),
+                    "application/json",
+                )
+            return 200, enlarged.png or b"", "image/png"
         return 200, evidence.public(), "application/json"
 
     def frame_response(
@@ -1258,6 +1341,19 @@ class ExternalDecider:
                     result.pop("all_options", None)
                 else:
                     result.setdefault("all_options", [])
+                diagnosis = result.get("diagnosis")
+                if isinstance(diagnosis, dict) and diagnosis.get("image") is not None:
+                    # The image metadata was truthful only while the bound evidence is usable at
+                    # the serving instant; an expired record reports no available image. The rest
+                    # of the request (identity and advisory semantics) is preserved unchanged.
+                    evidence = self._diagnosis_evidence
+                    usable = (
+                        evidence is not None
+                        and getattr(evidence, "association", None) == MATCH
+                        and bool(evidence.usable())
+                    )
+                    if not usable:
+                        result["diagnosis"] = {**diagnosis, "image": None}
                 if diagnostics:
                     result["diagnostics"] = diagnostic_rows or {"total": 0, "items": []}
                 status_result = (200, result)
