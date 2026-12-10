@@ -23,6 +23,7 @@ pokegent/sdk_objectives.py                @aimd-pg-lead
 pokegent/sdk_progress.py                  @aimd-pg-lead
 
 # --- Providers: System One / option-provider registry --------------------
+addons/system_one/                        @aimd-pg-lead
 pokegent/options/                         @aimd-pg-lead
 
 # --- Memory readers: RAM reader subsystem ---------------------------------
