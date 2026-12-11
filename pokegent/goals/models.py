@@ -26,6 +26,8 @@ from pydantic import (
     model_validator,
 )
 
+from pokegent.games.gen3.firered.rom.wild import WildMethod
+
 SCHEMA_VERSION = "objective/1"
 FORBID_CLASSES = frozenset({"pc", "storage", "fly", "shop", "tm", "sell"})
 
@@ -60,6 +62,7 @@ PROBE_KINDS = (
     "var",
     "var_at_least",
     "any_of",
+    "event",
     "badge",
     "trainer_defeated",
     "party_healthy",
@@ -96,8 +99,17 @@ class Target(_Frozen):
     npc: int | None = Field(default=None, ge=1, le=254)
     item: Annotated[int, Field(ge=1, le=374)] | Annotated[str, Field(max_length=80)] | None = None
     quantity: int | None = Field(default=None, ge=1, le=999)
-    species: int | None = Field(default=None, ge=1, le=151)
+    species: int | None = Field(default=None, ge=1, le=386)
     count: int | None = Field(default=None, ge=1, le=151)
+
+    encounter_method: WildMethod | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_encounter_method(self, handler):
+        data = handler(self)
+        if self.encounter_method is None:
+            data.pop("encounter_method", None)
+        return data
 
     @model_validator(mode="after")
     def _coords_pair(self) -> Target:
@@ -164,7 +176,7 @@ class PartySpecies(_Frozen):
     """The party contains the requested species (used by PC team-prep objectives)."""
 
     kind: Literal["party_species"] = "party_species"
-    species: int = Field(ge=1, le=151)
+    species: int = Field(ge=1, le=411)
 
 
 class PartyKnowsMove(_Frozen):
@@ -203,12 +215,35 @@ class MoneyAtLeastProbe(_Frozen):
 
 class DexOwnedProbe(_Frozen):
     kind: Literal["dex_owned"] = "dex_owned"
-    species: int = Field(ge=1, le=151)
+    species: int = Field(ge=1, le=386)
 
 
 class DexCountProbe(_Frozen):
     kind: Literal["dex_count"] = "dex_count"
     min: int = Field(ge=0, le=151)
+
+
+#: A saved-state fact that records an event. These are the only leaves an event claim may use;
+#: map arrival, party shape, bag contents and money are not event evidence.
+EventProof = Annotated[
+    FlagProbe | VarProbe | VarAtLeastProbe | BadgeProbe | TrainerDefeated | GameClear,
+    Field(discriminator="kind"),
+]
+
+
+class EventProbe(_Frozen):
+    """An explicitly named event outcome and the saved-state fact asserted to record it.
+
+    ``event`` is the claim (for example ``game_clear``); ``proof`` is the fact the author says
+    makes it true. Validation accepts the proof only when the game adapter's event contract lists
+    that same fact for ``event``; a bare flag cannot acquire event meaning from a free-text
+    rationale, an unrelated id or an already-set unrelated fact. The tracker evaluates the proof,
+    and every successful ``any_of`` alternative must carry the wrapper for the same event.
+    """
+
+    kind: Literal["event"] = "event"
+    event: str = Field(pattern=OBJECTIVE_ID_RE.pattern)
+    proof: EventProof
 
 
 LeafProbe = Annotated[
@@ -227,7 +262,8 @@ LeafProbe = Annotated[
     | ItemProbe
     | MoneyAtLeastProbe
     | DexOwnedProbe
-    | DexCountProbe,
+    | DexCountProbe
+    | EventProbe,
     Field(discriminator="kind"),
 ]
 
@@ -244,7 +280,15 @@ def probe_leaves(probes):
     """Authored or resolved leaves for guidance; never replace tracker conjunctions."""
     for probe in probes:
         if probe.kind == "any_of":
-            yield from probe.children
+            # Recurse: an authored event inside the group must unwrap its proof too.
+            yield from probe_leaves(probe.children)
+        elif probe.kind == "event":
+            # Guidance wants the state fact that proves the event, not the claim wrapper.
+            proof = getattr(probe, "proof", None)
+            if proof is not None:
+                yield from probe_leaves((proof,))
+            else:
+                yield from probe_leaves(probe.children)
         else:
             yield probe
 
