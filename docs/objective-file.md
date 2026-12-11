@@ -181,15 +181,21 @@ probe names the event and gives exactly one saved-state `proof`: `flag`, `var`, 
 are not event proof. A bare flag, var or badge is not event proof either, even if it is already
 set and sounds related.
 
+The event id and its proof are not free-form. The game adapter exposes a contract of recognised
+event ids, each with the exact saved-state fact(s) that record it; validation rejects an unknown
+id and a proof that is not one of that event's facts. Adding an event requires a verified mapping
+in the adapter, not a caller-supplied flag. FireRed's contract currently covers the game-clear
+flag, the League defeats, badges and the post-game key flags.
+
 The outer `success_probes` list is a conjunction, so a top-level `event` probe is required by
 every successful frame. An `any_of` is an OR: every one of its children must itself contain the
-event predicate for the *same* event id. Adding an event probe to only one branch is rejected,
-because the arrival branch would otherwise complete while the event is false. Branches that name
-different events are also rejected, because success would then mean "one of two events" rather
-than the objective's event.
+event predicate for the *same* event id, and each child's proof must match that event's contract.
+Adding an event probe to only one branch is rejected, because the arrival branch would otherwise
+complete while the event is false. Branches that name different events are also rejected, because
+success would then mean "one of two events" rather than the objective's event.
 
 ```json
-{"kind":"event","event":"four_icefall_clear","proof":{"kind":"flag","flag":568}}
+{"kind":"event","event":"game_clear","proof":{"kind":"game_clear"}}
 ```
 
 Rationale is prose, not completion evidence. An ordinary travel objective may say that we will
@@ -210,28 +216,29 @@ For example, this is rejected:
 }
 ```
 
-Arriving on B1F proves only arrival. The corrected objective wraps the event flag as explicit
-proof (flag numbers come from the local ROM-derived story data):
+Arriving on B1F proves only arrival. The corrected objective names a recognised event and uses
+its contracted proof (`game_clear` is the Hall of Fame flag; this example uses the named event
+rather than an unrelated Icefall fact):
 
 ```json
 {
-  "objective_id": "four_icefall_clear",
+  "objective_id": "game_clear",
   "revision": 1,
   "kind": "reach",
-  "target": {"map": "IcefallCave1F"},
+  "target": {"map": "PokemonLeague_ChampionsRoom"},
   "success_probes": [
-    {"kind": "event", "event": "four_icefall_clear", "proof": {"kind": "flag", "flag": 568}}
+    {"kind": "event", "event": "game_clear", "proof": {"kind": "game_clear"}}
   ],
   "rationale": "Verified game state: the scene is DONE."
 }
 ```
 
-This mixed group is also rejected: the arrival branch can succeed before the flag:
+This mixed group is also rejected: the arrival branch can succeed before the event proof:
 
 ```json
 {"kind":"any_of","children":[
-  {"kind":"map_arrival","map":"IcefallCaveB1F"},
-  {"kind":"event","event":"four_icefall_clear","proof":{"kind":"flag","flag":568}}
+  {"kind":"map_arrival","map":"PokemonLeague_ChampionsRoom"},
+  {"kind":"event","event":"game_clear","proof":{"kind":"game_clear"}}
 ]}
 ```
 

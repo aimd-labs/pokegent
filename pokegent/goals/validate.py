@@ -31,6 +31,7 @@ from pokegent.goals.models import (
     DexCountProbe,
     DexOwnedProbe,
     EventProbe,
+    EventProof,
     FlagProbe,
     GameClear,
     ItemProbe,
@@ -96,6 +97,8 @@ class MapDirectory(Protocol):
     def resolve_item(self, name: str) -> int | None: ...
 
     def leader_for_badge(self, badge: int) -> tuple[tuple[int, int], int] | None: ...
+
+    def resolve_event(self, event: str) -> tuple[EventProof, ...] | None: ...
 
 
 @dataclass(frozen=True)
@@ -489,6 +492,28 @@ def _check_probes(
             )
             probes.append(ResolvedProbe("any_of", children=children))
         elif isinstance(probe, EventProbe):
+            allowed = _event_proofs(probe.event, directory)
+            if not allowed:
+                out.append(
+                    Reason(
+                        "bad_event",
+                        where,
+                        f"event {probe.event!r} has no verified adapter/local-data predicate; "
+                        "the game adapter must recognise the event id"[:300],
+                    )
+                )
+                continue
+            if probe.proof not in allowed:
+                out.append(
+                    Reason(
+                        "bad_event",
+                        f"{where}.proof",
+                        f"the proof does not match the verified predicate for event "
+                        f"{probe.event!r}; an arbitrary flag, var, badge or trainer bit cannot "
+                        "assert a story event"[:300],
+                    )
+                )
+                continue
             child_reasons: list[Reason] = []
             children = _check_probes(
                 objective.model_copy(update={"success_probes": (probe.proof,)}),
@@ -610,7 +635,10 @@ def _check_event_claims(objective: Objective, probes: tuple[ResolvedProbe, ...])
     """#674: event completion must be an explicit predicate that every success path entails.
 
     A typed ``event`` probe names the event and carries one saved-state proof (flag, var, badge,
-    trainer defeat or game clear). ``any_of`` evaluates alternatives with OR, so an event probe
+    trainer defeat or game clear) that the game adapter's event contract lists for that exact
+    event id; unknown ids and unrelated facts are rejected. An event-claiming objective id must
+    also use its own event id, so an already-completed unrelated event cannot satisfy the claim.
+    ``any_of`` evaluates alternatives with OR, so an event probe
     inside only one child would let arrival complete an event that never happened. The predicate
     is therefore required at the top-level conjunction or in *every* child of an ``any_of``.
     A bare flag, var, badge, trainer-defeat or game-clear leaf is ordinary state proof, not an
@@ -655,6 +683,17 @@ def _check_event_claims(objective: Objective, probes: tuple[ResolvedProbe, ...])
                     f"event proof (id {objective.objective_id!r})"[:300],
                 )
             )
+    elif implicit_event and objective.objective_id not in guaranteed:
+        # The adapter binds facts to an event id. A different (even recognised) event id would
+        # otherwise let an already-completed unrelated event satisfy this objective's claim.
+        reasons.append(
+            Reason(
+                "bad_event",
+                "success_probes",
+                f"an event-claiming objective id must use the same event id: expected "
+                f"{objective.objective_id!r}, got {', '.join(sorted(guaranteed))!r}"[:300],
+            )
+        )
     verified_claim = objective.kind == "reach" and bool(
         _VERIFIED_CLAIM_RE.search(objective.rationale)
     )
@@ -669,6 +708,22 @@ def _check_event_claims(objective: Objective, probes: tuple[ResolvedProbe, ...])
             )
         )
     return reasons
+
+
+def _event_proofs(
+    event: str, directory: MapDirectory | None
+) -> tuple[EventProof, ...] | None:
+    """The adapter's verified facts for one event, or ``None`` when it is not recognised."""
+    resolver = getattr(directory, "resolve_event", None) if directory is not None else None
+    if not callable(resolver):
+        return None
+    try:
+        proofs = resolver(event)
+    except Exception:  # an optional contract must reject, never crash validation
+        return None
+    if not isinstance(proofs, tuple) or not proofs:
+        return None
+    return proofs
 
 
 def _event_evidence(probe: ResolvedProbe) -> bool:

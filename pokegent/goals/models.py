@@ -221,12 +221,13 @@ EventProof = Annotated[
 
 
 class EventProbe(_Frozen):
-    """An explicitly named event outcome and the one saved-state fact that records it.
+    """An explicitly named event outcome and the saved-state fact asserted to record it.
 
-    ``event`` is the claim (for example ``four_icefall_clear``); ``proof`` is the fact that makes
-    the claim true. The tracker evaluates the proof, and validation requires this whole predicate
-    in every successful ``any_of`` alternative. A bare flag cannot acquire event meaning from a
-    free-text rationale or an unrelated id.
+    ``event`` is the claim (for example ``game_clear``); ``proof`` is the fact the author says
+    makes it true. Validation accepts the proof only when the game adapter's event contract lists
+    that same fact for ``event``; a bare flag cannot acquire event meaning from a free-text
+    rationale, an unrelated id or an already-set unrelated fact. The tracker evaluates the proof,
+    and every successful ``any_of`` alternative must carry the wrapper for the same event.
     """
 
     kind: Literal["event"] = "event"
@@ -268,14 +269,15 @@ def probe_leaves(probes):
     """Authored or resolved leaves for guidance; never replace tracker conjunctions."""
     for probe in probes:
         if probe.kind == "any_of":
-            yield from probe.children
+            # Recurse: an authored event inside the group must unwrap its proof too.
+            yield from probe_leaves(probe.children)
         elif probe.kind == "event":
             # Guidance wants the state fact that proves the event, not the claim wrapper.
             proof = getattr(probe, "proof", None)
             if proof is not None:
-                yield proof
+                yield from probe_leaves((proof,))
             else:
-                yield from probe.children
+                yield from probe_leaves(probe.children)
         else:
             yield probe
 
