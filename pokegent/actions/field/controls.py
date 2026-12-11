@@ -174,42 +174,55 @@ def observation(snapshot: Any) -> dict[str, Any] | None:
     """Bounded position/surroundings facts for exploring without planner options.
 
     These are hints for the agent, never a gate: an unreadable neighbour is ``unknown`` and the
-    walk controls stay offered.
+    walk controls stay offered. This dict reaches the model verbatim, so every key is a plain
+    lowercase word and every text value is player prose (no ``snake_case`` or raw map
+    constants): the payload guard rejects any executor-argument token, such as an option's
+    ``local_id`` argument name, that appears in model-facing text (#673 hotfix).
     """
     state = getattr(snapshot, "map", None)
     player = getattr(state, "player", None)
     if state is None or player is None:
         return None
+    from pokegent.actions.field.targets import pretty_map_name
     from pokegent.games.gen3.firered.maps.map_motion import predict_step
 
     around: dict[str, str] = {}
     for d in DIRECTIONS:
         try:
             prediction = predict_step(state, d)
-            around[d] = prediction.outcome + (
-                f" ({prediction.reason})" if prediction.outcome == "blocked" and prediction.reason
-                else ""
-            )
+            outcome = _prose(prediction.outcome)
+            if prediction.outcome == "blocked" and prediction.reason:
+                outcome += f" ({_prose(prediction.reason)})"
+            around[d] = outcome
         except Exception:
             around[d] = "unknown"
     ident = state.identity
     return {
-        "map": {"group": ident.group, "number": ident.number, "name": ident.name},
+        "map": {
+            "group": ident.group,
+            "number": ident.number,
+            "name": pretty_map_name(ident.name),
+        },
         "position": [player.x, player.y],
         "facing": player.facing,
         "surfing": bool(player.surfing),
         "biking": bool(player.biking),
-        "next_step": around,
+        "ahead": around,
         "warps": [
-            {"x": w.x, "y": w.y, "to": w.dest_name}
+            {"x": w.x, "y": w.y, "to": pretty_map_name(w.dest_name)}
             for w in state.warps[:_LISTED]
         ],
         "objects": [
-            {"npc": o.local_id, "x": o.x, "y": o.y, "role": o.role}
+            {"npc": o.local_id, "x": o.x, "y": o.y, "kind": _prose(o.role)}
             for o in state.objects
             if o.hidden_flag_set is not True and (o.live is None or not o.live.invisible)
         ][:_LISTED],
     }
+
+
+def _prose(value: object) -> str:
+    """``item_ball`` -> ``item ball``: identifiers rendered as words for model-facing text."""
+    return str(value).replace("_", " ")
 
 
 def with_controls(draft: FrameDraft, ctx: BuildContext) -> FrameDraft:
