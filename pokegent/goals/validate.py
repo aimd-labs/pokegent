@@ -30,7 +30,9 @@ from pokegent.goals.models import (
     BadgeProbe,
     DexCountProbe,
     DexOwnedProbe,
+    EventProbe,
     FlagProbe,
+    GameClear,
     ItemProbe,
     MapArrival,
     MoneyAtLeastProbe,
@@ -50,13 +52,18 @@ from pokegent.goals.shop_admission import ShopObservation, absent_from_possible_
 #: flag array itself is verified by the reader, this offset is not verified on this ROM)
 TRAINER_FLAGS_START = 0x500
 
-#: an ``objective_id`` or rationale wording that claims a story event outcome (#674). Arrival at a
-#: map does not prove any of these; a saved flag, var or trainer-defeated probe does.
-_EVENT_CLAIM_RE = re.compile(r"clear|scene|defeat|beat|rescue|done", re.IGNORECASE)
+#: stable id words that claim a story event outcome (#674). An id is a semantic label, unlike
+#: free-text rationale; only id tokens are checked so genuinely ordinary travel prose is accepted.
+_EVENT_ID_WORDS = frozenset(
+    {"beat", "clear", "cleared", "defeat", "defeated", "done", "rescue", "rescued", "scene"}
+)
+_EVENT_ID_TOKEN_RE = re.compile(r"[a-z0-9]+")
 #: rationale wording that asserts game state was verified (#674).
 _VERIFIED_CLAIM_RE = re.compile(r"\bverif\w*", re.IGNORECASE)
-#: probe kinds that read saved game state (not mere position) and can prove such a claim.
-_PROOF_KINDS = frozenset({"flag", "var", "var_at_least", "trainer_defeated"})
+#: resolved kinds that read saved game state (not mere position) and can prove a claim.
+_STATE_PROOF_KINDS = frozenset(
+    {"flag", "var", "var_at_least", "badge", "trainer_defeated"}
+)
 
 
 @dataclass(frozen=True)
@@ -149,8 +156,13 @@ class ResolvedProbe:
     y: int | None = None
     children: tuple[ResolvedProbe, ...] = ()
     derived: bool = False  # added from the target, not written by agent
+    #: event id when this probe is a typed event predicate
+    event: str | None = None
 
     def label(self) -> str:
+        if self.kind == "event":
+            proof = self.children[0].label() if self.children else "missing proof"
+            return f"event {self.event} when {proof}"
         if self.kind == "any_of":
             return "any of (" + "; ".join(child.label() for child in self.children) + ")"
         if self.kind == "at_tile":
@@ -476,6 +488,18 @@ def _check_probes(
                 for reason in child_reasons
             )
             probes.append(ResolvedProbe("any_of", children=children))
+        elif isinstance(probe, EventProbe):
+            child_reasons: list[Reason] = []
+            children = _check_probes(
+                objective.model_copy(update={"success_probes": (probe.proof,)}),
+                target, directory, child_reasons,
+            )
+            out.extend(
+                Reason(reason.code, f"{where}.proof" + reason.field[len("success_probes"):],
+                       reason.detail)
+                for reason in child_reasons
+            )
+            probes.append(ResolvedProbe("event", event=probe.event, children=children))
         elif isinstance(probe, MapArrival):
             key = resolve_map(probe.map)
             if key is None:
@@ -515,8 +539,10 @@ def _check_probes(
             probes.append(ResolvedProbe("dex_owned", species=probe.species))
         elif isinstance(probe, DexCountProbe):
             probes.append(ResolvedProbe("dex_count", min_count=probe.min))
-        else:  # GameClear
+        elif isinstance(probe, GameClear):
             probes.append(ResolvedProbe("flag", flag=C.FLAG_SYS_GAME_CLEAR))
+        else:  # pragma: no cover - the discriminated Probe union is exhaustive
+            out.append(Reason("bad_probe", where, f"unsupported probe kind {probe.kind!r}"))
     kind = objective.kind
     if not probes:
         if kind == "reach" and target.warp is not None:
@@ -581,64 +607,101 @@ def _check_probes(
 
 
 def _check_event_claims(objective: Objective, probes: tuple[ResolvedProbe, ...]) -> list[Reason]:
-    """#674: an id/rationale claiming an event outcome (or asserting verification) must be proved
-    by a state probe. ``map_arrival`` (including the one a bare ``reach`` target derives) only
-    proves where the player stands, never that a scene, defeat or clear happened. The rule is
-    scoped to ``reach``: ``talk``/``fight`` already need a verification probe, and other kinds
-    resolve their completion from bag/party/dex facts."""
-    if objective.kind != "reach":
-        return []
+    """#674: event completion must be an explicit predicate that every success path entails.
+
+    A typed ``event`` probe names the event and carries one saved-state proof (flag, var, badge,
+    trainer defeat or game clear). ``any_of`` evaluates alternatives with OR, so an event probe
+    inside only one child would let arrival complete an event that never happened. The predicate
+    is therefore required at the top-level conjunction or in *every* child of an ``any_of``.
+    A bare flag, var, badge, trainer-defeat or game-clear leaf is ordinary state proof, not an
+    event claim; it cannot become event proof through lexical matching.
+
+    Only an ``objective_id`` is checked for an implicit event claim. Rationale is prose and is
+    never promoted to a completion claim, so ordinary travel may describe a future scene without
+    being rejected. A rationale that asserts "verified" still needs a state fact in every success
+    path. Other objective kinds already resolve completion from state probes.
+    """
     reasons: list[Reason] = []
-    event_claim = bool(
-        _EVENT_CLAIM_RE.search(objective.objective_id)
-        or _EVENT_CLAIM_RE.search(objective.rationale)
-    )
-    verified_claim = bool(_VERIFIED_CLAIM_RE.search(objective.rationale))
-    if not event_claim and not verified_claim:
-        return reasons
-    proof = next(
-        (
-            leaf
-            for probe in probes
-            for leaf in _resolved_probe_leaves(probe)
-            if leaf.kind in _PROOF_KINDS
-        ),
-        None,
-    )
-    if proof is not None:
-        return reasons
-    if verified_claim and not event_claim:
+    event_present = any(_event_evidence(probe) for probe in probes)
+    # The outer list is a conjunction: every probe succeeds, so any event guaranteed by one
+    # probe is guaranteed by the whole objective. An ``any_of`` contributes only the ids its
+    # children all guarantee, so alternatives that prove different events (or one that proves
+    # none) cannot pass as the same claim.
+    guaranteed: set[str] = set()
+    for probe in probes:
+        guaranteed |= _guaranteed_events(probe)
+    event_ok = bool(guaranteed)
+    if event_present and not event_ok:
         reasons.append(
             Reason(
                 "bad_probe",
-                "rationale",
-                "a rationale asserting verified game state must reference a probe that proves it "
-                "(flag, var or trainer); otherwise drop the verification claim",
+                "success_probes",
+                "an event probe must guard every successful alternative with the same event id: "
+                "put it in every any_of child, or move it out of the any_of; otherwise arrival "
+                "can complete an event that is still false",
             )
         )
-        return reasons
-    detail = (
-        "a reach objective whose id or rationale claims an event outcome cannot be proved by map "
-        f"arrival alone: use a flag, var or trainer_defeated probe to prove the event "
-        f"(the id and rationale claim {objective.objective_id!r})"
+    tokens = set(_EVENT_ID_TOKEN_RE.findall(objective.objective_id.lower()))
+    implicit_event = objective.kind == "reach" and bool(tokens & _EVENT_ID_WORDS)
+    if implicit_event and not event_ok:
+        if not (event_present and not event_ok):
+            reasons.append(
+                Reason(
+                    "bad_probe",
+                    "success_probes",
+                    "an objective id claiming an event outcome needs a typed event probe with "
+                    "event-specific saved-state proof (flag, var, badge, trainer_defeated or "
+                    "game_clear); a bare flag/badge, map arrival or neutral travel id is not "
+                    f"event proof (id {objective.objective_id!r})"[:300],
+                )
+            )
+    verified_claim = objective.kind == "reach" and bool(
+        _VERIFIED_CLAIM_RE.search(objective.rationale)
     )
-    reasons.append(Reason("bad_probe", "success_probes", detail[:300]))
-    if verified_claim:
+    if verified_claim and not any(_entails_state_proof(probe) for probe in probes):
         reasons.append(
             Reason(
                 "bad_probe",
                 "rationale",
                 "a rationale asserting verified game state must reference a probe that proves it "
-                "(flag, var or trainer); otherwise drop the verification claim",
+                "in every success alternative (flag, var, badge, trainer or game clear); "
+                "otherwise drop the verification claim",
             )
         )
     return reasons
 
 
-def _resolved_probe_leaves(probe: ResolvedProbe):
-    """One resolved probe or an ``any_of`` group as its authored leaf kinds."""
+def _event_evidence(probe: ResolvedProbe) -> bool:
+    """True when this probe subtree contains an explicit event predicate."""
+    if probe.kind == "event":
+        return True
     if probe.kind == "any_of":
-        for child in probe.children:
-            yield from _resolved_probe_leaves(child)
-    else:
-        yield probe
+        return any(_event_evidence(child) for child in probe.children)
+    return False
+
+
+def _guaranteed_events(probe: ResolvedProbe) -> set[str]:
+    """Event ids that a successful evaluation of this probe necessarily proves.
+
+    A leaf guarantees none. An ``any_of`` succeeds through one child, so it only guarantees the
+    ids common to *every* child. The caller unions the guarantees of its top-level conjunction.
+    """
+    if probe.kind == "event":
+        return {probe.event} if probe.event is not None else set()
+    if probe.kind == "any_of":
+        children = [_guaranteed_events(child) for child in probe.children]
+        if not children:
+            return set()
+        return set.intersection(*children)
+    return set()
+
+
+def _entails_state_proof(probe: ResolvedProbe) -> bool:
+    """True when every successful alternative includes a saved-state fact."""
+    if probe.kind == "event":
+        return True
+    if probe.kind == "any_of":
+        return bool(probe.children) and all(
+            _entails_state_proof(child) for child in probe.children
+        )
+    return probe.kind in _STATE_PROOF_KINDS

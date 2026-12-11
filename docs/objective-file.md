@@ -129,6 +129,7 @@ prove success, and success is never taken from model text.
 | `var` | `var` 0x4000..0x40FF, `value` | event variable equals value |
 | `var_at_least` | same fields and bounds as `var` | readable event variable is at least value |
 | `any_of` | `children`: 1..8 leaf probes | at least one child is true; nested groups are rejected |
+| `event` | `event` stable id, `proof` one saved-state probe | the named event's own proof is true |
 | `badge` | `badge` 1..8 | corresponding badge flag is set |
 | `trainer_defeated` | `trainer_id` | trainer flag `0x500 + trainer_id` is set |
 | `party_healthy` | optional `min_fraction` | every party member has positive HP and the requested fraction (HP only) |
@@ -148,7 +149,8 @@ proof, use `{"kind":"any_of","children":[{"kind":"item","item":17},
 variable table supplies implicit zero; an absent table is unknown. Script effects may mark an
 interaction as serving either new probe, but only fresh usable RAM can prove completion.
 RAM-only hold groups wait exactly like existing flag/var holds; groups containing other leaves
-remain actionable. Existing probe and objective JSON gains no fields or defaults.
+remain actionable. Existing probe JSON keeps its fields; this version only adds the explicit
+`event` wrapper described below.
 
 For example, this delegates training a specific live party member without adding a strategy:
 
@@ -170,16 +172,30 @@ the same probes and commits completion only at a fresh usable safe boundary.
 `out_of_bounds`, `bad_probe`, `expired`, and `stale_revision`. Removed Phase 3 fields produce
 `schema_invalid`, with the model error naming the removed field.
 
-### Event claims need a state probe, not map arrival
+### Event completion is an explicit predicate
 
-A `reach` objective whose `objective_id` or `rationale` claims a story event outcome (`clear`,
-`scene`, `defeat`, `beat`, `rescue`, `done`) is rejected with `bad_probe` when its success probes
-prove nothing but arrival: `map_arrival` (including the probe a bare `reach` target derives) only
-proves where the player stands, never that a scene, defeat or clear happened. Add a `flag`, `var`,
-`var_at_least` or `trainer_defeated` probe, the facts that actually record the event. Likewise, a
-`reach` rationale containing "verified" must reference a probe that proves it (flag, var or
-trainer); otherwise validation rejects the rationale claim with `bad_probe`. Plain travel
-objectives (`reach_*` ids, neutral rationales) are unaffected.
+A `reach` objective whose `objective_id` claims a story event (`clear`, `cleared`, `scene`,
+`defeat`, `defeated`, `beat`, `rescue`, `rescued`, `done`) must carry a typed `event` probe. The
+probe names the event and gives exactly one saved-state `proof`: `flag`, `var`, `var_at_least`,
+`badge`, `trainer_defeated` or `game_clear`. `map_arrival`, party shape, bag contents and money
+are not event proof. A bare flag, var or badge is not event proof either, even if it is already
+set and sounds related.
+
+The outer `success_probes` list is a conjunction, so a top-level `event` probe is required by
+every successful frame. An `any_of` is an OR: every one of its children must itself contain the
+event predicate for the *same* event id. Adding an event probe to only one branch is rejected,
+because the arrival branch would otherwise complete while the event is false. Branches that name
+different events are also rejected, because success would then mean "one of two events" rather
+than the objective's event.
+
+```json
+{"kind":"event","event":"four_icefall_clear","proof":{"kind":"flag","flag":568}}
+```
+
+Rationale is prose, not completion evidence. An ordinary travel objective may say that we will
+clear a cave or avoid a defeat later without being treated as an event claim. A rationale that
+explicitly says "verified" still needs a saved-state fact in every success path. `talk`, `fight`
+and the other kinds already resolve completion from state probes.
 
 For example, this is rejected:
 
@@ -194,8 +210,8 @@ For example, this is rejected:
 }
 ```
 
-Arriving on B1F proves only arrival. The corrected objective proves the event with a saved flag
-(flag numbers come from the local ROM-derived story data; the id and probe must agree):
+Arriving on B1F proves only arrival. The corrected objective wraps the event flag as explicit
+proof (flag numbers come from the local ROM-derived story data):
 
 ```json
 {
@@ -203,9 +219,20 @@ Arriving on B1F proves only arrival. The corrected objective proves the event wi
   "revision": 1,
   "kind": "reach",
   "target": {"map": "IcefallCave1F"},
-  "success_probes": [{"kind": "flag", "flag": 568}],
+  "success_probes": [
+    {"kind": "event", "event": "four_icefall_clear", "proof": {"kind": "flag", "flag": 568}}
+  ],
   "rationale": "Verified game state: the scene is DONE."
 }
+```
+
+This mixed group is also rejected: the arrival branch can succeed before the flag:
+
+```json
+{"kind":"any_of","children":[
+  {"kind":"map_arrival","map":"IcefallCaveB1F"},
+  {"kind":"event","event":"four_icefall_clear","proof":{"kind":"flag","flag":568}}
+]}
 ```
 
 In process, use compare-and-set:

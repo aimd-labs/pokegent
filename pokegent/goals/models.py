@@ -60,6 +60,7 @@ PROBE_KINDS = (
     "var",
     "var_at_least",
     "any_of",
+    "event",
     "badge",
     "trainer_defeated",
     "party_healthy",
@@ -211,6 +212,28 @@ class DexCountProbe(_Frozen):
     min: int = Field(ge=0, le=151)
 
 
+#: A saved-state fact that records an event. These are the only leaves an event claim may use;
+#: map arrival, party shape, bag contents and money are not event evidence.
+EventProof = Annotated[
+    FlagProbe | VarProbe | VarAtLeastProbe | BadgeProbe | TrainerDefeated | GameClear,
+    Field(discriminator="kind"),
+]
+
+
+class EventProbe(_Frozen):
+    """An explicitly named event outcome and the one saved-state fact that records it.
+
+    ``event`` is the claim (for example ``four_icefall_clear``); ``proof`` is the fact that makes
+    the claim true. The tracker evaluates the proof, and validation requires this whole predicate
+    in every successful ``any_of`` alternative. A bare flag cannot acquire event meaning from a
+    free-text rationale or an unrelated id.
+    """
+
+    kind: Literal["event"] = "event"
+    event: str = Field(pattern=OBJECTIVE_ID_RE.pattern)
+    proof: EventProof
+
+
 LeafProbe = Annotated[
     MapArrival
     | FlagProbe
@@ -227,7 +250,8 @@ LeafProbe = Annotated[
     | ItemProbe
     | MoneyAtLeastProbe
     | DexOwnedProbe
-    | DexCountProbe,
+    | DexCountProbe
+    | EventProbe,
     Field(discriminator="kind"),
 ]
 
@@ -245,6 +269,13 @@ def probe_leaves(probes):
     for probe in probes:
         if probe.kind == "any_of":
             yield from probe.children
+        elif probe.kind == "event":
+            # Guidance wants the state fact that proves the event, not the claim wrapper.
+            proof = getattr(probe, "proof", None)
+            if proof is not None:
+                yield proof
+            else:
+                yield from probe.children
         else:
             yield probe
 
