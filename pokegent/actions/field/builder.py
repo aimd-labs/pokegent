@@ -110,6 +110,8 @@ CLAIM_COLLECT = "field.claim_collect"
 FACE = "field.face"
 WAIT_SCRIPT = "field.wait_script"
 WALK_IN_GRASS = "field.walk_in_grass"
+#: SixIsland_DottedHole_1F (the map behind the Ruin Valley braille Cut door)
+DOTTED_HOLE_MAP = (3, 67)
 TOGGLE_BIKE = "field.toggle_bike"
 TEACH_HM = cut_door.TEACH_HM
 USE_FLASH = "field.use_flash"
@@ -952,6 +954,17 @@ class FieldBuilder:
                 teaching_allowed="tm" not in (*ctx.forbid, *objective.forbid),
             )
             options.append(cut_step)
+        elif cut_gate:
+            # pokegent #634: the door is a closed reachable forward goal but the full plan to
+            # it is unavailable (a ``route search truncated to keep the frontier reserve``
+            # frame withholds the deep goal-warp). Cut is genuinely available here, so the
+            # missing-Cut teach path above does not apply; instead still give the child a
+            # concrete forward step: a short bounded walk toward the door tile (it cannot
+            # frame-limit like a far one-shot warp, live-0681).
+            if resolved is not None and resolved.target.map_key == DOTTED_HOLE_MAP:
+                door_walk = cut_door.walk_toward(snap, state, nav, search)
+                if door_walk is not None:
+                    options.append(door_walk)
         # Icefall Cave 1F thin ice has no ROM warp row: the map-specific fall option
         # cracks the tile twice (or steps once onto a live cracked tile) to drop to B1F.
         options += thin_ice.offer(snap, state, nav, search)
