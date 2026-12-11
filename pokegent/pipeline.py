@@ -496,6 +496,16 @@ class Perceiver:
         """Apply the count cap while preserving the builders' non-policy order."""
         if not (scene_id.startswith("field.") or scene_id == "dialog.multichoice"):
             return options, all_options
+        # Core controls (#673) bypass ranking and the count cap: always visible, listed last,
+        # and never displacing a planner option.
+        controls = tuple(option for option in options if option.facts.get("core_control") is True)
+        if controls:
+            control_ids = {option.id for option in controls}
+            options = tuple(option for option in options if option.id not in control_ids)
+            ranked, hidden = Perceiver._meaningful_alternatives(
+                scene_id, options, all_options, max_visible_options=max_visible_options
+            )
+            return (*ranked, *controls), hidden
         combined = tuple({option.id: option for option in (*options, *all_options)}.values())
         if scene_id == "dialog.multichoice" or any(
             option.facts.get("menu") in {"pc_menu", "pc_storage"} for option in combined
