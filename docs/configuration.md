@@ -21,7 +21,13 @@ same scene and state fingerprint without verified state change, the next decisio
 One and waits for the agent (`decision.agent.requested`, reason `repeated_option`). A new state or
 option, verified progress, an agent choice, or an intervening forced action resets the streak.
 A successful interaction postcondition alone does not establish state change. These choices still
-pass normal frame and executor validation. `battle.opponent_knowledge` (`guide` by default or
+pass normal frame and executor validation. `hybrid.visual_diagnosis` (default `false`) adds an
+optional, read-only visual diagnosis request to an already-escalated agent handoff for bounded
+triggers such as unknown scenes, no-progress, or repeated options; it requires `decider: hybrid`
+and a configured, enabled System One provider, and the agent may answer through `POST /diagnose`
+with strict evidence identity and bounded claims. The answer is advisory only: it never
+authorizes a choice, changes legality, writes RAM, or adds an action id. See
+[optional visual diagnosis](visual-diagnosis.md). `battle.opponent_knowledge` (`guide` by default or
 `fair_play`), `field.menus`, and `output.run_dir`.
 
 `hybrid.shadow` (default `false`) is an opt-in observational mode for
