@@ -23,11 +23,21 @@ from pokegent.actions._exec.executor import Executor
 from pokegent.actions._exec.models import ActionStatus, Tap
 from pokegent.actions._exec.registry import ExecutorRegistry, StepContext, VerifierRegistry
 from pokegent.actions.field import controls, macros, verify
-from pokegent.actions.field.builder import FieldBuilder
+from pokegent.actions.field.builder import PICK_UP, TALK_TO, FieldBuilder
 from pokegent.errors import ErrorCode
 from pokegent.games.gen3 import mechanics_ids as I
+from pokegent.games.gen3.firered.maps.map_schema import MapObject
 from pokegent.games.gen3.firered.reader.schemas import FlagSet
-from pokegent.options.models import ChoiceResult, DecisionFrame, Legality, Option, fingerprint
+from pokegent.options.models import (
+    ChoiceResult,
+    DecisionFrame,
+    Legality,
+    Option,
+    PayloadLeakError,
+    assert_payload_clean,
+    fingerprint,
+    to_system_one_payload,
+)
 from pokegent.options.registry import BuildContext, FrameDraft
 from pokegent.pipeline import Observation, Perceiver
 from pokegent.state.scenes import SceneResult
@@ -148,10 +158,94 @@ def test_a_moving_or_forced_avatar_withholds_the_controls_with_a_reason(
 def test_the_observation_names_position_facing_and_surroundings():
     draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=_start(), scene=FREE))
     facts = draft.context["controls"]
-    assert facts["map"] == {"group": 3, "number": 61, "name": "SixIsland_RuinValley"}
+    assert facts["map"] == {"group": 3, "number": 61, "name": "Six Island, Ruin Valley"}
     assert facts["position"] == [20, 30] and facts["facing"] == "S"
-    assert set(facts["next_step"]) == set("NSWE")
-    assert facts["warps"] == [{"x": 24, "y": 24, "to": "SixIsland_DottedHole_1F"}]
+    assert set(facts["ahead"]) == set("NSWE")
+    assert facts["warps"] == [{"x": 24, "y": 24, "to": "Six Island, Dotted Hole 1F"}]
+
+
+def _object(local_id, role, x, y):
+    return MapObject(
+        local_id=local_id, graphics_id=1, role=role, x=x, y=y, elevation=3, movement_type=0,
+        movement_type_name=None, range_x=0, range_y=0, trainer_type=0, trainer_range=0,
+        script_ptr=None, hidden_flag_id=0, hidden_flag_set=False, source="template",
+        blocks_tile=True,
+    )  # fmt: skip
+
+
+def _populated():
+    """The #661 start with an NPC and an item ball on the map, as on most live field frames."""
+    snap = _start()
+    objects = (_object(1, "npc", 22, 30), _object(2, "item_ball", 18, 33))
+    return snap.model_copy(update={"map": snap.map.model_copy(update={"objects": objects})})
+
+
+def _leaky_planner_options():
+    """Planner options whose executor arguments carry ``local_id`` and other internal tokens."""
+    return (
+        Option(id="talk:1", label="Talk to the person", legality=Legality.LEGAL,
+               executor_ref=TALK_TO, executor_args={"local_id": 1}),
+        Option(id="item:2", label="Pick up the item", legality=Legality.LEGAL,
+               executor_ref=PICK_UP, executor_args={"local_id": 2}),
+        Option(id="object:3", label="Walk to the object", legality=Legality.LEGAL,
+               executor_ref="field.walk_to",
+               executor_args={"x": 18, "y": 33, "local_id": 2, "stable_key": "map_object"}),
+    )  # fmt: skip
+
+
+def _live_frame(draft, extra=()):
+    return DecisionFrame.from_options(
+        (*draft.options, *extra), decision_id="dec-7f3a9c", run_id="run-2b81e4", snapshot_seq=1,
+        scene_id="field.free", scene_confidence=1.0, state_fingerprint=draft.state_fingerprint,
+        context=dict(draft.context),
+    )  # fmt: skip
+
+
+def test_controls_observation_passes_the_payload_guard_with_real_planner_options():
+    """Hotfix: ``local_id`` in the observation tripped the leak guard on every field frame.
+
+    ``local_id`` is also an executor-argument name of talk/pick-up options, so the guard read
+    the observation as an internal reference and every run died on its first field frame.
+    """
+    draft = FieldBuilder(field_menu=True).build(BuildContext(snapshot=_populated(), scene=FREE))
+    frame = _live_frame(draft, _leaky_planner_options())
+    facts = frame.context["controls"]
+    assert [o["npc"] for o in facts["objects"]] == [1, 2]
+    assert facts["objects"][1]["kind"] == "item ball"
+    assert any(o.executor_args.get("local_id") for o in frame.options)
+    assert any(controls.is_control(o) for o in frame.options)
+
+    agent_payload = to_system_one_payload(frame)  # what the agent bridge serves
+    assert_payload_clean(agent_payload, frame)
+    assert "controls" in agent_payload["state"]
+    system_one_frame = hybrid._planner_frame(frame)
+    assert_payload_clean(to_system_one_payload(system_one_frame), system_one_frame)
+
+    # The regression shape still fails closed: the guard itself is unchanged.
+    leaky = dict(frame.context, controls={**facts, "objects": [{"local_id": 1}]})
+    with pytest.raises(PayloadLeakError):
+        to_system_one_payload(_live_frame(FrameDraft(
+            options=frame.options, state_fingerprint=frame.state_fingerprint, context=leaky,
+        )))  # fmt: skip
+
+
+def test_controls_observation_uses_only_plain_words():
+    """Every key is a lowercase word and no text value is an identifier, so no executor
+    argument (``snake_case`` names, map constants) can ever collide with it."""
+    draft = FieldBuilder(field_menu=True).build(BuildContext(snapshot=_populated(), scene=FREE))
+
+    def walk(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                assert key.isalpha() and key.islower() or key in "NSWE", key
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+        elif isinstance(value, str):
+            assert "_" not in value and ":" not in value, value
+
+    walk(draft.context["controls"])
 
 
 def test_controls_bypass_the_ranking_cap():
