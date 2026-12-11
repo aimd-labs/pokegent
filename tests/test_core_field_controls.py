@@ -361,12 +361,24 @@ def test_hybrid_escalates_a_controls_only_frame_without_calling_system_one(monke
     assert result.option_id == "ctl:walk:N:1"
 
 
-def test_hybrid_system_one_sees_only_planner_options(monkeypatch):
+def test_controls_persist_alongside_served_planner_options(monkeypatch):
+    # Regression: a free-field tile carrying served planner options must keep the
+    # always-available core controls in the frame the decider serves. #673 words them
+    # "always available", so a resolved planner route must never strip ctl:walk and the
+    # context.controls observation from the frame (Icefall Cave 1F: ctl vanished after
+    # one ctl:walk once served nav found the exit warp).
     claim = ChoiceResult(option_id=OPTION_ID, confidence=0.99, probabilities={OPTION_ID: 0.99},
                          provider_id="mock", model_id="mock", decision_id="d1")  # fmt: skip
     decider, seen = _hybrid(monkeypatch, claim)
     options = [o for o in _frame_options(_start()) if o.chooseable]
-    result = decider.decide(_decision_frame(options))
+    # A frame with BOTH served planner options and core controls.
+    ctl = [o for o in options if controls.is_control(o)]
+    planner = [o for o in options if not controls.is_control(o)]
+    served = _decision_frame((*planner, *ctl))
+    result = decider.decide(served)
     assert result.option_id == OPTION_ID
-    assert not any(o.id.startswith("ctl:") for o in seen[0].options)
-    assert "controls" not in seen[0].context
+    # The served frame must still offer the walking controls alongside the planner options.
+    seen_ids = {o.id for o in seen[0].options}
+    assert "ctl:walk:N:1" in seen_ids
+    assert "controls" in seen[0].context
+    assert any(controls.is_control(o) for o in seen[0].options)
