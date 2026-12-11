@@ -274,6 +274,8 @@ def validate(
     found: list[Reason] = []
     target = _check_target(objective, directory, found)
     probes = _check_probes(objective, target, directory, found)
+    if not found:
+        _check_event_claims(objective, probes, found)
     if now is not None and objective.expires_at is not None and objective.expires_at <= now:
         found.append(Reason("expired", "expires_at", "the objective is already expired"))
     if found:
@@ -307,6 +309,70 @@ def validate(
         ResolvedObjective(objective, target, probes, navigation_target, navigation_reason),
         objective,
     )
+
+
+#: words in an objective id or rationale that claim a story event happened, not a place was reached
+_EVENT_CLAIM_WORDS = frozenset(
+    {"clear", "cleared", "scene", "defeat", "defeated", "beat", "beaten", "rescue", "rescued",
+     "done"}
+)
+#: resolved probe kinds that prove a game-state event (flag, var, badge, trainer, game clear)
+_EVENT_PROBE_KINDS = frozenset({"flag", "var", "var_at_least"})
+_LOCATION_PROBE_KINDS = frozenset({"map_arrival", "at_tile"})
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def _words(text: str) -> set[str]:
+    return set(_WORD.findall(text.casefold()))
+
+
+def _proves_event(probe: ResolvedProbe) -> bool:
+    if probe.kind == "any_of":
+        return bool(probe.children) and all(_proves_event(child) for child in probe.children)
+    return probe.kind in _EVENT_PROBE_KINDS
+
+
+def _location_only(probe: ResolvedProbe) -> bool:
+    """True when arrival or position alone can satisfy the probe (incl. ``any_of`` children)."""
+    if probe.kind == "any_of":
+        return any(_location_only(child) for child in probe.children)
+    return probe.kind in _LOCATION_PROBE_KINDS
+
+
+def _check_event_claims(
+    objective: Objective, probes: tuple[ResolvedProbe, ...], out: list[Reason]
+) -> None:
+    """An objective that claims an event must be proven by an event probe, not by arrival."""
+    if any(_proves_event(probe) for probe in probes):
+        return
+    claims = sorted(
+        (_words(objective.objective_id.replace("_", " ")) | _words(objective.rationale))
+        & _EVENT_CLAIM_WORDS
+    )
+    if (
+        objective.kind == "reach"
+        and claims
+        and probes
+        and all(_location_only(probe) for probe in probes)
+    ):
+        out.append(
+            Reason(
+                "bad_probe",
+                "success_probes",
+                f"objective claims an event ({', '.join(claims)}) but only map arrival or "
+                "position proves it; add a flag, var or trainer_defeated probe for the event, "
+                "or describe it as travel",
+            )
+        )
+    if "verified" in _words(objective.rationale):
+        out.append(
+            Reason(
+                "bad_probe",
+                "rationale",
+                "rationale says 'verified' but no flag, var or trainer_defeated probe proves it; "
+                "add that probe or remove the claim",
+            )
+        )
 
 
 def _shop_admission_reason(

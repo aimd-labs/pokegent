@@ -251,6 +251,24 @@ Fight Lorelei; the next room is the completion fact:
 }
 ```
 
+An objective that claims a story event (its `objective_id` or `rationale` says `clear`, `scene`,
+`defeat`, `beat`, `rescue`, `done` or similar) must prove it with a `flag`, `var` or
+`trainer_defeated` probe. A `reach` objective whose only proof is `map_arrival` (or a target tile)
+is rejected with `bad_probe`, because arriving in a map does not prove the event happened. A
+rationale that says "verified" is rejected unless such a probe backs it. Plain travel keeps
+validating with `map_arrival`:
+
+```json
+{
+  "objective_id": "icefall_cave_scene",
+  "revision": 5,
+  "kind": "reach",
+  "target": {"map": "FourIsland_IcefallCave_Back"},
+  "success_probes": [{"kind": "flag", "flag": 672}],
+  "rationale": "Finish the scene in the back of the cave; its story flag (illustrative id) proves it."
+}
+```
+
 Train until every party member reaches level 30 and the party remains at least half healthy:
 
 ```json
