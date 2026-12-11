@@ -441,7 +441,7 @@ _DOTTED_HOLE_GOAL = ResolvedObjective(
         objective_id="reach_sixisland_dottedhole_1f", revision=1, kind="reach",
         target=Target(map="SixIsland_DottedHole_1F"),
     ),
-    target=ResolvedTarget(group=3, number=67, map_name="SixIsland_DottedHole_1F"),
+    target=ResolvedTarget(group=1, number=115, map_name="SixIsland_DottedHole_1F"),
     probes=(),
 )
 
