@@ -315,6 +315,8 @@ def _free_field_observation(obs) -> bool:
         and ui.script.running is False
         and ui.script.controls_locked is False
         and ui.field.forced_movement is False
+        # positively observed ready input: preventStep False, no pending forced move (#683)
+        and E.input_withheld(snapshot, map_required=False) is None
         and not any(
             (
                 menu.start_menu is not None and menu.start_menu.task_active,

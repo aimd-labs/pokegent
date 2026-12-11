@@ -1423,6 +1423,10 @@ class Runner:
                 battle_details["battle_raw"] = battle_raw_details(
                     block, perception.snapshot.snapshot_seq
                 )
+        controls = frame.context.get("controls")
+        if isinstance(controls, Mapping) and isinstance(controls.get("withheld"), str):
+            # core field controls (#673) were withheld on this frame: say why, never silently
+            battle_details["controls_withheld"] = controls["withheld"]
         self._emit(
             EventType.OPTIONS_BUILT,
             scene_id=frame.scene_id,

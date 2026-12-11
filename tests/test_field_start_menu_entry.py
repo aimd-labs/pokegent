@@ -54,6 +54,8 @@ def _ui(*, start=None, party=None, callback="CB2_Overworld", menu_type=None):
                 "fade_active": False,
                 "moving": False,
                 "turning": False,
+                "prevent_step": False,
+                "forced_movement": False,
             },
         }
     )

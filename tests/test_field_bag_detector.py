@@ -131,6 +131,8 @@ def _ui(
             valid=field_valid,
             confidence=1.0 if field_valid else 0.0,
             fade_active=fade,
+            prevent_step=False,
+            forced_movement=False,
         ),
         confidence={"main": 1.0, "tasks": 1.0, "menu": 1.0, "field": 1.0},
     )
