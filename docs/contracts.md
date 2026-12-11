@@ -105,6 +105,12 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
    rule 10's single bounded agent window (including wait choices), even when no-progress
    escalation is disabled. A screen requiring A may still exhaust the window and SAFE_PAUSE.
    Other deciders and invalid/unsupported-state handling are unchanged.
+   Independent of the option planner, a controllable `field.free`/`field.darkness` frame includes
+   the core controller primitives `tap:up/down/left/right/a/b/start/select` (one bounded input
+   each, `core.tap` executor, fresh-observation postcondition). Objective ranking, focus filters,
+   the loop guard and the visible-option cap never remove them. A is the game's ordinary
+   talk/read/field-move press at the faced tile; a primitive never claims a game-specific outcome
+   beyond its fresh RAM/frame verification.
 9. A singleton chooseable set is not a general bypass: the runner directly executes only a
    non-unknown-scene forced pure wait (deterministic or autoplay-safe executor, or `inputs == 0`).
    The legacy `decision.forced` EventType is not emitted by this path. In hybrid mode one

@@ -72,6 +72,11 @@ def rank_field_options(
     def is_escape(option: Option) -> bool:
         return option.facts.get("escape") is True or option.id in ESCAPE_IDS
 
+    def is_primitive(option: Option) -> bool:
+        # Core play must never disappear behind a full semantic option list: the agent can always
+        # fall back to the controller, even when ranking has to show more than the cap.
+        return option.facts.get("primitive") is True
+
     def serves_objective(option: Option) -> bool:
         return option.facts.get("serves_goal") is True
 
@@ -156,7 +161,8 @@ def rank_field_options(
         protected = [
             option
             for option in ranked
-            if is_route(option) or is_escape(option) or serves_objective(option)
+            if is_route(option) or is_escape(option) or is_primitive(option)
+            or serves_objective(option)
         ]
         visible = ranked[:max_visible_options]
         visible_ids = {option.id for option in visible}

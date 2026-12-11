@@ -56,8 +56,13 @@ still refetches the current frame, binds to it, and prints the subsequent fetche
 
 Offered actions come from RAM-backed legality checks. Before input, the executor
 rechecks the scene, state fingerprint and action against fresh RAM, then verifies
-the outcome. Unsafe or unknown legality fails closed. Some unknown scenes in hybrid
-mode have a bounded conservative primitive window; it does not grant arbitrary input.
+the outcome. Unsafe or unknown legality fails closed. A controllable field frame
+always includes the core controller primitives (`tap:up`, `tap:down`, `tap:left`,
+`tap:right`, `tap:a`, `tap:b`, `tap:start`, `tap:select`), one bounded input each.
+You can use them to walk, enter a warp, talk, or press A at a faced tree, boulder,
+water edge or waterfall even when no planner-produced option fits; they are also
+present when System One is disabled. Some unknown scenes in hybrid mode have a
+bounded conservative primitive window; it does not grant arbitrary input.
 See [runtime contracts](../contracts.md) and [bridge details](../server.md).
 
 ## OpenAI-compatible System One model

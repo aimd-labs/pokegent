@@ -12,6 +12,12 @@ There are exactly three optional addons:
   third-party sprite assets.
 * `addons/system_one` is the optional decision provider; its hybrid decider lives in `addons/system_one/hybrid.py`.
 
+System One chooses among already-built options; it does not build them and cannot make play stop
+when it has no answer. The core package always offers bounded controller primitives in a
+controllable field frame (`tap:up/down/left/right/a/b/start/select`), so disabling this addon still
+leaves walking, talking, field-move use and menu entry available. See
+[System One endpoints and model switching](system-one.md).
+
 Enable the services on separate loopback ports:
 
 ```sh

@@ -38,6 +38,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from pokegent.actions import core_play
 from pokegent.actions._exec.contracts import ActionContract, ExpectedState
 from pokegent.actions._exec.models import ActionResult, ActionStatus
 from pokegent.actions.field import bike, cut_door, fieldmenu, fly, thin_ice
@@ -964,6 +965,10 @@ class FieldBuilder:
             objective=resolved or objective, graph=self.graph,
         )  # fmt: skip
         options += self._face_options(state)
+        if snap.usable and not ctx.scene.busy:
+            # Core play is independent of planning: a missing semantic target can never leave
+            # a controllable field frame with no legal controller input.
+            options += core_play.options()
         options += surf_options(snap, state, nav, search, ledger=self.ledger, signature=signature,
                                 objective=objective, resolved=resolved, graph=self.graph, tiles=tiles,  # noqa: E501
                                 caps=self._planning_caps(snap))  # fmt: skip
@@ -1691,7 +1696,10 @@ class FieldBuilder:
                 named.update(reason.split("options=", 1)[1].split("/"))
         out = [
             self._selection_suppressed(o, "alternating_without_progress")
-            if o.chooseable and o.id in named else o
+            if o.chooseable
+            and o.id in named
+            and o.facts.get("primitive") is not True
+            else o
             for o in options
         ]
         return out if any(o.chooseable for o in out) else options

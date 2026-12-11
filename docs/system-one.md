@@ -1,6 +1,14 @@
 # System One endpoints and model switching
 
-System One is an optional choice provider. `primary: http` and the custom `systemone`
+System One is an optional choice provider. It is not the source of the option list and it is not
+a gate on play. Every controllable field frame also carries the core controller primitives
+(`tap:up`, `tap:down`, `tap:left`, `tap:right`, `tap:a`, `tap:b`, `tap:start`, `tap:select`), one
+bounded input each. Directional presses step or turn, A talks/reads/uses the field move at the
+faced tile, and START opens the menu. The objective planner, ranking and the visible-option cap
+may add or order semantic options, but they never remove these primitives. With System One
+disabled, or when it has no fitting answer, the agent can still play through them.
+
+`primary: http` and the custom `systemone`
 protocol remain the defaults. The explicit `openai-chat` adapter translates the same safe
 state, instructions and criteria into nonstreaming chat messages, using the shared HTTP
 transport. Setting a URL alone does not translate protocols. There is no autodetection,

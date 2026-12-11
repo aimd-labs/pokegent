@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from pokegent.actions import core_play
 from pokegent.actions._exec.registry import ExecutorRegistry, VerifierRegistry
 from pokegent.actions.field.attempts import AttemptLedger
 from pokegent.actions.field.boulder_options import BoulderPlans
@@ -120,6 +121,7 @@ def register(
         executors.register(spec)
     for vspec in verifier_specs(item_catalog=item_catalog):
         verifiers.register(vspec)
+    core_play.register(executors, verifiers)
     for spec in surf_register.executor_specs(ledger):
         executors.register(spec)
     for vspec in surf_register.verifier_specs():

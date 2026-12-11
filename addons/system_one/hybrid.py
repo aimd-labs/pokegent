@@ -131,6 +131,11 @@ def _non_competing(option: Option) -> bool:
             and option.executor_ref == "field.open_start"
             and option.postcondition_ref == "field.menu_open"
         )
+        or (
+            option.facts.get("primitive") is True
+            and option.executor_ref == "core.tap"
+            and option.postcondition_ref == "core.observed"
+        )
     ):
         return True
     return (
