@@ -379,7 +379,10 @@ class FieldBuilder:
         field_menu: bool | None = None,
         navigation: NavigationAdapter | None = None,
         world: WorldAdapter | None = None,
+        planner: bool = True,
     ) -> None:
+        #: False = core mode (#673): no precomputed planner options, only the core controls.
+        self.planner = planner
         env_menu = os.environ.get("POKEGENT_FIELD_MENU")
         self.field_menu = (
             field_menu
@@ -409,7 +412,39 @@ class FieldBuilder:
             return FrameDraft(options=(), state_fingerprint=fingerprint(scene_id))
         # Core controls (#673) are appended whatever the planner produced, so a missing or
         # truncated planner option never leaves a controllable avatar without a legal action.
-        return controls.with_controls(self._free(ctx), ctx)
+        draft = self._free(ctx) if self.planner else self._core(ctx)
+        return controls.with_controls(draft, ctx, start=self.field_menu)
+
+    def _core(self, ctx: BuildContext) -> FrameDraft:
+        """Core mode: the frame identity and map facts, without route search or planner options.
+
+        The decider acts through the core controls alone; nothing here plans a route.
+        """
+        snap = ctx.snapshot
+        state = snap.map
+        scene_id = ctx.scene.scene_id
+        if state is None or state.player is None:
+            diag = self._diagnostic("map_unreadable", "The map could not be read",
+                                    Legality.UNKNOWN, "map_unreadable")  # fmt: skip
+            return FrameDraft((diag,), fingerprint(scene_id, diag="map_unreadable"))
+        p = state.player
+        ident = state.identity
+        map_key = (ident.group, ident.number)
+        self.visited.note(map_key)
+        objective, _resolved = self._objective(ctx)
+        return FrameDraft(
+            options=(),
+            state_fingerprint=fingerprint(
+                scene_id,
+                map=list(map_key),
+                at=[p.avatar_x, p.avatar_y, p.elevation],
+                facing=p.facing,
+                goal=[objective.objective_id, objective.revision] if objective else None,
+                cap=capability_signature(snap),
+                mode="core",
+            ),
+            context={"map": T.pretty_map_name(ident.name)},
+        )
 
     def record_action_result(
         self, snapshot: StateSnapshot, frame: DecisionFrame, option_id: str, result: ActionResult,

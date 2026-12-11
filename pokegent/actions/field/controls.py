@@ -36,9 +36,9 @@ PC_FACING = "field.facing"
 DIRECTIONS = ("N", "S", "W", "E")
 COMPASS = {"N": "north", "S": "south", "W": "west", "E": "east"}
 #: Bounded step counts. The walk stops early when a step does not move the avatar.
-WALK_STEPS = (1, 2, 4, 8)
+WALK_STEPS = (1, 4)
 MAX_WALK_STEPS = max(WALK_STEPS)
-BUTTONS = ("A", "B")
+BUTTONS = ("A", "B", "START")
 PRESS_HOLD, PRESS_WAIT = 2, 1
 #: Field moves usable from the party menu on the faced tile: key -> (name, move id).
 FIELD_MOVES = {
@@ -101,8 +101,11 @@ def _usable_field_moves(snapshot: Any) -> list[tuple[str, str, int, int]]:
     return out
 
 
-def control_options(snapshot: Any, scene: Any) -> list[Option]:
-    """The core controls for this snapshot, or none when the avatar is not controllable."""
+def control_options(snapshot: Any, scene: Any, *, start: bool = True) -> list[Option]:
+    """The core controls for this snapshot, or none when the avatar is not controllable.
+
+    ``start`` is false when field menus are disabled by configuration.
+    """
     if not controllable(snapshot, scene):
         return []
     player = snapshot.map.player
@@ -139,8 +142,13 @@ def control_options(snapshot: Any, scene: Any) -> list[Option]:
             postcondition_ref=PC_FACING,
             risk=Risk.LOW,
         ))  # fmt: skip
-    for button in BUTTONS:
-        what = "talk, read or interact with what is in front" if button == "A" else "cancel"
+    what_for = {
+        "A": "talk, read or interact with what is in front",
+        "B": "cancel",
+        "START": "open the start menu",
+    }
+    for button in BUTTONS if start else BUTTONS[:2]:
+        what = what_for[button]
         options.append(Option(
             id=f"{PREFIX}:press:{button.lower()}",
             label=f"Press {button}",
@@ -212,9 +220,9 @@ def observation(snapshot: Any) -> dict[str, Any] | None:
     }
 
 
-def with_controls(draft: FrameDraft, ctx: BuildContext) -> FrameDraft:
+def with_controls(draft: FrameDraft, ctx: BuildContext, *, start: bool = True) -> FrameDraft:
     """Append the core controls (and their observation) to a field draft."""
-    controls = control_options(ctx.snapshot, ctx.scene)
+    controls = control_options(ctx.snapshot, ctx.scene, start=start)
     if not controls:
         return draft
     taken = {option.id for option in draft.options}

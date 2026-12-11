@@ -66,6 +66,8 @@ def register_families(
                     "rom_path": str(rom_path) if rom_path is not None else None,
                 },
                 "field": {
+                    # False = core mode (#673): System One's planner options are not built.
+                    "planner": bool(getattr(config, "planner", True)),
                     "walk_step_limit": (
                         int(config.external.get("walk_step_limit", 8))
                         if external_control

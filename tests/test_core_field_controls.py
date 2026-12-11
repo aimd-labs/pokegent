@@ -51,8 +51,9 @@ def _planner_blind(monkeypatch):
     monkeypatch.setattr(FieldBuilder, "_free", nothing)
 
 
-def _frame_options(snap, scene=FREE):
-    return FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=scene)).options
+def _frame_options(snap, scene=FREE, *, planner=True):
+    builder = FieldBuilder(field_menu=True, planner=planner)
+    return builder.build(BuildContext(snapshot=snap, scene=scene)).options
 
 
 def _ids(options):
@@ -70,7 +71,17 @@ def test_controls_are_offered_when_the_planner_offers_nothing(monkeypatch):
     assert {f"ctl:walk:{d}:{n}" for d in "NSWE" for n in controls.WALK_STEPS} <= ids
     # Facing south already: only the three other turns.
     assert {"ctl:face:N", "ctl:face:W", "ctl:face:E"} <= ids and "ctl:face:S" not in ids
-    assert {"ctl:press:a", "ctl:press:b", "ctl:field_move:cut"} <= ids
+    assert {"ctl:press:a", "ctl:press:b", "ctl:press:start", "ctl:field_move:cut"} <= ids
+    # Readable for an agent: a handful of controls, not one per step count.
+    assert len([i for i in ids if i.startswith("ctl:")]) <= 16
+
+
+def test_start_is_not_offered_when_field_menus_are_disabled(monkeypatch):
+    _planner_blind(monkeypatch)
+    builder = FieldBuilder(field_menu=False)
+    builder.field_menu = False
+    ids = _ids(builder.build(BuildContext(snapshot=_start(), scene=FREE)).options)
+    assert "ctl:press:start" not in ids and "ctl:press:a" in ids
 
 
 def test_controls_join_the_planner_options_without_replacing_them():
@@ -230,15 +241,14 @@ def run(monkeypatch):
         yield Tap("cut")  # stands in for START -> party -> Cut, covered by the Flash tests
 
     monkeypatch.setattr(macros.FieldMacros, "_use_party_field_move", party_cut)
-    _planner_blind(monkeypatch)
     executors, verifiers = ExecutorRegistry(), VerifierRegistry()
     for spec in macros.executor_specs():
         executors.register(spec)
     for spec in verify.verifier_specs():
         verifiers.register(spec)
 
-    def choose(game, option_id):
-        options = {o.id: o for o in _frame_options(game.snap) if o.chooseable}
+    def choose(game, option_id, *, planner=True):
+        options = {o.id: o for o in _frame_options(game.snap, planner=planner) if o.chooseable}
         assert option_id in options, sorted(options)  # offered on the fresh frame
         option = options[option_id]
         executor = Executor(
@@ -253,7 +263,16 @@ def run(monkeypatch):
     return choose
 
 
-def test_issue_661_sealed_door_is_passable_through_controls_alone(run):
+@pytest.mark.parametrize("mode", ["planner_blind", "core"])
+def test_issue_661_sealed_door_is_passable_through_controls_alone(run, mode, monkeypatch):
+    """Planner blind (#661 truncation) and core mode (planner off) both reach Dotted Hole."""
+    if mode == "planner_blind":
+        _planner_blind(monkeypatch)
+    planner = mode != "core"
+
+    def run(game, option_id, _run=run):
+        return _run(game, option_id, planner=planner)
+
     game = _Field(_start())
     for option_id in ("ctl:walk:E:4", "ctl:walk:N:4", "ctl:walk:N:1"):
         result = run(game, option_id)
@@ -280,10 +299,10 @@ def test_issue_661_sealed_door_is_passable_through_controls_alone(run):
 
 def test_walk_stops_at_the_first_blocked_step_within_its_budget(run):
     game = _Field(_start(), blocked={(23, 30)})
-    result = run(game, "ctl:walk:E:8")
+    result = run(game, "ctl:walk:E:4")
     assert result.status is ActionStatus.APPLIED
     assert (game.snap.map.player.x, game.snap.map.player.y) == (22, 30)
-    # One turn, two steps, one refused step: never the full eight.
+    # One turn, two steps, one refused step: never the full four.
     assert game.taps == ["right", "right", "right", "right"]
 
 
@@ -298,12 +317,12 @@ def test_face_and_press_are_verified(run):
 def test_control_args_are_bounded():
     specs = {spec.ref: spec for spec in macros.executor_specs()}
     walk = specs[controls.WALK]
-    assert walk.check_args({"direction": "N", "steps": 8}) is None
+    assert walk.check_args({"direction": "N", "steps": 4}) is None
     assert walk.check_args({"direction": "N", "steps": 9}) is not None
     assert walk.check_args({"direction": "NE", "steps": 1}) is not None
     assert walk.max_inputs == controls.MAX_WALK_STEPS + 1
     press = specs[controls.PRESS]
-    assert press.check_args({"button": "START"}) is not None
+    assert press.check_args({"button": "SELECT"}) is not None
     move = specs[controls.FIELD_MOVE]
     assert move.check_args({"party_slot": 0, "move_id": I.MOVE_FLY}) is not None
 
@@ -370,3 +389,79 @@ def test_hybrid_system_one_sees_only_planner_options(monkeypatch):
     assert result.option_id == OPTION_ID
     assert not any(o.id.startswith("ctl:") for o in seen[0].options)
     assert "controls" not in seen[0].context
+
+
+def test_no_progress_recovery_hands_the_agent_the_controls(monkeypatch):
+    """System One saw only planner options; a no-progress verdict gives the agent the controls."""
+    claim = ChoiceResult(option_id=OPTION_ID, confidence=0.99, probabilities={OPTION_ID: 0.99},
+                         provider_id="mock", model_id="mock", decision_id="d1")  # fmt: skip
+    decider, seen = _hybrid(monkeypatch, claim)
+    frame = _decision_frame([o for o in _frame_options(_start()) if o.chooseable])
+    assert decider.request_no_progress_recovery() is True
+    decider.decide(frame)
+    assert seen == []
+    offered, kwargs = decider.external.offers[0]
+    assert kwargs["metadata"]["escalation_reason"] == "no_progress"
+    assert {"ctl:walk:N:1", "ctl:field_move:cut", OPTION_ID} <= set(offered.chooseable_ids())
+
+
+# -- core mode: the planner (System One's option list) is off ----------------------------------
+
+
+def test_core_mode_builds_no_planner_options_and_never_plans(monkeypatch):
+    class Navigation:
+        def plan_result(self, *args, **kwargs):  # pragma: no cover - must not be called
+            raise AssertionError("core mode must not plan a route")
+
+    builder = FieldBuilder(field_menu=True, planner=False, navigation=Navigation())
+    draft = builder.build(BuildContext(snapshot=_start(), scene=FREE))
+    assert draft.options and all(controls.is_control(o) for o in draft.options)
+    assert OPTION_ID not in _ids(draft.options)
+    assert draft.context["controls"]["position"] == [20, 30]
+    assert draft.state_fingerprint.startswith("sha256:")
+
+
+def test_core_mode_fingerprint_follows_position_and_facing():
+    snap = _start()
+    turned = snap.model_copy(update={"map": snap.map.model_copy(update={
+        "player": snap.map.player.model_copy(update={"facing": "N"}),
+    })})  # fmt: skip
+    builder = FieldBuilder(planner=False)
+    one = builder.build(BuildContext(snapshot=snap, scene=FREE)).state_fingerprint
+    again = builder.build(BuildContext(snapshot=snap, scene=FREE)).state_fingerprint
+    other = builder.build(BuildContext(snapshot=turned, scene=FREE)).state_fingerprint
+    assert one == again != other
+
+
+def test_field_family_registration_reads_the_planner_switch():
+    from pokegent.actions import Registries
+    from pokegent.actions.field.register import register
+
+    def family(config):
+        r = Registries.new()
+        return register(detectors=r.detectors, builders=r.builders, executors=r.executors,
+                        verifiers=r.verifiers, config=config)  # fmt: skip
+
+    assert family({"planner": False}).builder.planner is False
+    assert family({}).builder.planner is True
+    with pytest.raises(ValueError, match="planner"):
+        family({"planner": "off"})
+
+
+def test_planner_off_requires_the_agent_decider(tmp_path):
+    from pokegent.app import AppConfig, AppError
+    from pokegent.user_config import load_user_config, to_legacy_config
+
+    path = tmp_path / "run.yaml"
+    path.write_text("decider: agent\nfield: {planner: false}\n", encoding="utf-8")
+    user = load_user_config(path)
+    assert to_legacy_config(user)["field"] == {"planner": False}
+    path.write_text("decider: hybrid\nfield: {planner: false}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="requires decider agent"):
+        load_user_config(path)
+    with pytest.raises(AppError, match="planner"):
+        AppConfig(planner="no")
+    from pokegent.app import config_from_mapping
+
+    assert config_from_mapping({"field": {"planner": False}}).planner is False
+    assert config_from_mapping({}).planner is True

@@ -29,7 +29,7 @@ _CONSUMED_KEYS = {
                           "force_agent_after_repeats", "agent_handoff_timeout_s",
                           "shadow"}),
     "battle": frozenset({"opponent_knowledge"}),
-    "field": frozenset({"menus"}),
+    "field": frozenset({"menus", "planner"}),
     "output": frozenset({"run_dir"}),
 }
 
@@ -293,6 +293,11 @@ def load_user_config(
         raise ValueError("hybrid.shadow requires decider hybrid")
     if result["battle"]["opponent_knowledge"] not in {"guide", "fair_play"}:
         raise ValueError("battle.opponent_knowledge must be guide|fair_play")
+    planner = result.get("field", {}).get("planner", True)
+    if not isinstance(planner, bool):
+        raise ValueError("field.planner must be a boolean")
+    if planner is False and result["decider"] not in {"agent", "external"}:
+        raise ValueError("field.planner: false (core controls only) requires decider agent")
     return result
 
 
@@ -325,4 +330,6 @@ def to_legacy_config(config: Mapping[str, Any]) -> dict[str, Any]:
         out["autoplay"] = config["autoplay"]
     if config.get("external"):
         out["external"] = {"walk_step_limit": int(config["external"].get("walk_step_limit", 8))}
+    if isinstance(config.get("field"), Mapping) and "planner" in config["field"]:
+        out["field"] = {"planner": config["field"]["planner"]}
     return out
