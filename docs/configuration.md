@@ -22,7 +22,7 @@ One and waits for the agent (`decision.agent.requested`, reason `repeated_option
 option, verified progress, an agent choice, or an intervening forced action resets the streak.
 A successful interaction postcondition alone does not establish state change. These choices still
 pass normal frame and executor validation. `battle.opponent_knowledge` (`guide` by default or
-`fair_play`), `field.menus`, and `output.run_dir`.
+`fair_play`), `field.menus`, `field.planner` (see below), and `output.run_dir`.
 
 `hybrid.shadow` (default `false`) is an opt-in observational mode for
 `decider: hybrid`. Before each ordinary agent decision it makes one bounded System One call
@@ -112,6 +112,26 @@ entering boulder content such as Victory Road.
 `external.timeout`, `POKEGENT_EXTERNAL_TIMEOUT`, and `--external-timeout` were removed because
 agent choices wait indefinitely.
 supplying either is an error because escalated decisions wait for the agent indefinitely.
+
+## Core field controls and the planner switch
+
+In `field.free` and `field.darkness`, every frame with a free, controllable avatar also offers
+core controls (#673): walk up to 1 or 4 steps in a direction, turn, press A/B/START, and use a
+known Cut, Surf, Strength, Rock Smash or Waterfall on the faced tile. They do not depend on the
+option planner, so a missing or truncated planner option never leaves the agent without a legal
+action. `field.menus: false` withholds the START press.
+
+`field.planner` (default `true`) controls the precomputed planner options that System One
+chooses from (route targets, warps, edges, boulder plans, tool offers and their ranking). With
+`field.planner: false` the field frame carries only the core controls and the bounded `controls`
+observation; no route search runs. This core mode requires `decider: agent`, because System One
+only chooses among planner options. Battle, dialog and menu families are unchanged.
+
+```yaml
+decider: agent
+field:
+  planner: false
+```
 
 ## Realtime decision idle
 
