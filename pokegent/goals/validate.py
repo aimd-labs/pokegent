@@ -50,6 +50,14 @@ from pokegent.goals.shop_admission import ShopObservation, absent_from_possible_
 #: flag array itself is verified by the reader, this offset is not verified on this ROM)
 TRAINER_FLAGS_START = 0x500
 
+#: an ``objective_id`` or rationale wording that claims a story event outcome (#674). Arrival at a
+#: map does not prove any of these; a saved flag, var or trainer-defeated probe does.
+_EVENT_CLAIM_RE = re.compile(r"clear|scene|defeat|beat|rescue|done", re.IGNORECASE)
+#: rationale wording that asserts game state was verified (#674).
+_VERIFIED_CLAIM_RE = re.compile(r"\bverif\w*", re.IGNORECASE)
+#: probe kinds that read saved game state (not mere position) and can prove such a claim.
+_PROOF_KINDS = frozenset({"flag", "var", "var_at_least", "trainer_defeated"})
+
 
 @dataclass(frozen=True)
 class Reason:
@@ -276,6 +284,7 @@ def validate(
     probes = _check_probes(objective, target, directory, found)
     if now is not None and objective.expires_at is not None and objective.expires_at <= now:
         found.append(Reason("expired", "expires_at", "the objective is already expired"))
+    found.extend(_check_event_claims(objective, probes))
     if found:
         return Validation(False, tuple(found), None, objective)
     if objective.kind == "shop":
@@ -569,3 +578,67 @@ def _check_probes(
                 )
             )
     return tuple(probes)
+
+
+def _check_event_claims(objective: Objective, probes: tuple[ResolvedProbe, ...]) -> list[Reason]:
+    """#674: an id/rationale claiming an event outcome (or asserting verification) must be proved
+    by a state probe. ``map_arrival`` (including the one a bare ``reach`` target derives) only
+    proves where the player stands, never that a scene, defeat or clear happened. The rule is
+    scoped to ``reach``: ``talk``/``fight`` already need a verification probe, and other kinds
+    resolve their completion from bag/party/dex facts."""
+    if objective.kind != "reach":
+        return []
+    reasons: list[Reason] = []
+    event_claim = bool(
+        _EVENT_CLAIM_RE.search(objective.objective_id)
+        or _EVENT_CLAIM_RE.search(objective.rationale)
+    )
+    verified_claim = bool(_VERIFIED_CLAIM_RE.search(objective.rationale))
+    if not event_claim and not verified_claim:
+        return reasons
+    proof = next(
+        (
+            leaf
+            for probe in probes
+            for leaf in _resolved_probe_leaves(probe)
+            if leaf.kind in _PROOF_KINDS
+        ),
+        None,
+    )
+    if proof is not None:
+        return reasons
+    if verified_claim and not event_claim:
+        reasons.append(
+            Reason(
+                "bad_probe",
+                "rationale",
+                "a rationale asserting verified game state must reference a probe that proves it "
+                "(flag, var or trainer); otherwise drop the verification claim",
+            )
+        )
+        return reasons
+    detail = (
+        "a reach objective whose id or rationale claims an event outcome cannot be proved by map "
+        f"arrival alone: use a flag, var or trainer_defeated probe to prove the event "
+        f"(the id and rationale claim {objective.objective_id!r})"
+    )
+    reasons.append(Reason("bad_probe", "success_probes", detail[:300]))
+    if verified_claim:
+        reasons.append(
+            Reason(
+                "bad_probe",
+                "rationale",
+                "a rationale asserting verified game state must reference a probe that proves it "
+                "(flag, var or trainer); otherwise drop the verification claim",
+            )
+        )
+    return reasons
+
+
+def _resolved_probe_leaves(probe: ResolvedProbe):
+    """One resolved probe or an ``any_of`` group as its authored leaf kinds."""
+    if probe.kind == "any_of":
+        for child in probe.children:
+            yield from _resolved_probe_leaves(child)
+    else:
+        yield probe

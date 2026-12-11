@@ -170,6 +170,44 @@ the same probes and commits completion only at a fresh usable safe boundary.
 `out_of_bounds`, `bad_probe`, `expired`, and `stale_revision`. Removed Phase 3 fields produce
 `schema_invalid`, with the model error naming the removed field.
 
+### Event claims need a state probe, not map arrival
+
+A `reach` objective whose `objective_id` or `rationale` claims a story event outcome (`clear`,
+`scene`, `defeat`, `beat`, `rescue`, `done`) is rejected with `bad_probe` when its success probes
+prove nothing but arrival: `map_arrival` (including the probe a bare `reach` target derives) only
+proves where the player stands, never that a scene, defeat or clear happened. Add a `flag`, `var`,
+`var_at_least` or `trainer_defeated` probe, the facts that actually record the event. Likewise, a
+`reach` rationale containing "verified" must reference a probe that proves it (flag, var or
+trainer); otherwise validation rejects the rationale claim with `bad_probe`. Plain travel
+objectives (`reach_*` ids, neutral rationales) are unaffected.
+
+For example, this is rejected:
+
+```json
+{
+  "objective_id": "four_icefall_clear",
+  "revision": 1,
+  "kind": "reach",
+  "target": {"map": "IcefallCave1F"},
+  "success_probes": [{"kind": "map_arrival", "map": "IcefallCaveB1F"}],
+  "rationale": "Verified game state: the scene is DONE."
+}
+```
+
+Arriving on B1F proves only arrival. The corrected objective proves the event with a saved flag
+(flag numbers come from the local ROM-derived story data; the id and probe must agree):
+
+```json
+{
+  "objective_id": "four_icefall_clear",
+  "revision": 1,
+  "kind": "reach",
+  "target": {"map": "IcefallCave1F"},
+  "success_probes": [{"kind": "flag", "flag": 568}],
+  "rationale": "Verified game state: the scene is DONE."
+}
+```
+
 In process, use compare-and-set:
 
 ```python
