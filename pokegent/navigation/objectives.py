@@ -225,19 +225,33 @@ def resolve_collect_navigation(snapshot, resolved: ResolvedObjective | None, wor
         target_map = (
             source.spawner_map_key or source.map_key if locked_to_spawner else source.map_key
         )
+        # Item balls are collected by standing on a neighbouring tile (abs delta 1) and
+        # pressing A; the ball's own tile is blocked and not walkable. Resolve every
+        # item_ball source to its local-id (npc) target with NO exact x/y, so the adapter
+        # builds local_id and the planner's adjacent-tile matcher routes to a stand tile
+        # instead of labelling the ball's tile a static wall.
+        item_ball = source.kind == "item_ball"
         target = ResolvedTarget(
             group=target_map[0],
             number=target_map[1],
             map_name=(
                 source.spawner_map_name or source.map_name if locked_to_spawner else source.map_name
             ),
-            x=source.x if not locked_to_spawner and source.x is not None else None,
-            y=source.y if not locked_to_spawner and source.y is not None else None,
+            x=(
+                None
+                if locked_to_spawner or item_ball
+                else source.x if source.x is not None else None
+            ),
+            y=(
+                None
+                if locked_to_spawner or item_ball
+                else source.y if source.y is not None else None
+            ),
             npc=(
                 source.spawned_by
                 if locked_to_spawner
                 else source.object_id
-                if source.kind == "npc"
+                if source.kind in ("npc", "item_ball")
                 else None
             ),
             item=resolved.target.item,
