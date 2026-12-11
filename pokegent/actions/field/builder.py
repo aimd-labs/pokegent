@@ -188,6 +188,90 @@ def _mark_teach_options_serving_objective(
     return marked
 
 
+def _gated_exit_conditional_options(options) -> list[Option]:
+    """Attach ADVISORY prerequisite facts to a clearable gated ``warp``/``edge`` exit.
+
+    Follow-up to PR #648 (a map whose only exit is gated by a CLEARABLE field obstacle - Rock
+    Smash / Strength / Cut): the map is not ``sealed`` and the legal ``smash:*`` option IS
+    surfaced, but the blocked exit itself stays an UNSUPPORTED ``needs_field_move`` diagnostic.
+    A blocked exit is not legal input today: CONDITIONAL means "input legal now, outcome
+    uncertain" (options.models.Legality), never a future prerequisite.  An unrelated breakable
+    obstacle cannot prove it clears *this* exit (sorting clearable moves cannot establish a
+    causal link to a specific door), so the exit must NOT be upgraded to a chooseable route and
+    no executor may be admitted before the obstacle is cleared.
+
+    When a selectable (LEGAL/CONDITIONAL) clearable field-move obstacle option is present, each
+    such gated ``warp``/``edge`` exit keeps its UNSUPPORTED legality but gains ADVISORY
+    target-specific facts naming the move to clear first.  The real clearing action remains the
+    immediate ``smash:*`` option; after the rocks clear, the next observe builds the normal typed
+    exit.
+    """
+
+    clearable_moves = {
+        o.facts.get("requirement", {}).get("move")
+        for o in options
+        if o.chooseable
+        and o.facts.get("target", {}).get("kind") == "obstacle"
+        and o.facts.get("target", {}).get("role") != "boulder"  # a pushable Strength boulder is a
+        # boulder_plan (solvable -> legal plan; unsolvable -> the demote contract), never a mere
+        # breakable rock: arming Strength must not upgrade a warp the plan already serves.
+        and isinstance(o.facts.get("requirement"), dict)
+        and o.facts.get("requirement", {}).get("kind") == "field_move"
+        and o.facts.get("requirement", {}).get("move")
+    }
+    if not clearable_moves:
+        return []
+    gate_reason = _typed_gate_reason(sorted(clearable_moves)[0])
+    flagged = []
+    for option in options:
+        target = option.facts.get("target", {})
+        if target.get("kind") not in ("warp", "edge"):
+            continue
+        if option.legality is not Legality.UNSUPPORTED:
+            continue
+        if option.facts.get("reason") != "needs_field_move":
+            continue
+        flagged.append(
+            option.model_copy(
+                update={
+                    "description": (
+                        (option.description or option.label)
+                        + f" Advisory: {gate_reason}."
+                    ),
+                    "facts": FrozenDict(
+                        {
+                            **dict(option.facts),
+                            "reason": "needs_field_move",
+                            "prereq_move": sorted(clearable_moves),
+                            "typed_reason": gate_reason,
+                        }
+                    ),
+                }
+            )
+        )
+    return flagged
+
+
+def _typed_gate_reason(move: str) -> str:
+    """Prose naming the field move the player must clear before the exit opens."""
+    return f"clear the {move} rocks first"
+
+
+def _cut_approach_legal(nav: N.Navigator, search: N.Search) -> bool:
+    """The braille tile's approach is reachable right now (a plan exists to stand and face).
+
+    Only claim "missing Cut" when the door tiles are actually reachable: an unreachable
+    approach is a reachability blocker, not proof Cut is missing.  Absence of a plan (or a
+    plan-construction failure) is UNKNOWN, so this returns False and no diagnostic is emitted.
+    This is the reachable-approach gate of the merged #637 carrier path.
+    """
+    option_id = f"cut_door:{cut_door.RUIN_VALLEY_MAP[0]}:{cut_door.RUIN_VALLEY_MAP[1]}"
+    try:
+        return T.plan_target(nav, search, cut_door.target(option_id)) is not None
+    except Exception:
+        return False
+
+
 def _objective_order_key(option: Option, objective: object | None) -> tuple[int, int, str]:
     """Put the planner's one immediate step first for an explicit objective."""
     return (
@@ -934,10 +1018,19 @@ class FieldBuilder:
         door_option = cut_door.offer(snap, state, nav, search)
         if door_option is not None:
             options.append(door_option)
+        # consolidated #637 gate/carrier path with the P1 reachable-approach and objective gates
+        # below; see needs_cut.  no bespoke duplicate diagnostic is emitted here.
         cut_gate = cut_door.gate_closed(snap, state) and cut_door.serves_objective(
             resolved or objective
         )
         cut_step = door_option if cut_gate else None
+        # Only claim "missing Cut" when the door is provably the current blocker:
+        #  * the gate is closed AND the objective actually serves the Dotted Hole door
+        #    (a closed door elsewhere is UNKNOWN, not a proven missing capability),
+        #  * the flags were readable (gate_closed returns False on unreadable flags -> UNKNOWN).
+        # The "missing Cut" *diagnostic* additionally needs the braille approach reachable now
+        # (an unreachable approach is a reachability blocker, not proof Cut is missing); a
+        # chooseable teach lesson is an independent prep action and stays regardless.
         needs_cut = cut_gate and (
             not field_capability(snap, "cut").available or cut_door.carrier_slot(snap) is None
         )
@@ -951,7 +1044,8 @@ class FieldBuilder:
                 snap, self.tables, menu_openable=menu_openable,
                 teaching_allowed="tm" not in (*ctx.forbid, *objective.forbid),
             )
-            options.append(cut_step)
+            if cut_step.chooseable or _cut_approach_legal(nav, search):
+                options.append(cut_step)
         # Icefall Cave 1F thin ice has no ROM warp row: the map-specific fall option
         # cracks the tile twice (or steps once onto a live cracked tile) to drop to B1F.
         options += thin_ice.offer(snap, state, nav, search)
@@ -1129,6 +1223,16 @@ class FieldBuilder:
                 )
             )
         options += blocked
+        # Consolidated #649 (PR #648 follow-up): a clearable field-move-gated exit (Rock Smash /
+        # Strength / Cut clearing the road out) is a real route exit, not just a blocked diagnostic.
+        # The UNSUPPORTED ``needs_field_move`` warp/edge stays NON-chooseable (a blocked exit is not
+        # legal input today) but gains ADVISORY facts naming the move to clear first; the child
+        # takes the legal ``smash:*`` clearing action, re-observes, and gets the normal typed
+        # exit. Ids are preserved; only advisory facts are added - no executor before clearing.
+        gated_exits = _gated_exit_conditional_options(options)
+        if gated_exits:
+            upgraded_ids = {o.id for o in gated_exits}
+            options = [o for o in options if o.id not in upgraded_ids] + gated_exits
         if cut_gate:
             # The navigation graph can see the warp row before the door's script opens it.
             options = [
@@ -3263,6 +3367,14 @@ class FieldBuilder:
                 dest_warp=info["dest_warp"],
                 dynamic=info["dest"] is None,
             )
+            # Carry the door tile so a consumer can prove a *target-specific* geometry fact
+            # (e.g. the boulder exit plan's relaxed-route control) instead of guessing from
+            # proximity to "any door".  Without the exact tile the gate predicate stays
+            # unprovable and the exit is left legal (absence is unknown, not proof).
+            at = target.at
+            if at is not None:
+                t["x"] = at[0]
+                t["y"] = at[1]
             facts["destination"] = info["dest_name"]
             facts["trigger"] = info["trigger"]
         elif target.kind == "edge":
