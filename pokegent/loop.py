@@ -2662,6 +2662,8 @@ class Runner:
         self._dialog_blocks.append(record)
 
     def _record_result(self, frame: DecisionFrame, option_id: str, result: ActionResult) -> None:
+        if isinstance(self.objectives, ObjectiveSession):
+            self.objectives.record_dex_action(frame, frame.get(option_id), result)
         if self._last_snapshot is not None and isinstance(self.perceiver, Perceiver):
             builder = self.perceiver.builders.for_scene(frame.scene_id)
             if isinstance(builder, FieldBuilder):

@@ -69,6 +69,7 @@ from pokegent.games.gen3.firered.maps.obstacles import kind_for_role
 from pokegent.games.gen3.firered.maps.world import WorldAdapter, WorldView
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.games.gen3.firered.rom.constants import FLAG_BADGE01_GET, NUM_BADGES
+from pokegent.games.gen3.firered.rom.wild import ROD_ITEMS
 from pokegent.goals.models import Objective, probe_leaves
 from pokegent.goals.tracker import evaluate_probe
 from pokegent.goals.validate import ResolvedObjective
@@ -759,8 +760,9 @@ class FieldBuilder:
                         resolved is not None
                         and objective.kind in {"collect", "dex"}
                         and map_key in resolved.navigation_map_keys
-                        and "land"
-                        in dict(resolved.navigation_map_methods).get(map_key, frozenset())
+                        and bool({"land", "water"} & dict(resolved.navigation_map_methods).get(
+                            map_key, frozenset(),
+                        ))
                     )
                 )
                 and (
@@ -1098,6 +1100,7 @@ class FieldBuilder:
                 resolved=resolved,
                 snapshot=snap,
                 pokemon_gift_sources=pokemon_gift_sources,
+                tables=self.tables,
             )
             enriched = self._world_route_opportunity(enriched)
             options = enriched
@@ -1768,8 +1771,19 @@ class FieldBuilder:
         resolved: ResolvedObjective | None = None,
         snapshot=None,
         pokemon_gift_sources=(),
+        tables=None,
     ) -> list[Option]:
         """Project ROM identities and live availability onto today's proven field actions."""
+        method = objective.target.encounter_method if objective is not None else None
+        identity = getattr(getattr(snapshot, "map", None), "identity", None)
+        local = (
+            resolved is None or resolved.target.map_key is None or identity is None
+            or resolved.target.map_key == (identity.group, identity.number)
+        )
+        wanted = objective.target.species if objective is not None else None
+        if objective is not None and objective.kind == "dex" and (wanted or 0) > 151:
+            lookup = getattr(tables, "species_for_dex", None)
+            wanted = (lookup(wanted) or 0) if callable(lookup) else 0
         out: list[Option] = []
         shop_step_assigned = False
         for option in options:
@@ -1862,7 +1876,8 @@ class FieldBuilder:
                     if objective is not None and objective.kind == "collect":
                         facts["serves_goal"] = objective.target.item == item.item_id
             elif target.get("kind") == "grass":
-                encounters = [row for row in view.dex.encounters if row.method == "land"]
+                surface_method = "water" if facts.get("surface") == "water" else "land"
+                encounters = [row for row in view.dex.encounters if row.method == surface_method]
                 facts["encounter_species"] = [row.species for row in encounters]
                 facts["unseen_species"] = [row.name for row in encounters if row.seen is False]
                 facts["encounters"] = [
@@ -1884,8 +1899,8 @@ class FieldBuilder:
                     or (objective.kind == "collect" and objective.target.species is not None)
                 ):
                     facts["serves_goal"] = (
-                        objective.target.species is None
-                        or objective.target.species in facts["encounter_species"]
+                        local and method in (None, surface_method)
+                        and (wanted is None or wanted in facts["encounter_species"])
                     )
             elif option.executor_ref == "field.fish":
                 # The rod cast is a field-action option with no target tile, so the generic
@@ -1895,10 +1910,12 @@ class FieldBuilder:
                 # them.  Without this the legal rod offer reads only as a generic "Use Good
                 # Rod" (no species, no serves_goal, no outcome), so the agent never connects
                 # fishing to an unseen fish-only goal and the player stalls on it.
+                item_id = facts.get("item_id", option.executor_args.get("item_id"))
+                rod = next((name for name, item in ROD_ITEMS.items() if item == item_id), None)
                 fishing_encounters = [
-                    row for row in view.dex.encounters if row.method == "fishing"
+                    row for row in view.dex.encounters if row.method == (rod or "fishing")
                 ]
-                facts["encounter_method"] = "fishing"
+                facts["encounter_method"] = rod or "fishing"
                 facts["encounter_species"] = [
                     row.species for row in fishing_encounters
                 ]
@@ -1924,8 +1941,8 @@ class FieldBuilder:
                     or (objective.kind == "collect" and objective.target.species is not None)
                 ):
                     serves = (
-                        objective.target.species is None
-                        or objective.target.species in facts["encounter_species"]
+                        local and method in (None, rod)
+                        and (wanted is None or wanted in facts["encounter_species"])
                     )
                     facts["serves_goal"] = serves
                     if serves:
@@ -1949,8 +1966,7 @@ class FieldBuilder:
                     if unseen:
                         additions.append(f"Sightings here: fishing only \u2014 {unseen}.")
             elif target.get("kind") in ("surf", "landing"):
-                method = "water" if target.get("kind") == "surf" else "water"
-                encounters = [row for row in view.dex.encounters if row.method == method]
+                encounters = [row for row in view.dex.encounters if row.method == "water"]
                 facts["encounters"] = [
                     {
                         "species": row.species,
@@ -1965,6 +1981,10 @@ class FieldBuilder:
                     }
                     for row in encounters
                 ]
+            elif (target.get("kind") == "pc" and local and option.chooseable
+                  and objective is not None and objective.set_by == "fallback:dex"
+                  and any(probe.kind == "party_species" for probe in objective.success_probes)):
+                facts["serves_goal"] = True
             elif target.get("kind") == "npc" and "local_id" in target:
                 npc = view.npc(int(target["local_id"]))
                 if npc is not None:
@@ -2835,13 +2855,16 @@ class FieldBuilder:
             return False
         return resolved.objective.kind == "team-prep"
 
-    @classmethod
-    def _authorized_item_options(cls, options: list[Option], objective: Objective) -> list[Option]:
+    def _authorized_item_options(self, options: list[Option], objective: Objective) -> list[Option]:
         """Expose every legal field item, with goal-serving items ranked first.
 
         Goal relevance is a ranking signal, not a policy gate. Game-rule diagnostics and the
         explicit objective ``forbid`` policy remain the only reasons an item is unavailable.
         """
+        dex_targets = {
+            probe.species for probe in probe_leaves(objective.success_probes)
+            if objective.set_by == "fallback:dex" and probe.kind == "dex_owned"
+        }
         serving: list[Option] = []
         other: list[Option] = []
         for option in options:
@@ -2855,6 +2878,13 @@ class FieldBuilder:
             }:
                 facts["serves_goal"] = True
                 option = option.model_copy(update={"facts": facts})
+            evolved = facts.get("target_species")
+            if dex_targets and facts.get("evolution") and isinstance(evolved, int):
+                if evolved > 151 and self.tables is not None:
+                    evolved = self.tables.national_dex(evolved)
+                if evolved in dex_targets:
+                    facts["serves_goal"] = True
+                    option = option.model_copy(update={"facts": facts})
             if option.facts.get("serves_goal") is True:
                 serving.append(option)
             else:
@@ -3144,7 +3174,9 @@ class FieldBuilder:
                 resolved is not None
                 and resolved.objective.kind in {"collect", "dex"}
                 and map_key in resolved.navigation_map_keys
-                and "land" in dict(resolved.navigation_map_methods).get(map_key, frozenset())
+                and bool({"land", "water"} & dict(resolved.navigation_map_methods).get(
+                    map_key, frozenset(),
+                ))
             )
             or (resolved is None and objective is not None and objective.kind == "train")
         )
