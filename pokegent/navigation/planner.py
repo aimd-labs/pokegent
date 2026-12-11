@@ -12,6 +12,7 @@ from itertools import count
 from pokegent.events import EventSink, EventType
 from pokegent.games.gen3.firered.maps.map_constants import MAPGRID_UNDEFINED
 from pokegent.games.gen3.firered.maps.map_schema import MapState
+from pokegent.navigation.capabilities import requirement as _capability_requirement
 from pokegent.navigation.graph import NavigationGraph
 from pokegent.navigation.models import (
     CHOICE_REQUIREMENTS,
@@ -44,6 +45,19 @@ BLOCKED_SEARCH_TRUNCATED_FACT = "blocked route search truncated to keep the fron
 AVAILABLE_SEARCH_TRUNCATED_FACT = (
     "available route search truncated to keep the frontier reserve"
 )
+# Capabilities that can gate entry to a whole map (Surf, Cut, ...). When a requested dex wild
+# map is reachable only once one of these is granted, ``plan_to_maps`` surfaces the missing one
+# as a gate instead of silently serving a lower-odds reachable alternate (DIAG fix B:
+# route24-ceruleancave -- no Surf -> CeruleanCave_1F unreachable, planner served RockTunnel_B1F
+# 4%/1%). Ordering tries common mobility gates first so the gate is found cheaply.
+_MOVEMENT_CAPABILITY_KEYS = (
+    "surf", "cut", "strength", "rock_smash", "waterfall", "flash", "poke_flute", "fly",
+    "bicycle",
+)
+# A reachability probe deciding that a requested map is capability-gated never expands beyond
+# this many nodes; it short-circuits the moment the target map is reached.
+_CAPABILITY_GATE_PROBE_LIMIT = 100_000
+
 _objective_work: ContextVar[list[int] | None] = ContextVar("objective_work", default=None)
 
 
@@ -437,14 +451,84 @@ class NavigationPlanner:
         """
         if not map_keys:
             return None
+        requested = frozenset(map_keys)
         for node, cost, parent, explored in self.reachable_nodes(
             start, capabilities, live=live, limit=limit, exclude_kinds=exclude_kinds, phase="maps",
         ):
-            if node.map_key in map_keys:
-                return NavigationPlan(
+            if node.map_key in requested:
+                plan = NavigationPlan(
                     start, NavigationTarget(*node.map_key), cost,
                     self._route(parent, node), explored=explored,
                 )
+                return (
+                    self._surface_missing_capability_gate(plan, start, requested, capabilities)
+                    or plan
+                )
+        return None
+
+    def _surface_missing_capability_gate(
+        self,
+        plan: NavigationPlan,
+        start: NavigationNode,
+        requested: frozenset[tuple[int, int]],
+        capabilities: CapabilityState,
+    ) -> NavigationPlan | None:
+        """Surface a missing-capability gate instead of a silent lower-odds alternate.
+
+        The graph and the capability math are correct; the serving gap is that when the
+        intended source map (e.g. CeruleanCave_1F) is unreachable because the party lacks a
+        capability (Surf), ``plan_to_maps`` quietly serves the next reachable map in the
+        requested set.  When any requested map is reachable only once a capability the party
+        lacks is granted, attach a ``blocked_route_fact`` naming that capability and the
+        unreachable intended map, and add the requirement to ``unmet``, so the caller can see
+        the gate instead of chasing a worse-odds alternate.  The reachable route is preserved
+        (the player still has a plan).  Probes are skipped under an active objective-frame
+        budget so they can never flip a valid served plan into budget exhaustion.
+        """
+        if objective_frame_budget_state() is not None:
+            return None
+        served_key = plan.target.map_key
+        candidates = {key for key in requested if key != served_key}
+        if not candidates:
+            return None
+        for key in _MOVEMENT_CAPABILITY_KEYS:
+            if capabilities.has(key):
+                continue
+            granted = replace(
+                capabilities,
+                capabilities=capabilities.capabilities | {key},
+            )
+            for target_key in sorted(candidates):
+                reached = self._probe_map_reachable(
+                    start, frozenset({target_key}), granted, _CAPABILITY_GATE_PROBE_LIMIT
+                )
+                if reached is None:
+                    continue
+                unmet = _capability_requirement(key, capabilities).label
+                fact = (
+                    f"{self._map_name(target_key)} unreachable from the current position: "
+                    f"needs {unmet}; serving {self._map_name(served_key)} as a reachable alternate"
+                )
+                return replace(
+                    plan,
+                    unmet=plan.unmet + (unmet,),
+                    blocked_route_fact=fact,
+                )
+        return None
+
+    def _probe_map_reachable(
+        self,
+        start: NavigationNode,
+        targets: frozenset[tuple[int, int]],
+        capabilities: CapabilityState,
+        limit: int,
+    ) -> NavigationNode | None:
+        """The first ``targets`` map reached under ``capabilities`` within ``limit``, or None."""
+        for node, _cost, _parent, _explored in self.reachable_nodes(
+            start, capabilities, live=None, limit=limit, phase="maps",
+        ):
+            if node.map_key in targets:
+                return node
         return None
 
     def plan_to_tiles(
