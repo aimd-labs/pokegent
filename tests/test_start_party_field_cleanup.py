@@ -12,7 +12,8 @@ def observation(task="Task_CancelAfterAorBPress", callback="CB2_UpdatePartyMenu"
               menu=None, yes_no=None, summary_screen_open=False)
     ui = NS(valid=True, main=NS(valid=True, callback2=NS(name=callback, verified=True)),
             tasks=NS(valid=True, active=(NS(func=NS(name=task, verified=True)),)),
-            field=NS(fade_active=False, forced_movement=False), menu=menu,
+            field=NS(valid=True, fade_active=False, forced_movement=False, prevent_step=False),
+            menu=menu,
             text=NS(waiting_for_button=False), script=NS(running=False, controls_locked=False))
     return NS(snapshot=NS(ui=ui), scene=NS(scene_id="party.list", busy=True))
 

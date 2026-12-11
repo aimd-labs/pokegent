@@ -54,7 +54,7 @@ def recovery_snapshot(task_name, *, ack=False, field=False):
         menu=menu, script=S.ScriptEvidence(**section, running=False, controls_locked=False,
                                          status_name="shutdown", mode_name="stopped"),
         field=S.FieldEvidence(**section, fade_active=False, forced_movement=False,
-                              moving=False, turning=False),
+                              moving=False, turning=False, prevent_step=False),
         confidence={name: 1.0 for name in ("main", "tasks", "text", "menu", "field", "script")})
     return StateSnapshot.create(rom_profile="synthetic", snapshot_seq=1, health=Health(valid=True),
         player=Player(name="Test", gender="male", tid=0, sid=0, map_group=0, map_num=0,

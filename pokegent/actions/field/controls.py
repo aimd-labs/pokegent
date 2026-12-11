@@ -38,6 +38,8 @@ COMPASS = {"N": "north", "S": "south", "W": "west", "E": "east"}
 #: Bounded step counts. The walk stops early when a step does not move the avatar.
 WALK_STEPS = (1, 2, 4, 8)
 MAX_WALK_STEPS = max(WALK_STEPS)
+#: frames a press may take to settle (a step is 16 frames, a turn 8; busy-but-owned frames wait)
+STEP_SETTLE = 80
 BUTTONS = ("A", "B")
 PRESS_HOLD, PRESS_WAIT = 2, 1
 #: Field moves usable from the party menu on the faced tile: key -> (name, move id).
@@ -60,10 +62,15 @@ def is_control(option: Option) -> bool:
 def withheld_reason(snapshot: Any, scene: Any) -> str | None:
     """Why fresh RAM does not show a free, controllable avatar; ``None`` when it does.
 
-    ``PLAYER_AVATAR_FLAG_CONTROLLABLE`` is deliberately not consulted: it is 0 on most idle
-    overworld frames and only set around forced-movement logic (see ``map_schema``), so gating
-    on it withheld the controls on almost every frame after a field action. Script locks and
-    forced movement are covered by ``_free_field_observation``.
+    ``PLAYER_AVATAR_FLAG_CONTROLLABLE`` is not a general input-ready bit: it is 0 on most idle
+    overworld frames, so it never decides an ordinary tile. It only matters on a forced-movement
+    tile, where it says whether the game skips the slide for the next step. Script locks and
+    menus are covered by ``_free_field_observation``.
+
+    The primitive controls need positively observed ready input ownership: ``preventStep``
+    False (true or unknown withholds) and no active or pending forced move
+    (:func:`~pokegent.actions.field.evidence.input_withheld`, shared with the classifier and
+    ``_free_field_observation``). Checked before ``scene busy`` so the telemetry names the cause.
     """
     from pokegent.actions.field.macros import _free_field_observation
     from pokegent.pipeline import Observation
@@ -72,10 +79,16 @@ def withheld_reason(snapshot: Any, scene: Any) -> str | None:
     player = getattr(state, "player", None)
     if scene.scene_id not in _MOVEMENT_SCENES:
         return "not a movement scene"
-    if scene.busy:
-        return "scene busy"
     if player is None:
         return "player unreadable"
+    try:
+        not_owned = E.input_withheld(snapshot)
+    except Exception as exc:  # unreadable evidence withholds the controls (fail closed)
+        return f"input ownership unreadable ({type(exc).__name__})"
+    if not_owned is not None:
+        return not_owned
+    if scene.busy:
+        return "scene busy"
     if player.forced:
         return "forced movement"
     if player.moving:
@@ -294,8 +307,29 @@ def _settled(obs: Any) -> bool:
     return player is not None and not player.moving and player.tile_transition_state == 0
 
 
+def _owns_input(obs: Any) -> bool:
+    """Fresh RAM still shows the d-pad as the player's (re-checked before every further step)."""
+    try:
+        return E.input_withheld(obs.snapshot) is None
+    except Exception:
+        return False
+
+
+def _boundary(obs: Any) -> bool:
+    """After a press: the game took over, or the avatar stands still and the frame is either
+    ready again or no longer the player's (preventStep, a pending or active forced move)."""
+    if obs.scene.scene_id not in _MOVEMENT_SCENES:
+        return True
+    return _settled(obs) and (not obs.scene.busy or not _owns_input(obs))
+
+
 def walk(ctx: StepContext):
-    """Face ``direction`` and step up to ``steps`` tiles, one verified tile at a time."""
+    """Face ``direction`` and step up to ``steps`` tiles, one verified tile at a time.
+
+    The walk manages its own busy boundary (``macro_manages_busy``): after every press it waits
+    for a still, ready avatar and ends as soon as fresh RAM no longer shows the d-pad as the
+    player's, instead of waiting for the game to hand it back and pressing on (#683).
+    """
     from pokegent.actions.field.macros import BUTTON, STEP_HOLD, STEP_WAIT, TURN_HOLD, TURN_WAIT
     from pokegent.pipeline import Observation
 
@@ -305,15 +339,17 @@ def walk(ctx: StepContext):
     player = ctx.snapshot.map.player
     if player.facing != direction:
         obs = yield Tap(BUTTON[direction], hold_frames=TURN_HOLD, wait_frames=TURN_WAIT)
-        obs = yield WaitUntil(_settled, max_frames=30)
-        if obs.scene.scene_id not in _MOVEMENT_SCENES:
+        obs = yield WaitUntil(_boundary, max_frames=STEP_SETTLE)
+        if obs.scene.scene_id not in _MOVEMENT_SCENES or not _owns_input(obs):
             return obs
     for _ in range(steps):
         before = _where(obs)
         obs = yield Tap(BUTTON[direction], hold_frames=STEP_HOLD, wait_frames=STEP_WAIT)
-        obs = yield WaitUntil(_settled, max_frames=60)
+        obs = yield WaitUntil(_boundary, max_frames=STEP_SETTLE)
         if obs.scene.scene_id not in _MOVEMENT_SCENES:
             return obs  # the game took over; its own family owns the next decision
+        if not _owns_input(obs):
+            return obs  # preventStep, a forced move (ice, current ...) or unknown: stop pressing
         after = _where(obs)
         if after is None or after == before or after[:2] != before[:2]:
             return obs  # blocked, unreadable or a new map: stop here
@@ -366,8 +402,8 @@ def executor_specs(macros: Any) -> list[ExecutorSpec]:
             args={"direction": Arg(str, choices=DIRECTIONS),
                   "steps": Arg(int, choices=WALK_STEPS)},
             allowed_scenes=walk_allowed,
-            max_inputs=MAX_WALK_STEPS + 1, max_frames=MAX_WALK_STEPS * 90 + 60,
-            settle_frames=300, settle_wall_s=20.0,
+            max_inputs=MAX_WALK_STEPS + 1, max_frames=(MAX_WALK_STEPS + 1) * (STEP_SETTLE + 10),
+            settle_frames=300, settle_wall_s=20.0, macro_manages_busy=True,
         ),  # fmt: skip
         ExecutorSpec(
             PRESS, ExecutionKind.ATOMIC, press,
