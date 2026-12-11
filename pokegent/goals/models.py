@@ -62,6 +62,7 @@ PROBE_KINDS = (
     "var",
     "var_at_least",
     "any_of",
+    "event",
     "badge",
     "trainer_defeated",
     "party_healthy",
@@ -222,6 +223,29 @@ class DexCountProbe(_Frozen):
     min: int = Field(ge=0, le=151)
 
 
+#: A saved-state fact that records an event. These are the only leaves an event claim may use;
+#: map arrival, party shape, bag contents and money are not event evidence.
+EventProof = Annotated[
+    FlagProbe | VarProbe | VarAtLeastProbe | BadgeProbe | TrainerDefeated | GameClear,
+    Field(discriminator="kind"),
+]
+
+
+class EventProbe(_Frozen):
+    """An explicitly named event outcome and the saved-state fact asserted to record it.
+
+    ``event`` is the claim (for example ``game_clear``); ``proof`` is the fact the author says
+    makes it true. Validation accepts the proof only when the game adapter's event contract lists
+    that same fact for ``event``; a bare flag cannot acquire event meaning from a free-text
+    rationale, an unrelated id or an already-set unrelated fact. The tracker evaluates the proof,
+    and every successful ``any_of`` alternative must carry the wrapper for the same event.
+    """
+
+    kind: Literal["event"] = "event"
+    event: str = Field(pattern=OBJECTIVE_ID_RE.pattern)
+    proof: EventProof
+
+
 LeafProbe = Annotated[
     MapArrival
     | FlagProbe
@@ -238,7 +262,8 @@ LeafProbe = Annotated[
     | ItemProbe
     | MoneyAtLeastProbe
     | DexOwnedProbe
-    | DexCountProbe,
+    | DexCountProbe
+    | EventProbe,
     Field(discriminator="kind"),
 ]
 
@@ -255,7 +280,15 @@ def probe_leaves(probes):
     """Authored or resolved leaves for guidance; never replace tracker conjunctions."""
     for probe in probes:
         if probe.kind == "any_of":
-            yield from probe.children
+            # Recurse: an authored event inside the group must unwrap its proof too.
+            yield from probe_leaves(probe.children)
+        elif probe.kind == "event":
+            # Guidance wants the state fact that proves the event, not the claim wrapper.
+            proof = getattr(probe, "proof", None)
+            if proof is not None:
+                yield from probe_leaves((proof,))
+            else:
+                yield from probe_leaves(probe.children)
         else:
             yield probe
 

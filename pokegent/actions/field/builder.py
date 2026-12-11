@@ -1831,7 +1831,7 @@ class FieldBuilder:
 
     @staticmethod
     def _probe_text(probe) -> str:
-        if probe.kind in ("any_of", "var_at_least"):
+        if probe.kind in ("any_of", "event", "var_at_least"):
             return probe.label()
         if probe.kind == "var":
             return f"var 0x{probe.var:X} == {probe.value}"
