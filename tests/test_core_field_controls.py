@@ -109,7 +109,40 @@ def test_controls_are_withheld_without_a_controllable_avatar(change, monkeypatch
     else:
         scene = SceneResult(scene_id="field.free", confidence=1, busy=True, detector="synthetic")
     snap = snap.model_copy(update={"ui": ui})
-    assert not any(o.id.startswith("ctl:") for o in _frame_options(snap, scene))
+    draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=scene))
+    assert not any(o.id.startswith("ctl:") for o in draft.options)
+    # never silent: the draft says why (options.built publishes it as controls_withheld)
+    assert isinstance(draft.context["controls"]["withheld"], str)
+
+
+def _with_player(snap, **update):
+    player = snap.map.player.model_copy(update=update)
+    return snap.model_copy(update={"map": snap.map.model_copy(update={"player": player})})
+
+
+def test_controls_are_offered_on_an_idle_frame_whatever_the_avatar_controllable_bit(monkeypatch):
+    """Live 11.12. (Icefall Cave, maps 1:110-112): PLAYER_AVATAR_FLAG_CONTROLLABLE is 0 on most idle
+    overworld frames, so gating on it withheld the controls after every field action."""
+    _planner_blind(monkeypatch)
+    for flag in (False, True):
+        snap = _with_player(_start(), controllable_flag=flag)
+        draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=FREE))
+        assert {"ctl:walk:N:1", "ctl:press:a"} <= _ids(draft.options), flag
+        assert "withheld" not in draft.context["controls"]
+
+
+@pytest.mark.parametrize(("update", "reason"), [
+    ({"moving": True}, "player moving"),
+    ({"forced": True}, "forced movement"),
+])  # fmt: skip
+def test_a_moving_or_forced_avatar_withholds_the_controls_with_a_reason(
+    update, reason, monkeypatch
+):
+    _planner_blind(monkeypatch)
+    snap = _with_player(_start(), **update)
+    draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=FREE))
+    assert not any(o.id.startswith("ctl:") for o in draft.options)
+    assert draft.context["controls"] == {"withheld": reason}
 
 
 def test_the_observation_names_position_facing_and_surroundings():
