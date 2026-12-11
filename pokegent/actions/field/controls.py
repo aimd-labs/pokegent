@@ -205,7 +205,7 @@ def observation(snapshot: Any) -> dict[str, Any] | None:
             for w in state.warps[:_LISTED]
         ],
         "objects": [
-            {"local_id": o.local_id, "x": o.x, "y": o.y, "role": o.role}
+            {"npc": o.local_id, "x": o.x, "y": o.y, "role": o.role}
             for o in state.objects
             if o.hidden_flag_set is not True and (o.live is None or not o.live.invisible)
         ][:_LISTED],
