@@ -105,6 +105,16 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
    rule 10's single bounded agent window (including wait choices), even when no-progress
    escalation is disabled. A screen requiring A may still exhaust the window and SAFE_PAUSE.
    Other deciders and invalid/unsupported-state handling are unchanged.
+   Core field controls (#673): in `field.free` and `field.darkness`, whenever fresh RAM shows a
+   free, controllable avatar (no script, menu, forced movement or input lock), the frame also
+   offers `ctl:walk:<dir>:<1|2|4|8>`, `ctl:face:<dir>`, `ctl:press:a|b` and, with a carrier and
+   badge, `ctl:field_move:<cut|surf|strength|rock_smash|waterfall>` on the faced tile, plus a
+   bounded `controls` observation (map, position, facing, next-step outcomes, warps, objects).
+   They do not depend on the planner, bypass ranking and the count cap, are listed last, and
+   are never demoted by the field failure ledger; the runner's no-progress guard still applies.
+   Each passes the same revalidation, input budget and RAM verification (walk: typed `blocked`;
+   field move: typed `field_move_refused` with menu cleanup). Hybrid gives System One the frame
+   without controls; a frame with only controls escalates to the agent (`no_planner_option`).
 9. A singleton chooseable set is not a general bypass: the runner directly executes only a
    non-unknown-scene forced pure wait (deterministic or autoplay-safe executor, or `inputs == 0`).
    The legacy `decision.forced` EventType is not emitted by this path. In hybrid mode one

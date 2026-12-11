@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any
 
 from pokegent.actions._exec.contracts import ActionContract, ExpectedState
 from pokegent.actions._exec.models import ActionResult, ActionStatus
-from pokegent.actions.field import bike, cut_door, fieldmenu, fly, thin_ice
+from pokegent.actions.field import bike, controls, cut_door, fieldmenu, fly, thin_ice
 from pokegent.actions.field import evidence as E
 from pokegent.actions.field import nav as N
 from pokegent.actions.field import targets as T
@@ -543,7 +543,9 @@ class FieldBuilder:
             return self._trainer_vision(ctx)
         if scene_id not in (E.FREE, E.DARKNESS):
             return FrameDraft(options=(), state_fingerprint=fingerprint(scene_id))
-        return self._free(ctx)
+        # Core controls (#673) are appended whatever the planner produced, so a missing or
+        # truncated planner option never leaves a controllable avatar without a legal action.
+        return controls.with_controls(self._free(ctx), ctx)
 
     def record_action_result(
         self, snapshot: StateSnapshot, frame: DecisionFrame, option_id: str, result: ActionResult,
@@ -552,8 +554,8 @@ class FieldBuilder:
         if frame.scene_id not in (E.FREE, E.DARKNESS):
             return
         option = frame.get(option_id)
-        if option is None or not option.chooseable:
-            return
+        if option is None or not option.chooseable or controls.is_control(option):
+            return  # core controls are never demoted; the runner's no-progress guard bounds them
         scope = field_failure_scope(snapshot, frame.goal_id, frame.goal_revision)
         if scope is None:
             return

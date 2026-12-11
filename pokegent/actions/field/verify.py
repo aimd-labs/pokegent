@@ -447,7 +447,10 @@ def item_applied_failure_reason(ctx: VerifyContext, catalog: ItemCatalog | None)
 
 
 def verifier_specs(*, item_catalog: ItemCatalog | None = None) -> list[VerifierSpec]:
+    from pokegent.actions.field import controls
+
     return [
+        *controls.verifier_specs(),
         VerifierSpec(
             B.PC_WARP,
             warp_done,

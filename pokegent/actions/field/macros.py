@@ -4036,6 +4036,9 @@ def executor_specs(
     ``field.push_boulders``."""
     macros = FieldMacros(ledger, prompt_policy, item_catalog, walk_step_limit)
     specs = macros.specs()
+    from pokegent.actions.field import controls
+
+    specs += controls.executor_specs(macros)
     if plans is not None:
         from pokegent.actions.field.boulder_macro import macro_spec
 

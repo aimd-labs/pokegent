@@ -1,0 +1,372 @@
+"""Core field controls (#673): primitive actions that do not depend on the option planner.
+
+The #661 shape: the planner's route search drops the Ruin Valley door warp and the Cut action,
+so the frame offers neither. The controls alone must still let the agent walk to the braille
+tile, face it, use Cut and enter the opened door. Synthetic RAM only: no ROM, no save.
+"""
+
+from types import SimpleNamespace
+
+import pytest
+from test_field_start_menu_entry import START_MENU, _ScriptedPerceiver, _ui
+from test_ruin_valley_cut_door import (
+    BRAILLE_TILE,
+    FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE,
+    OPTION_ID,
+    _at_cut_gate,
+    _state,
+)
+
+from addons.system_one import hybrid
+from addons.system_one.hybrid import HybridDecider
+from pokegent.actions._exec.executor import Executor
+from pokegent.actions._exec.models import ActionStatus, Tap
+from pokegent.actions._exec.registry import ExecutorRegistry, StepContext, VerifierRegistry
+from pokegent.actions.field import controls, macros, verify
+from pokegent.actions.field.builder import FieldBuilder
+from pokegent.errors import ErrorCode
+from pokegent.games.gen3 import mechanics_ids as I
+from pokegent.games.gen3.firered.reader.schemas import FlagSet
+from pokegent.options.models import ChoiceResult, DecisionFrame, Legality, Option, fingerprint
+from pokegent.options.registry import BuildContext, FrameDraft
+from pokegent.pipeline import Observation, Perceiver
+from pokegent.state.scenes import SceneResult
+
+FREE = SceneResult(scene_id="field.free", confidence=1, detector="synthetic")
+DOTTED_HOLE = (3, 67)
+DOOR = (24, 24)
+
+
+def _start():
+    """Ruin Valley at (20, 30) facing south, a Cut carrier with the Cascade Badge, door shut."""
+    return _at_cut_gate((I.MOVE_CUT, 0, 0, 0))
+
+
+def _planner_blind(monkeypatch):
+    """Model the #661 truncation: the planner offers no door warp and no Cut action at all."""
+
+    def nothing(_self, ctx):
+        return FrameDraft(options=(), state_fingerprint=fingerprint("field.free", x=1))
+
+    monkeypatch.setattr(FieldBuilder, "_free", nothing)
+
+
+def _frame_options(snap, scene=FREE):
+    return FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=scene)).options
+
+
+def _ids(options):
+    return {option.id for option in options if option.chooseable}
+
+
+# -- offer -------------------------------------------------------------------------------------
+
+
+def test_controls_are_offered_when_the_planner_offers_nothing(monkeypatch):
+    _planner_blind(monkeypatch)
+    ids = _ids(_frame_options(_start()))
+
+    assert OPTION_ID not in ids and "warp:3:61:0" not in ids
+    assert {f"ctl:walk:{d}:{n}" for d in "NSWE" for n in controls.WALK_STEPS} <= ids
+    # Facing south already: only the three other turns.
+    assert {"ctl:face:N", "ctl:face:W", "ctl:face:E"} <= ids and "ctl:face:S" not in ids
+    assert {"ctl:press:a", "ctl:press:b", "ctl:field_move:cut"} <= ids
+
+
+def test_controls_join_the_planner_options_without_replacing_them():
+    options = _frame_options(_start())
+    ids = _ids(options)
+    assert OPTION_ID in ids  # the ordinary planner offer stays
+    assert "ctl:walk:N:1" in ids
+    planner = [o.id for o in options if not controls.is_control(o)]
+    assert [o.id for o in options][: len(planner)] == planner  # controls come last
+
+
+def test_field_moves_need_a_carrier_and_the_badge(monkeypatch):
+    _planner_blind(monkeypatch)
+    no_badge = _at_cut_gate((I.MOVE_CUT, 0, 0, 0), badge=False)
+    no_carrier = _at_cut_gate((I.MOVE_STRENGTH, 0, 0, 0))
+    assert "ctl:field_move:cut" not in _ids(_frame_options(no_badge))
+    assert "ctl:field_move:cut" not in _ids(_frame_options(no_carrier))
+    assert "ctl:walk:N:1" in _ids(_frame_options(no_carrier))
+
+
+@pytest.mark.parametrize("change", ["script", "locked", "menu", "forced", "scene"])
+def test_controls_are_withheld_without_a_controllable_avatar(change, monkeypatch):
+    _planner_blind(monkeypatch)
+    snap = _start()
+    ui = snap.ui
+    scene = FREE
+    if change == "script":
+        ui = ui.model_copy(update={"script": ui.script.model_copy(update={"running": True})})
+    elif change == "locked":
+        script = ui.script.model_copy(update={"controls_locked": True})
+        ui = ui.model_copy(update={"script": script})
+    elif change == "menu":
+        ui = _ui(start=START_MENU, menu_type="start_menu")
+    elif change == "forced":
+        ui = ui.model_copy(update={"field": ui.field.model_copy(update={"forced_movement": True})})
+    else:
+        scene = SceneResult(scene_id="field.free", confidence=1, busy=True, detector="synthetic")
+    snap = snap.model_copy(update={"ui": ui})
+    assert not any(o.id.startswith("ctl:") for o in _frame_options(snap, scene))
+
+
+def test_the_observation_names_position_facing_and_surroundings():
+    draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=_start(), scene=FREE))
+    facts = draft.context["controls"]
+    assert facts["map"] == {"group": 3, "number": 61, "name": "SixIsland_RuinValley"}
+    assert facts["position"] == [20, 30] and facts["facing"] == "S"
+    assert set(facts["next_step"]) == set("NSWE")
+    assert facts["warps"] == [{"x": 24, "y": 24, "to": "SixIsland_DottedHole_1F"}]
+
+
+def test_controls_bypass_the_ranking_cap():
+    planner = tuple(
+        Option(id=f"tile:{n}", label=f"Tile {n}", legality=Legality.LEGAL,
+               executor_ref="field.walk_to", facts={"steps": n})
+        for n in range(30)
+    )  # fmt: skip
+    ctl = tuple(o for o in _frame_options(_start()) if controls.is_control(o))
+    visible, hidden = Perceiver._meaningful_alternatives(
+        "field.free", (*planner, *ctl), (), max_visible_options=15
+    )
+    assert [o.id for o in visible[-len(ctl):]] == [o.id for o in ctl]
+    assert len(visible) == 15 + len(ctl)
+    assert not any(controls.is_control(o) for o in hidden)
+
+
+def test_control_failures_never_demote_the_control():
+    builder = FieldBuilder(field_menu=False)
+    snap = _start()
+    frame = DecisionFrame.from_options(
+        _frame_options(snap), decision_id="d1", run_id="r", snapshot_seq=1,
+        scene_id="field.free", scene_confidence=1.0,
+        state_fingerprint="sha256:" + "0" * 64,
+    )  # fmt: skip
+    failed = SimpleNamespace(
+        status=ActionStatus.UNCERTAIN, error_code=ErrorCode.E_POSTCONDITION_NOT_MET,
+        interrupted_scene=None, progressed=False, non_positional_progress=None,
+    )  # fmt: skip
+    for _ in range(4):
+        builder.record_action_result(snap, frame, "ctl:walk:N:1", failed, window=8)
+    assert "ctl:walk:N:1" in _ids(builder.build(BuildContext(snapshot=snap, scene=FREE)).options)
+
+
+# -- replay through the real executor -----------------------------------------------------------
+
+
+class _Field:
+    """Scripted game: direction taps turn or step one tile; a stubbed Cut opens the door."""
+
+    min_fps = 60.0
+    wall_slack_s = 5.0
+
+    def __init__(self, snap, blocked=frozenset()):
+        self.snap = snap
+        self.blocked = set(blocked)
+        self.taps = []
+        self.frames = 0
+
+    def observe(self):
+        return Observation(self.snap, FREE)
+
+    def _place(self, x, y, facing, map_key=None):
+        state = self.snap.map
+        if map_key is not None:
+            state = _state(map_key=map_key, name="SixIsland_DottedHole_1F")
+        player = state.player.model_copy(update={
+            "x": x, "y": y, "avatar_x": x, "avatar_y": y, "save_x": x, "save_y": y,
+            "facing": facing,
+        })  # fmt: skip
+        self.snap = self.snap.model_copy(update={
+            "map": state.model_copy(update={"player": player}),
+        })  # fmt: skip
+
+    def tap(self, buttons, hold_frames=2, wait_frames=1):
+        self.taps.append(buttons)
+        delta = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
+        facing = {"up": "N", "down": "S", "left": "W", "right": "E"}
+        player = self.snap.map.player
+        if buttons in delta:
+            if player.facing != facing[buttons]:
+                self._place(player.x, player.y, facing[buttons])
+            else:
+                dx, dy = delta[buttons]
+                to = (player.x + dx, player.y + dy)
+                if to == DOOR and self._door_open():
+                    self._place(5, 5, "N", map_key=DOTTED_HOLE)
+                elif to not in self.blocked and to != DOOR:
+                    self._place(*to, player.facing)
+        elif buttons == "cut":
+            # pret CutMoveRuinValleyCheck: on the braille tile, facing north, flag clear.
+            if (player.x, player.y) == BRAILLE_TILE and player.facing == "N":
+                self.snap = self.snap.model_copy(update={
+                    "flags": FlagSet(set_ids=(FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE,)),
+                })  # fmt: skip
+        self._tick(hold_frames + wait_frames)
+        return hold_frames
+
+    def _tick(self, frames):
+        now = (self.snap.emulator_frame or 0) + frames
+        self.snap = self.snap.model_copy(update={"emulator_frame": now})
+
+    def _door_open(self):
+        flags = self.snap.flags
+        return flags is not None and flags.is_set(FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE)
+
+    def advance_frames(self, frames):
+        self.frames += frames
+        self._tick(frames)
+        return frames
+
+    def release_all(self):
+        return None
+
+
+@pytest.fixture
+def run(monkeypatch):
+    def party_cut(_self, _ctx):
+        yield Tap("cut")  # stands in for START -> party -> Cut, covered by the Flash tests
+
+    monkeypatch.setattr(macros.FieldMacros, "_use_party_field_move", party_cut)
+    _planner_blind(monkeypatch)
+    executors, verifiers = ExecutorRegistry(), VerifierRegistry()
+    for spec in macros.executor_specs():
+        executors.register(spec)
+    for spec in verify.verifier_specs():
+        verifiers.register(spec)
+
+    def choose(game, option_id):
+        options = {o.id: o for o in _frame_options(game.snap) if o.chooseable}
+        assert option_id in options, sorted(options)  # offered on the fresh frame
+        option = options[option_id]
+        executor = Executor(
+            game, executors, verifiers, _ScriptedPerceiver(game.observe),
+            clock=lambda: 0.0, interrupt_requested=lambda: False,
+        )  # fmt: skip
+        ctx = StepContext(option, option.executor_args, None, game.snap, FREE)
+        return executor._run(
+            executors.get(option.executor_ref), verifiers.get(option.postcondition_ref), ctx, {}
+        )
+
+    return choose
+
+
+def test_issue_661_sealed_door_is_passable_through_controls_alone(run):
+    game = _Field(_start())
+    for option_id in ("ctl:walk:E:4", "ctl:walk:N:4", "ctl:walk:N:1"):
+        result = run(game, option_id)
+        assert result.status is ActionStatus.APPLIED, (option_id, result.reason)
+        assert result.verified_outcome is True
+    player = game.snap.map.player
+    assert ((player.x, player.y), player.facing) == (BRAILLE_TILE, "N")
+
+    # The door is still shut: walking north is a typed, bounded failure, not a stall.
+    blocked = run(game, "ctl:walk:N:1")
+    assert blocked.status is ActionStatus.UNCERTAIN
+    assert blocked.error_code is ErrorCode.E_POSTCONDITION_NOT_MET
+    assert blocked.failure_reason == "blocked"
+
+    cut = run(game, "ctl:field_move:cut")
+    assert cut.status is ActionStatus.APPLIED, cut.reason
+    assert game.snap.flags.is_set(FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE)
+
+    entered = run(game, "ctl:walk:N:1")
+    assert entered.status is ActionStatus.APPLIED, entered.reason
+    ident = game.snap.map.identity
+    assert (ident.group, ident.number) == DOTTED_HOLE
+
+
+def test_walk_stops_at_the_first_blocked_step_within_its_budget(run):
+    game = _Field(_start(), blocked={(23, 30)})
+    result = run(game, "ctl:walk:E:8")
+    assert result.status is ActionStatus.APPLIED
+    assert (game.snap.map.player.x, game.snap.map.player.y) == (22, 30)
+    # One turn, two steps, one refused step: never the full eight.
+    assert game.taps == ["right", "right", "right", "right"]
+
+
+def test_face_and_press_are_verified(run):
+    game = _Field(_start())
+    turned = run(game, "ctl:face:W")
+    assert turned.status is ActionStatus.APPLIED and game.snap.map.player.facing == "W"
+    pressed = run(game, "ctl:press:a")
+    assert pressed.status is ActionStatus.APPLIED and game.taps[-1] == "a"
+
+
+def test_control_args_are_bounded():
+    specs = {spec.ref: spec for spec in macros.executor_specs()}
+    walk = specs[controls.WALK]
+    assert walk.check_args({"direction": "N", "steps": 8}) is None
+    assert walk.check_args({"direction": "N", "steps": 9}) is not None
+    assert walk.check_args({"direction": "NE", "steps": 1}) is not None
+    assert walk.max_inputs == controls.MAX_WALK_STEPS + 1
+    press = specs[controls.PRESS]
+    assert press.check_args({"button": "START"}) is not None
+    move = specs[controls.FIELD_MOVE]
+    assert move.check_args({"party_slot": 0, "move_id": I.MOVE_FLY}) is not None
+
+
+# -- hybrid: System One keeps its planner view; an empty planner set goes to the agent ----------
+
+
+def _hybrid(monkeypatch, claim):
+    seen = []
+
+    class Bridge:
+        port = 19760
+
+        def __init__(self, *args, **kwargs):
+            self.offers = []
+
+        def bind_agent_request(self, callback):
+            self.callback = callback
+
+        def offer(self, offered, **kwargs):
+            self.offers.append((offered, kwargs))
+            return ChoiceResult(option_id="ctl:walk:N:1", confidence=1.0, provider_id="agent")
+
+        def record_action_result(self, *args, **kwargs):
+            pass
+
+    monkeypatch.setattr(hybrid, "ExternalDecider", Bridge)
+
+    def decide(frame):
+        seen.append(frame)
+        return claim
+
+    system1 = SimpleNamespace(decide=decide, health=lambda: SimpleNamespace(state="closed"))
+    decider = HybridDecider(system1, port=19760, external_timeout=1)
+    return decider, seen
+
+
+def _decision_frame(options):
+    draft_options = tuple(options)
+    return DecisionFrame.from_options(
+        draft_options, decision_id="d1", run_id="r", snapshot_seq=1, scene_id="field.free",
+        scene_confidence=1.0, state_fingerprint="sha256:" + "0" * 64,
+        context={"controls": {"position": [1, 2]}},
+    )  # fmt: skip
+
+
+def test_hybrid_escalates_a_controls_only_frame_without_calling_system_one(monkeypatch):
+    decider, seen = _hybrid(monkeypatch, None)
+    ctl = [o for o in _frame_options(_start()) if controls.is_control(o)]
+    result = decider.decide(_decision_frame(ctl))
+    assert seen == []
+    offered, kwargs = decider.external.offers[0]
+    assert kwargs["metadata"]["escalation_reason"] == "no_planner_option"
+    assert "ctl:walk:N:1" in offered.chooseable_ids()
+    assert result.option_id == "ctl:walk:N:1"
+
+
+def test_hybrid_system_one_sees_only_planner_options(monkeypatch):
+    claim = ChoiceResult(option_id=OPTION_ID, confidence=0.99, probabilities={OPTION_ID: 0.99},
+                         provider_id="mock", model_id="mock", decision_id="d1")  # fmt: skip
+    decider, seen = _hybrid(monkeypatch, claim)
+    options = [o for o in _frame_options(_start()) if o.chooseable]
+    result = decider.decide(_decision_frame(options))
+    assert result.option_id == OPTION_ID
+    assert not any(o.id.startswith("ctl:") for o in seen[0].options)
+    assert "controls" not in seen[0].context
