@@ -2077,7 +2077,7 @@ def run_offline(
                 getattr(cfg, name), **{k: v for k, v in values.items() if v is not None}
             )
     cfg = AppConfig(**{**cfg.__dict__, **overrides})
-    if not cfg.planner and decider != "agent":
+    if not cfg.planner and decider not in ("agent", "external"):
         # System One chooses among planner options; core mode has none (#673).
         raise AppError("field.planner: false (core controls only) requires --decider agent")
     # Every run has a live store so an agent decider can set its first objective after startup.

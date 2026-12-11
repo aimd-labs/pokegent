@@ -465,3 +465,25 @@ def test_planner_off_requires_the_agent_decider(tmp_path):
 
     assert config_from_mapping({"field": {"planner": False}}).planner is False
     assert config_from_mapping({}).planner is True
+
+
+@pytest.mark.parametrize("decider,rejected", [("hybrid", True), ("system1", True),
+                                              ("external", False)])  # fmt: skip
+def test_run_entry_rejects_core_mode_for_system_one_deciders(tmp_path, decider, rejected):
+    from pokegent.app import AppError, run_offline
+
+    config = tmp_path / "run.yaml"
+    config.write_text("field: {planner: false}\n", encoding="utf-8")
+    kwargs = dict(state=tmp_path / "missing.state", out_dir=tmp_path / "out", decider=decider,
+                  config_path=config, rom_path=tmp_path / "missing.gba", log=lambda *_: None)
+    if rejected:
+        with pytest.raises(AppError, match="planner"):
+            run_offline(**kwargs)
+        return
+    # The agent alias passes the planner check; the fake inputs then fail later, never on it.
+    try:
+        report = run_offline(**kwargs)
+    except AppError as exc:
+        assert "planner" not in str(exc)
+    else:
+        assert "planner" not in str(getattr(report, "reason", ""))
