@@ -57,21 +57,39 @@ def is_control(option: Option) -> bool:
     return option.facts.get("core_control") is True
 
 
-def controllable(snapshot: Any, scene: Any) -> bool:
-    """Fresh RAM shows a free, controllable avatar in a movement scene (no script, no menu)."""
-    from pokegent.actions.field.macros import _free_field_observation
+def withheld_reason(snapshot: Any, scene: Any) -> str | None:
+    """Why fresh RAM does not show a free, controllable avatar; ``None`` when it does.
+
+    ``PLAYER_AVATAR_FLAG_CONTROLLABLE`` is deliberately not consulted: it is 0 on most idle
+    overworld frames and only set around forced-movement logic (see ``map_schema``), so gating
+    on it withheld the controls on almost every frame after a field action. Script locks and
+    forced movement are covered by ``_free_field_observation``.
+    """
+    from pokegent.actions.field.macros import _field_blocker
     from pokegent.pipeline import Observation
 
     state = getattr(snapshot, "map", None)
     player = getattr(state, "player", None)
-    if scene.scene_id not in _MOVEMENT_SCENES or scene.busy or player is None:
-        return False
-    if player.forced or player.moving or player.controllable_flag is False:
-        return False
+    if scene.scene_id not in _MOVEMENT_SCENES:
+        return "not a movement scene"
+    if scene.busy:
+        return "scene busy"
+    if player is None:
+        return "player unreadable"
+    if player.forced:
+        return "forced movement"
+    if player.moving:
+        return "player moving"
     try:
-        return bool(_free_field_observation(Observation(snapshot, scene)))
-    except Exception:  # unreadable UI evidence withholds the controls (fail closed)
-        return False
+        blocker = _field_blocker(Observation(snapshot, scene))
+    except Exception as exc:  # unreadable UI evidence withholds the controls (fail closed)
+        return f"field state unreadable ({type(exc).__name__})"
+    return None if blocker is None else f"field not free: {blocker}"
+
+
+def controllable(snapshot: Any, scene: Any) -> bool:
+    """Fresh RAM shows a free, controllable avatar in a movement scene (no script, no menu)."""
+    return withheld_reason(snapshot, scene) is None
 
 
 def carrier_slot(snapshot: Any, move_id: int) -> int | None:
@@ -226,10 +244,21 @@ def _prose(value: object) -> str:
 
 
 def with_controls(draft: FrameDraft, ctx: BuildContext) -> FrameDraft:
-    """Append the core controls (and their observation) to a field draft."""
+    """Append the core controls (and their observation) to a field draft.
+
+    A withheld control set is never silent: the draft context then carries
+    ``controls = {"withheld": <reason>}`` (``options.built`` publishes it as ``controls_withheld``).
+    """
     controls = control_options(ctx.snapshot, ctx.scene)
     if not controls:
-        return draft
+        reason = withheld_reason(ctx.snapshot, ctx.scene) or "no control applies"
+        return FrameDraft(
+            options=draft.options,
+            state_fingerprint=draft.state_fingerprint,
+            context={**draft.context, "controls": {"withheld": reason}},
+            deadline_ms=draft.deadline_ms,
+            all_options=draft.all_options,
+        )
     taken = {option.id for option in draft.options}
     context = dict(draft.context)
     try:
@@ -338,7 +367,7 @@ def executor_specs(macros: Any) -> list[ExecutorSpec]:
                   "steps": Arg(int, choices=WALK_STEPS)},
             allowed_scenes=walk_allowed,
             max_inputs=MAX_WALK_STEPS + 1, max_frames=MAX_WALK_STEPS * 90 + 60,
-            settle_frames=300, settle_wall_s=20.0,
+            settle_frames=480, settle_wall_s=20.0,
         ),  # fmt: skip
         ExecutorSpec(
             PRESS, ExecutionKind.ATOMIC, press,
@@ -386,6 +415,29 @@ def moved_failure(ctx) -> str | None:
     return None
 
 
+def walk_refused(ctx) -> bool:
+    """The walk stopped on the tile it started from and nothing is animating: no input is pending.
+
+    A movement step is caused by the press that was already sent; once the avatar is still and
+    the game is not moving it, the tile cannot change on its own.  The five live ``ctl:walk:*``
+    refusals (live-0758/0759/0761) spent the whole 120-frame verifier window on a step the map
+    had already declined.  This only *ends the wait* -- the walk is still reported as a failed
+    postcondition, so the counter and the reason are unchanged.
+    """
+    state = getattr(ctx.after, "map", None)
+    player = getattr(state, "player", None)
+    if state is None or player is None or ctx.scene.scene_id not in _MOVEMENT_SCENES:
+        return False
+    if player.moving or player.forced:
+        return False
+    before_frame = getattr(ctx.before, "emulator_frame", None)
+    after_frame = getattr(ctx.after, "emulator_frame", None)
+    if before_frame is not None and after_frame is not None and after_frame <= before_frame:
+        return False  # the press has had no frame to run yet: absence of movement proves nothing
+    before, after = _key(ctx.before), _key(ctx.after)
+    return before is not None and before == after
+
+
 def pressed(ctx) -> bool:
     before, after = ctx.before.emulator_frame, ctx.after.emulator_frame
     return bool(ctx.after.usable and before is not None and after is not None and after > before)
@@ -407,7 +459,7 @@ def field_move_failure(ctx) -> str | None:
 def verifier_specs() -> list[VerifierSpec]:
     return [
         VerifierSpec(PC_MOVED, moved, max_frames=120, max_wall_s=10.0,
-                     failure_reason=moved_failure),  # fmt: skip
+                     failure_reason=moved_failure, give_up=walk_refused),  # fmt: skip
         VerifierSpec(PC_PRESSED, pressed, max_frames=4, max_wall_s=2.0),
         VerifierSpec(PC_FIELD_MOVE, field_move_done, max_frames=240, max_wall_s=20.0,
                      failure_reason=field_move_failure),  # fmt: skip

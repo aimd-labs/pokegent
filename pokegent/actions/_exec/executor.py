@@ -293,11 +293,13 @@ class Executor:
         max_wall_s: float | None = None,
         chunk: int | None = None,
         initial: Observation | None = None,
+        give_up: Callable[[Observation], bool] | None = None,
     ) -> WaitOutcome:
         """Observe, test, advance ``chunk`` frames, repeat; stop on the first limit hit.
 
         The predicate is tested before the first frame runs. ``max_frames`` and ``max_wall_s`` are
-        independent limits; the result says which one ended the wait.
+        independent limits; the result says which one ended the wait.  ``give_up`` ends the wait
+        as soon as the outcome is decided against, and reports ``reason="refused"``.
         """
         if max_frames < 1:
             raise ValueError("max_frames must be >= 1")
@@ -321,6 +323,8 @@ class Executor:
         while True:
             if fresh_observation and predicate(obs):
                 return WaitOutcome(True, "satisfied", frames, self._clock() - started, obs)
+            if give_up is not None and fresh_observation and give_up(obs):
+                return WaitOutcome(False, "refused", frames, self._clock() - started, obs)
             if frames >= max_frames:
                 return WaitOutcome(False, "frame_limit", frames, self._clock() - started, obs)
             if self._clock() - started >= wall_limit:
@@ -359,10 +363,24 @@ class Executor:
         max_wall_s: float | None = None,
         *,
         initial: Observation | None = None,
+        leaving: str | None = None,
     ) -> WaitOutcome:
-        """Bounded wait until the game takes input again (or the snapshot is unusable)."""
+        """Bounded wait until the game takes input again (or the snapshot is unusable).
+
+        ``leaving`` names the scene the step started in.  If the scene changes while the game
+        still reports busy, something else took over — a wild encounter, a dialog, a warp — and
+        that is a handoff, not a stall: stop waiting and let the action's postcondition and
+        failure reason describe what happened.  Without it, an encounter intro that outlasts the
+        settle budget reported the successful step as ``E_WAIT_TIMEOUT_FRAMES`` (live-0753: 9).
+        """
+
+        def settled(obs: Observation) -> bool:
+            if not obs.scene.busy:
+                return True
+            return leaving is not None and obs.scene.scene_id != leaving
+
         return self.wait_until(
-            lambda obs: not obs.scene.busy,
+            settled,
             max_frames=max_frames or self.busy_wait_frames,
             max_wall_s=max_wall_s if max_wall_s is not None else self.busy_wait_wall_s,
             initial=initial,
@@ -795,7 +813,10 @@ class Executor:
                     previous_ram_position = current_ram_position
                 if last_obs.scene.busy and not spec.macro_manages_busy:
                     waited = self.wait_while_busy(
-                        spec.settle_frames, spec.settle_wall_s, initial=last_obs
+                        spec.settle_frames,
+                        spec.settle_wall_s,
+                        initial=last_obs,
+                        leaving=last_obs.scene.scene_id,
                     )
                     spent += waited.frames
                     last_obs = waited.last or last_obs
@@ -928,10 +949,8 @@ class Executor:
             notes: list[str] = []
             failure_reasons: list[str] = []
 
-            def holds(obs: Observation) -> bool:
-                if not readable(obs.snapshot, obs.scene):
-                    return False
-                verification = VerifyContext(
+            def verification_of(obs: Observation) -> VerifyContext:
+                return VerifyContext(
                     before=ctx.snapshot,
                     after=obs.snapshot,
                     scene=obs.scene,
@@ -939,6 +958,11 @@ class Executor:
                     frame=ctx.frame,
                     args=ctx.args,
                 )
+
+            def holds(obs: Observation) -> bool:
+                if not readable(obs.snapshot, obs.scene):
+                    return False
+                verification = verification_of(obs)
                 try:
                     matched = bool(verifier.predicate(verification))
                     if not matched and verifier.failure_reason is not None:
@@ -953,6 +977,15 @@ class Executor:
                         failure_reasons.append(typed)
                     return False
 
+            def refused(obs: Observation) -> bool:
+                """Only a verifier proving the outcome is already lost may end its own wait."""
+                if verifier.give_up is None or not readable(obs.snapshot, obs.scene):
+                    return False
+                try:
+                    return bool(verifier.give_up(verification_of(obs)))
+                except Exception:  # a buggy refusal predicate never shortens a wait
+                    return False
+
             try:
                 outcome = self.wait_until(
                     holds,
@@ -960,6 +993,7 @@ class Executor:
                     max_wall_s=verifier.max_wall_s,
                     chunk=verifier.check_every,
                     initial=last_obs,
+                    give_up=refused,
                 )
             except Exception as exc:
                 return result(
