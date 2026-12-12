@@ -157,6 +157,23 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
     the run SAFE_PAUSEs regardless of the sink answer, CONTINUE or STOP included (a terminal
     verdict never becomes `RunStatus.STOPPED`). Transient `STALE_CODES` (incl. `E_SCENE_BUSY`)
     and `E_POSTCONDITION_NOT_MET` keep their existing counters, keys and shapes.
+    Additive (#133): every bounded no-progress verdict carries a typed `recovery_reason` in its
+    `progress.stuck` details, escalation details and `summary.stop_details`: `map_cycle` only
+    when loop evidence shows an observed departure and a return to the same exact map within
+    the detector's claimed recurring interval (unknown identities cannot bridge the proof);
+    otherwise the observed detector kind (`decision_limit`, `option_loop`,
+    `alternating_without_progress`, `exit_cycle`). Hybrid
+    agent-window exhaustion is `recovery_window_exhausted`, the exhausted per-option attempt
+    guard is `no_effect_action`, a repeated permanent rejection names its error code
+    (`rejected_choice`, or `emulator_failure` when the code is `E_EMULATOR`),
+    `postcondition_failed` belongs to its own guard, `blocked_path` requires an observed field
+    `blocked_route`, `scene_unknown` / `prompt_unsupported` name the matching scene escalations,
+    `no_builder` names a missing builder, `no_legal_option` is the ordinary no-options verdict
+    and `scene_busy_stuck` a busy streak. An unrecognised cause is `unknown`; the reason names
+    only the observed failure class. Prerequisites and replacement goals stay with the
+    supervising agent, and no unverified fact is ever recorded. Executor-verified durable
+    progress (`result.progressed is True`) remains the one success signal that retires failure
+    evidence and ends a recovery window.
 11. No randomness, no wall clock in decisions. Event ids and decision ids are sequential. The only
     non-replayable field is `details.measured_ms` of `decision.systemone.completed`.
 12. Secrets are redacted before an event is written; one flush per event; rotation never overwrites.
