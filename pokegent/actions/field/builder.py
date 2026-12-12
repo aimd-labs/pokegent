@@ -2720,14 +2720,12 @@ class FieldBuilder:
         dest = None
         cost = None
         tail = 0
-        route_selected = False
         if semantic is not None and semantic.kind == "fly":
             dest_key = semantic.target_dict().get("dest")
             dest = fly.DESTINATIONS_BY_KEY.get(tuple(dest_key)) if dest_key is not None else None
             if dest is not None and navigation_plan is not None:
                 cost = navigation_plan.cost
                 tail = cost - semantic.cost if cost is not None else 0
-            route_selected = dest is not None
         elif resolved is not None and resolved.target.map_key is not None:
             # An explicit Fly destination is itself an executable objective, even when the
             # shortest graph plan currently prefers walking or has no verified route tail.
@@ -2741,7 +2739,6 @@ class FieldBuilder:
             ):
                 dest = requested
                 cost = fly.FLY_OVERHEAD
-                route_selected = True
         # Lightweight builder unit doubles predate the typed map identity; live snapshots must
         # pass the same launch-cell proof used by the executor.
         if (
@@ -2780,13 +2777,18 @@ class FieldBuilder:
                     expected_postcondition=f"Arrive at {T.pretty_map_name(dest.name)}.",
                 )
             )
-        if not route_selected and hasattr(state, "identity") and fly.can_launch(state):
-            # No planner edge or explicit objective selected Fly, but the scene is otherwise
-            # ready.  Expose a small, stable set of visited destinations as general travel
-            # choices.  They are never marked as serving the objective because no route proves
-            # that; the executor still proves the live cursor before input, and an indoor or
-            # unverified map still refuses above.
+        if hasattr(state, "identity") and fly.can_launch(state):
+            # Whether or not a Fly edge is the selected route, expose every other visited
+            # destination as a general travel choice and every provably unvisited known
+            # destination as a typed diagnostic (issue #664). The selected destination is
+            # already the route-ranked option; do not duplicate it. These general rows never
+            # claim to serve the objective: only the planner's selected route does. The
+            # executor still proves the live cursor before input, and an indoor or unverified
+            # map still refuses above.
+            selected_key = dest.map_key if dest is not None else None
             for destination in fly.offered_destinations(snap, state):
+                if selected_key is not None and destination.map_key == selected_key:
+                    continue
                 out.append(
                     Option(
                         id=f"fly:{destination.name}",
@@ -2821,6 +2823,15 @@ class FieldBuilder:
                         expected_postcondition=(
                             f"Arrive at {T.pretty_map_name(destination.name)}."
                         ),
+                    )
+                )
+            for destination, reason in fly.unavailable_destinations(snap, state):
+                out.append(
+                    self._diagnostic(
+                        f"fly:{destination.name}",
+                        f"Fly to {T.pretty_map_name(destination.name)}",
+                        Legality.UNAVAILABLE,
+                        reason,
                     )
                 )
         return out

@@ -79,7 +79,8 @@ def test_explicit_frame_id_posts_exact_inspected_frame(bridge, monkeypatch, caps
     assert _paths(calls) == ["/choose"]  # no frame GET, before or after
     assert json.loads(calls[0].data) == {"frame_id": "external-A", "option_id": "move:1"}
     assert external._choice == "move:1"
-    assert external._frame["frame_id"] == "external-A"
+    # First-wins admission withdraws the frame in the same acquisition that queues the choice.
+    assert external._frame is None
     assert '"accepted": true' in capsys.readouterr().out
 
 
@@ -111,7 +112,9 @@ def test_legacy_choose_refetches_current_frame_and_prints_it(bridge, monkeypatch
     _publish(external, "external-A", ("move:1",))
     monkeypatch.setattr("sys.argv", ["pokegent", "step", "--wait", "0", "choose", "move:1"])
     cli.main()
-    assert _paths(calls) == ["/frame", "/choose", "/frame"]
+    # First-wins admission withdraws the frame with the queued choice, so the accepted path
+    # prints the inspected frame it already fetched instead of re-GETting /frame.
+    assert _paths(calls) == ["/frame", "/choose"]
     assert "all=1" in urlsplit(calls[0].full_url).query
     assert json.loads(calls[1].data) == {"frame_id": "external-A", "option_id": "move:1"}
     assert external._choice == "move:1"

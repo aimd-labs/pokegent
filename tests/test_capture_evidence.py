@@ -310,6 +310,7 @@ def bridge(*, source=None, frame=None):
     instance._capture_source = source
     instance._condition = threading.Condition()
     instance._choice = None
+    instance._choice_rejection = None
     instance._stale_decision = False
     instance._decision_valid = None
     instance.frame_wait_timeout = 0.1
