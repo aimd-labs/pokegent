@@ -29,6 +29,36 @@ _STATIC_ALTERNATES: dict[int, tuple[tuple[tuple[int, int], str], ...]] = {
 }
 
 
+# Every map named in an unreachable-target reason costs frame context; four is enough to
+# re-target by hand and the count of the remainder stays honest.
+ELSEWHERE_HINT_LIMIT = 4
+
+
+def _elsewhere_hint(sources, pinned: tuple[int, int]) -> str | None:
+    """Name where else the species is obtainable, when the pinned map is a dead end.
+
+    ``sources`` is the unresolved (map_key, methods) list for the species, so the rows
+    outside ``pinned`` are exactly the re-target options.  Only methods the field lane can
+    actually serve count; a species reachable only by trade is not an option here.
+    """
+    rows = []
+    for map_key, methods in sources:
+        if map_key == pinned:
+            continue
+        supported = methods & _SUPPORTED_WILD_METHODS
+        if not supported:
+            continue
+        label = map_names.map_name(*map_key) or str(map_key)
+        rows.append((label, ", ".join(sorted(supported))))
+    if not rows:
+        return None
+    rows.sort()
+    shown = rows[:ELSEWHERE_HINT_LIMIT]
+    text = ", ".join(f"{label} ({methods})" for label, methods in shown)
+    extra = len(rows) - len(shown)
+    return f"{text} and {extra} more" if extra else text
+
+
 def _static_source_gone(world, snapshot, map_key: tuple[int, int]) -> bool:
     """True when a ROM sleeper object on the map has its hide flag set in the snapshot."""
     flags = getattr(snapshot, "flags", None)
@@ -110,8 +140,9 @@ def resolve_collect_navigation(snapshot, resolved: ResolvedObjective | None, wor
         and resolved.objective.kind in {"collect", "dex"}
         and hasattr(world, "wild_encounter_sources")
     )
+    all_sources: tuple = ()
     if is_wild:
-        sources = world.wild_encounter_sources(species)
+        all_sources = sources = world.wild_encounter_sources(species)
         if resolved.target.map_key is not None:
             sources = tuple(
                 (map_key, methods)
@@ -151,11 +182,18 @@ def resolve_collect_navigation(snapshot, resolved: ResolvedObjective | None, wor
                     f"{name} ({species}) only via {methods} on {locations}: not supported"
                 ),
             ), ()
-        reason = (
-            f"no ROM wild encounter table contains {name} ({species})"
-            if resolved.target.map_key is None
-            else f"{name} ({species}) is not in the ROM wild table for {resolved.target.map_name}"
-        )
+        if resolved.target.map_key is None:
+            reason = f"no ROM wild encounter table contains {name} ({species})"
+        else:
+            reason = (
+                f"{name} ({species}) is not in the ROM wild table "
+                f"for {resolved.target.map_name}"
+            )
+            # A pinned map that cannot serve the species is a dead end; naming the maps
+            # that can turns it into a one-step re-target instead of a hunt.
+            elsewhere = _elsewhere_hint(all_sources, resolved.target.map_key)
+            if elsewhere:
+                reason = f"{reason}; obtainable on {elsewhere}"
         if resolved.target.map_key is not None or not hasattr(world, "pokemon_gift_sources"):
             return replace(resolved, navigation_map_keys=frozenset(), navigation_reason=reason), ()
         # No wild table row at all: a gift-only species falls through to the gift scan below.
