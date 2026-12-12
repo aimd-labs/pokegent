@@ -75,6 +75,23 @@ _DEFAULT_WAIT = object()
 #: rejected without input; the bound only prevents an external decider from churning one stale
 #: id forever (issues #629, #664).
 REPEATED_REJECTED_CHOICE_LIMIT = 3
+
+
+class IntentRefused(ValueError):
+    """One served frame already admitted a different intent (#690 review).
+
+    Refused before any state change or input. The HTTP layer reports it as 409 with the intent
+    that already owns the frame, so the agent can tell a conflict from a malformed request and
+    reconcile against the decision of record instead of guessing.
+    """
+
+    code = "E_NOT_CHOOSEABLE"
+
+    def __init__(self, message: str, intent: Mapping[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.intent = dict(intent or {})
+
+
 #: Served with every frame in free mode (#690): the agent may answer with ``press`` instead of
 #: an ``option_id``. Legality is decided from fresh game state when the input would be sent.
 _FREE_ACTIONS = {
@@ -84,8 +101,8 @@ _FREE_ACTIONS = {
         "duration_tiles": [1, 8],
         "outcomes": [
             "moved", "blocked", "dialog_started", "battle_started", "map_changed",
-            "interrupted", "rejected", "unverified",
-        ],
+            "interrupted", "transition", "failed", "rejected", "unverified",
+        ],  # fmt: skip
         "note": (
             "Walks in the free overworld only. It stops early when blocked or when a dialog, "
             "battle or map change starts, and the next frame reports what happened."
@@ -160,7 +177,6 @@ def _filtered_reason(option: Any) -> str:
 
 MAX_OBJECTIVE_BODY = 16 * 1024
 BODY_READ_TIMEOUT = 5.0
-
 
 
 HANDOFF_SCHEMA = "handoff/1"
@@ -323,6 +339,8 @@ class ExternalDecider:
         self._condition = threading.Condition()
         self._frame: dict[str, Any] | None = None
         self._choice: str | None = None
+        #: The one intent this served frame already admitted (#690 review).
+        self._accepted_intent: dict[str, Any] | None = None
         self._decided_frame: DecisionFrame | None = None
         self._outcome: dict[str, Any] | None = None
         self._feedback: list[dict[str, Any]] | None = None
@@ -491,10 +509,13 @@ class ExternalDecider:
                     identity = pending.get(_CAPTURE_IDENTITY_KEY) or {}
                     if asked is not None and asked != identity.get("decision_id"):
                         # The decision moved on (a new snapshot or objective): its image is stale.
-                        self._send(409, {
-                            "error": "decision_superseded",
-                            "pending_decision_id": identity.get("decision_id"),
-                        })
+                        self._send(
+                            409,
+                            {
+                                "error": "decision_superseded",
+                                "pending_decision_id": identity.get("decision_id"),
+                            },
+                        )
                         return
                     try:
                         code, body, content_type = owner.capture_response(
@@ -612,6 +633,19 @@ class ExternalDecider:
                     length = int(self.headers.get("Content-Length", "0"))
                     body = json.loads(self.rfile.read(length))
                     result = owner.choose(body)
+                except IntentRefused as exc:
+                    # A conflict with the intent that already owns this frame, not a bad shape.
+                    self._send(
+                        409,
+                        {
+                            "error": "decision already accepted",
+                            "detail": str(exc),
+                            "code": exc.code,
+                            "accepted": False,
+                            "accepted_intent": exc.intent,
+                        },
+                    )
+                    return
                 except ValueError as exc:
                     self._send(400, {"error": str(exc)})
                     return
@@ -745,6 +779,7 @@ class ExternalDecider:
             self._macro_running = False
             self._choice = None
             self._direct_request = None
+            self._accepted_intent = None
             self._stale_decision = False
             self._choice_rejection = None
             self._rejected_choice_option = None
@@ -921,9 +956,14 @@ class ExternalDecider:
         with self._condition:
             if self._choice is not None:
                 outcome = {
-                    "option_id": self._choice, "status": "stale", "outcome": "stale",
-                    "applied": False, "verified": False, "agent_choice": True,
-                    "decided_by": "agent", "reason": "state changed before input",
+                    "option_id": self._choice,
+                    "status": "stale",
+                    "outcome": "stale",
+                    "applied": False,
+                    "verified": False,
+                    "agent_choice": True,
+                    "decided_by": "agent",
+                    "reason": "state changed before input",
                 }
                 self._outcome = outcome
                 self._actions_since_decision.append(outcome)
@@ -970,7 +1010,11 @@ class ExternalDecider:
                 self._objective_store.current() if self._objective_store is not None else None
             )
             briefing = build_briefing(
-                snapshot, tables=tables, world=world, objective=objective, events=events,
+                snapshot,
+                tables=tables,
+                world=world,
+                objective=objective,
+                events=events,
                 trim=False,
                 story_facts=frame.context.get("story_facts") if frame is not None else None,
             )
@@ -1063,10 +1107,14 @@ class ExternalDecider:
 
     def _capture_superseded(self) -> tuple[int, dict[str, Any], str]:
         current = self._capture_identity if self._frame is not None else None
-        return 409, {
-            "error": "decision_superseded",
-            "pending_decision_id": current.get("decision_id") if current else None,
-        }, "application/json"
+        return (
+            409,
+            {
+                "error": "decision_superseded",
+                "pending_decision_id": current.get("decision_id") if current else None,
+            },
+            "application/json",
+        )
 
     def capture_response(
         self,
@@ -1268,17 +1316,70 @@ class ExternalDecider:
                     )
                     self._condition.notify_all()
                 raise ValueError("option_id is not in the current frame")
+            replay = self._admit_one_intent(body, kind="choose", option_id=body["option_id"])
+            if replay is not None:
+                return replay  # idempotent retry: the same intent, no second input
             self._rejected_choice_option = None
             self._rejected_choice_repeats = 0
             self._choice = body["option_id"]
             self._direct_request = None
-            self._condition.notify_all()
-            return {
+            ack = {
                 "accepted": True,
                 "frame_id": body["frame_id"],
                 "option_id": body["option_id"],
                 "status": "queued",
             }
+            self._record_intent(
+                body["frame_id"], kind="choose", option_id=body["option_id"], ack=ack
+            )
+            self._condition.notify_all()
+            return ack
+
+    def _admit_one_intent(
+        self, body: Mapping[str, Any], *, kind: str, option_id: str, request: Any = None
+    ) -> dict[str, Any] | None:
+        """One accepted intent per served frame (#690 review).
+
+        The frame token is single-consumption: the first accepted action owns it until the
+        runner consumes the choice, so a competing ``choose``/``press`` cannot overwrite it and
+        the correlated outcome stays attributable. An identical retry replays the same
+        acknowledgement without a second admission; anything else is refused before any state
+        changes. Caller holds ``self._condition``.
+        """
+        accepted = getattr(self, "_accepted_intent", None)
+        if accepted is None or accepted["frame_id"] != body["frame_id"]:
+            return None
+        if (
+            accepted["kind"] == kind
+            and accepted["option_id"] == option_id
+            and accepted["request"] == request
+        ):
+            return dict(accepted["ack"])
+        raise IntentRefused(
+            "an action was already accepted for this frame; one intent per frame is admitted",
+            {
+                "frame_id": accepted["frame_id"],
+                "action": accepted["kind"],
+                "option_id": accepted["option_id"],
+            },
+        )
+
+    def _record_intent(
+        self,
+        frame_id: str,
+        *,
+        kind: str,
+        option_id: str,
+        ack: Mapping[str, Any],
+        request: Any = None,
+    ) -> None:
+        self._accepted_intent = {
+            "frame_id": frame_id,
+            "kind": kind,
+            "option_id": option_id,
+            "request": request,
+            "ack": dict(ack),
+        }
 
     def _choose_press(self, body: dict[str, Any]) -> dict[str, Any]:
         """Queue a free-mode ``press(direction, duration)`` without a candidate id (#690).
@@ -1307,17 +1408,45 @@ class ExternalDecider:
                 self._condition.notify_all()
                 raise LookupError("stale frame: observable state changed")
             option_id = direct.option_id(direction, duration)
+            request = {"action": "press", "direction": direction, "duration": duration}
+            replay = self._admit_one_intent(
+                body, kind="press", option_id=option_id, request=request
+            )
+            if replay is not None:
+                return replay  # identical retry: no second input for the same frame
+            # The press is bound to the decision it was served for: a token that outlived its
+            # capture identity, or a capture bound to another decision, is refused before input.
+            identity = self._frame.get(_CAPTURE_IDENTITY_KEY)
+            if not isinstance(identity, Mapping) or identity != self._capture_identity:
+                raise ValueError("press refused: the served frame carries a stale capture identity")
+            evidence = self._frame.get(_CAPTURE_EVIDENCE_KEY)
+            if evidence is not None and not (
+                _evidence_matches_identity(evidence, identity) and evidence.usable()
+            ):
+                raise ValueError("press refused: the bound capture does not match this decision")
+            binding = "bound" if evidence is not None else "text_only"
             self._choice = option_id
-            self._direct_request = {"action": "press", "direction": direction,
-                                    "duration": duration}  # fmt: skip
-            self._condition.notify_all()
-            return {
+            self._direct_request = {
+                **request,
+                "evidence": binding,
+                "decision_id": identity.get("decision_id"),
+                "snapshot_seq": identity.get("snapshot_seq"),
+                "restore_epoch": identity.get("restore_epoch"),
+            }
+            ack = {
                 "accepted": True,
                 "frame_id": body["frame_id"],
                 "option_id": option_id,
                 "action": "press",
                 "status": "queued",
+                "evidence": binding,
+                "decision_id": self._direct_request["decision_id"],
             }
+            self._record_intent(
+                body["frame_id"], kind="press", option_id=option_id, ack=ack, request=request
+            )
+            self._condition.notify_all()
+            return ack
 
     def take_direct_request(self) -> dict[str, Any] | None:
         """The free-mode request paired with the latest accepted choice, consumed once."""
