@@ -432,6 +432,11 @@ class BattleBlock(_F):
     #: field conditions of side 0 (player) and side 1 (opponent); None = not read (unknown)
     sides: tuple[SideInfo, SideInfo] | None = None
     outcome: int = 0
+    #: ``gBattleOutcome`` as it stands outside a battle: the ROM leaves the label of the LAST
+    #: battle there until the next one starts, while every other battle field is stale (m21 trap).
+    #: ``outcome`` stays 0 out here, so this is the only way to tell how a battle ended when no
+    #: frame landed on the ``battle.ended`` scene.
+    last_outcome: int = 0
     script_ptr: int = 0
     # : the battle script opcode at ``gBattlescriptCurrInstr`` (None: pointer not in ROM /
     # unreadable)

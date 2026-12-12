@@ -603,6 +603,8 @@ class Runner:
         self._decision_seq = 0
         self._previous: SceneResult | None = None
         self._entered: str | None = None
+        #: a battle episode is open and still owes its one outcome row
+        self._battle_outcome_pending: bool = False
         self._frame_no: int | None = None
         self._last_snapshot = None
         self.history = DecisionHistory(self.config.decision_history)
@@ -1211,34 +1213,43 @@ class Runner:
     def _note_scene(self, perception: Perception) -> None:
         scene = perception.scene
         if scene.scene_id != self._entered:
-            if (
-                self._entered is not None
-                and self._entered.split(".", 1)[0] != scene.scene_id.split(".", 1)[0]
-            ):
+            family = scene.scene_id.split(".", 1)[0]
+            previous_family = self._entered.split(".", 1)[0] if self._entered is not None else None
+            if previous_family is not None and previous_family != family:
                 # Failed executor metadata is only meaningful inside one scene
                 # family. Do not suppress the next battle decision because a
                 # prior action was interrupted by a dialog transition.
                 self._recent_failed.clear()
+            if family == "battle" and previous_family != "battle":
+                # A battle episode: it owes exactly one outcome row.
+                self._battle_outcome_pending = True
+            elif (
+                previous_family == "battle"
+                and family != "battle"
+                and self._battle_outcome_pending
+            ):
+                # ``battle.ended`` is recorded only when a decision frame lands on it, and the
+                # ending messages can scroll past between two decisions (live-0764 entered 18
+                # battles and never sampled one). The exit frame still carries ``gBattleOutcome``,
+                # so close the episode here rather than losing the battle from the ledger.
+                self._battle_outcome_pending = False
+                from pokegent.actions.battle.reader import battle_of
+
+                block = battle_of(perception.snapshot)
+                self._emit_battle_outcome(
+                    scene.scene_id,
+                    block.last_outcome if block is not None else 0,
+                    after_battle=True,
+                )
             self._entered = scene.scene_id
             if scene.scene_id == "battle.ended":
                 from pokegent.actions.battle.reader import battle_of
-                from pokegent.actions.battle.state import OUTCOME_NAMES
 
                 block = battle_of(perception.snapshot)
-                outcome = OUTCOME_NAMES.get(block.outcome if block is not None else 0)
-                event_type = {
-                    "won": EventType.BATTLE_WON,
-                    "lost": EventType.BATTLE_LOST,
-                    "ran": EventType.BATTLE_FLED,
-                    "caught": EventType.BATTLE_CAUGHT,
-                }.get(outcome)
-                if event_type is not None:
-                    self._emit(
-                        event_type,
-                        scene_id=scene.scene_id,
-                        outcome=outcome,
-                        details={"battle_outcome": outcome},
-                    )
+                if self._emit_battle_outcome(
+                    scene.scene_id, block.outcome if block is not None else 0, after_battle=False
+                ):
+                    self._battle_outcome_pending = False
             self._emit(
                 EventType.SCENE_ENTERED,
                 scene_id=scene.scene_id,
@@ -1251,6 +1262,30 @@ class Runner:
             )
         if perception.kind not in (PerceptionKind.UNKNOWN, PerceptionKind.UNSUPPORTED):
             self._previous = scene
+
+    #: ``OUTCOME_NAMES`` label -> the event a settled battle outcome is recorded as.
+    _OUTCOME_EVENTS: dict[str, EventType] = {
+        "won": EventType.BATTLE_WON,
+        "lost": EventType.BATTLE_LOST,
+        "ran": EventType.BATTLE_FLED,
+        "caught": EventType.BATTLE_CAUGHT,
+    }
+
+    def _emit_battle_outcome(self, scene_id: str, code: int, *, after_battle: bool) -> bool:
+        """Record how one battle ended. ``after_battle`` marks the rows closed from the exit frame
+        (``last_outcome``) instead of a sampled ``battle.ended`` scene. Returns whether a row was
+        written: with no settled outcome the episode keeps owing one."""
+        from pokegent.actions.battle.state import OUTCOME_NAMES
+
+        outcome = OUTCOME_NAMES.get(code)
+        event_type = self._OUTCOME_EVENTS.get(outcome) if outcome is not None else None
+        if event_type is None:
+            return False
+        details: dict[str, Any] = {"battle_outcome": outcome}
+        if after_battle:
+            details["after_battle"] = True
+        self._emit(event_type, scene_id=scene_id, outcome=outcome, details=details)
+        return True
 
     # -- game clear -------------------------------------------------------------------------------
 
