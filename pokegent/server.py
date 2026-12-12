@@ -23,6 +23,7 @@ from pokegent.options.models import (
     ChoiceResult,
     DeciderTimeout,
     DecisionFrame,
+    RejectedChoiceLimit,
     StaleDecision,
     assert_payload_clean,
     sanitize_internal_text,
@@ -46,6 +47,10 @@ _CAPTURE_IDENTITY_KEY = "_capture_identity"
 #: A consumer may attach an already bound image to this pending frame.
 _CAPTURE_EVIDENCE_KEY = "_capture_evidence"
 _DEFAULT_WAIT = object()
+#: Identical not-in-frame submissions allowed before the bridge stops serving retries. Each is
+#: rejected without input; the bound only prevents an external decider from churning one stale
+#: id forever (issues #629, #664).
+REPEATED_REJECTED_CHOICE_LIMIT = 3
 
 
 def _capture_identity(frame: DecisionFrame) -> dict[str, Any]:
@@ -273,6 +278,9 @@ class ExternalDecider:
         self._pending_frame_refresh: Any = None
         self._decision_valid: Any = None
         self._stale_decision = False
+        self._choice_rejection: RejectedChoiceLimit | None = None
+        self._rejected_choice_option: str | None = None
+        self._rejected_choice_repeats = 0
         self._agent_request_observer: Any = None
         self._planning_lock = threading.RLock()
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -652,6 +660,9 @@ class ExternalDecider:
             self._macro_running = False
             self._choice = None
             self._stale_decision = False
+            self._choice_rejection = None
+            self._rejected_choice_option = None
+            self._rejected_choice_repeats = 0
             self._outcome = None
             self._status = "waiting_for_choice"
             self._interruptible_wait = interruptible_wait
@@ -664,6 +675,14 @@ class ExternalDecider:
                 finally:
                     self._condition.acquire()
             while self._choice is None:
+                if self._choice_rejection is not None:
+                    rejection = self._choice_rejection
+                    self._choice_rejection = None
+                    self._frame = None
+                    self._status = "running"
+                    self._interruptible_wait = False
+                    self._condition.notify_all()
+                    raise rejection
                 if self._stale_decision or (
                     self._decision_valid is not None and not self._decision_valid()
                 ):
@@ -1123,7 +1142,22 @@ class ExternalDecider:
             allowed = {option["id"] for option in self._frame["options"]}
             allowed.update(option["id"] for option in self._frame.get("all_options", ()))
             if body["option_id"] not in allowed:
+                if body["option_id"] == self._rejected_choice_option:
+                    self._rejected_choice_repeats += 1
+                else:
+                    self._rejected_choice_option = body["option_id"]
+                    self._rejected_choice_repeats = 1
+                if self._rejected_choice_repeats >= REPEATED_REJECTED_CHOICE_LIMIT:
+                    # Wake the waiting decision with a typed failure. The HTTP response stays a
+                    # fail-closed rejection (no input), but the runner no longer blocks forever
+                    # on an unchanged stale id.
+                    self._choice_rejection = RejectedChoiceLimit(
+                        body["option_id"], self._rejected_choice_repeats
+                    )
+                    self._condition.notify_all()
                 raise ValueError("option_id is not in the current frame")
+            self._rejected_choice_option = None
+            self._rejected_choice_repeats = 0
             self._choice = body["option_id"]
             self._condition.notify_all()
             return {
