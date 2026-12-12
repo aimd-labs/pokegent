@@ -10,7 +10,7 @@ adapter contract: adding an event requires a verified mapping here, not a caller
 from __future__ import annotations
 
 from pokegent.games.gen3.firered.rom import constants as C
-from pokegent.goals.models import BadgeProbe, EventProof, FlagProbe, GameClear
+from pokegent.goals.models import BadgeProbe, EventProof, FlagProbe, GameClear, VarAtLeastProbe
 
 #: event id -> saved-state facts that prove it. The ids are objective ids; the facts use the
 #: verified flag and badge constants in ``rom/constants.py``.
@@ -32,8 +32,16 @@ _EVENTS: dict[str, tuple[EventProof, ...]] = {
     "recover_sapphire": (FlagProbe(flag=C.FLAG_RECOVERED_SAPPHIRE),),
     "get_ruby": (FlagProbe(flag=C.FLAG_GOT_RUBY),),
     "restore_network_machine": (FlagProbe(flag=C.FLAG_SYS_CAN_LINK_WITH_RS),),
-    "national_dex": (FlagProbe(flag=C.FLAG_SYS_NATIONAL_DEX),),
+    # The Lorelei/Rockets scene in the back of Icefall Cave. Its script sets the scientist-hide
+    # flag and raises the scene var to 1 together after the interaction; neither is reset.
+    "four_icefall_clear": (
+        VarAtLeastProbe(var=C.VAR_MAP_SCENE_ICEFALL_CAVE_BACK, value=1),
+        FlagProbe(flag=C.FLAG_HIDE_RUIN_VALLEY_SCIENTIST),
+    ),
 }
+# ``national_dex`` is deliberately absent: the native predicate (IsNationalPokedexEnabled) needs
+# the SaveBlock2 magic, VAR_NATIONAL_DEX == 0x6258 and the system flag together, and the magic
+# is not read, so no single saved-state fact proves it.
 
 
 def resolve_event(event: str) -> tuple[EventProof, ...] | None:

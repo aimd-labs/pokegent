@@ -72,6 +72,12 @@ NATIONAL_DEX_VAR_VALUE = 0x6258  # EnableNationalPokedex(); the SaveBlock2 magic
 # Celio's scene: 1 met (Tri-Pass), 3 detour done, 4 Ruby requested, 5 Ruby given (Rainbow Pass),
 # 6 Sapphire given (Network Machine restored), 7 quest done.
 VAR_MAP_SCENE_ONE_ISLAND_POKEMON_CENTER_1F = 0x4076
+# Icefall Cave back scene (Lorelei and the Rockets), PRET_COMMIT: include/constants/flags.h,
+# vars.h; data/maps/FourIsland_IcefallCave_Back/scripts.inc sets both in one script after the
+# interaction (setflag FLAG_HIDE_RUIN_VALLEY_SCIENTIST, setvar VAR_MAP_SCENE_ICEFALL_CAVE_BACK, 1).
+# Nothing else in the pinned tree sets or clears either; the scene var only ever takes 0 or 1.
+FLAG_HIDE_RUIN_VALLEY_SCIENTIST = 0x08E
+VAR_MAP_SCENE_ICEFALL_CAVE_BACK = 0x4080
 ITEM_TRI_PASS = 367
 ITEM_RAINBOW_PASS = 368
 ITEM_RUBY = 373

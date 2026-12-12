@@ -216,22 +216,29 @@ For example, this is rejected:
 }
 ```
 
-Arriving on B1F proves only arrival. The corrected objective names a recognised event and uses
-its contracted proof (`game_clear` is the Hall of Fame flag; this example uses the named event
-rather than an unrelated Icefall fact):
+Arriving on B1F proves only arrival. The corrected objective names the recognised
+`four_icefall_clear` event and uses one of its contracted proofs. The back-cave script
+(`FourIsland_IcefallCave_Back`, pinned pokefirered) sets the Ruin Valley scientist hide flag
+`0x08E` and raises the scene var `0x4080` to 1 together once the interaction ends, and nothing
+else sets or clears either, so either fact proves the scene:
 
 ```json
 {
-  "objective_id": "game_clear",
+  "objective_id": "four_icefall_clear",
   "revision": 1,
   "kind": "reach",
-  "target": {"map": "PokemonLeague_ChampionsRoom"},
+  "target": {"map": "IcefallCave1F"},
   "success_probes": [
-    {"kind": "event", "event": "game_clear", "proof": {"kind": "game_clear"}}
+    {"kind": "event", "event": "four_icefall_clear",
+     "proof": {"kind": "var_at_least", "var": 16512, "value": 1}}
   ],
-  "rationale": "Verified game state: the scene is DONE."
+  "rationale": "Reach the point where the Icefall scene has played."
 }
 ```
+
+`national_dex` is not a recognised event: the game's own predicate needs the save magic, the
+`0x6258` var and the system flag together, and the magic is not read, so the flag alone cannot
+establish it.
 
 This mixed group is also rejected: the arrival branch can succeed before the event proof:
 

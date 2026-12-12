@@ -17,6 +17,7 @@ from pokegent.games.gen3.firered.reader.schemas import (
     FlagSet,
     Health,
     Player,
+    ReadError,
     StateSnapshot,
     VarTable,
 )
@@ -200,7 +201,105 @@ def test_rom_directory_exposes_the_verified_event_contract_without_a_rom():
     game_clear = directory.resolve_event("game_clear")
     assert GameClear() in game_clear
     assert FlagProbe(flag=C.FLAG_SYS_GAME_CLEAR) in game_clear
-    assert directory.resolve_event("four_icefall_clear") is None
+    # The partial National Dex flag is not a native predicate, so the adapter does not list it.
+    assert directory.resolve_event("national_dex") is None
+
+
+class RealEvents(Directory):
+    """Synthetic map facts with the real adapter's event contract."""
+
+    def resolve_event(self, event):
+        return RomMapDirectory.__new__(RomMapDirectory).resolve_event(event)
+
+
+ICEFALL_VAR = {"kind": "var_at_least", "var": C.VAR_MAP_SCENE_ICEFALL_CAVE_BACK, "value": 1}
+ICEFALL_FLAG = {"kind": "flag", "flag": C.FLAG_HIDE_RUIN_VALLEY_SCIENTIST}
+
+
+def icefall_snapshot(*, flag=False, scene=0):
+    return StateSnapshot.create(
+        rom_profile="synthetic",
+        snapshot_seq=1,
+        emulator_frame=0,
+        player=Player(
+            name="Test", gender="male", tid=0, sid=0, map_group=3, map_num=7,
+            map_layout_id=0, x=0, y=0, money=0, coins=0,
+        ),
+        health=Health(valid=True, read_errors=()),
+        flags=FlagSet(set_ids=(C.FLAG_HIDE_RUIN_VALLEY_SCIENTIST,) if flag else ()),
+        vars=VarTable(
+            nonzero=((C.VAR_MAP_SCENE_ICEFALL_CAVE_BACK, scene),) if scene else ()
+        ),
+    )
+
+
+def unreadable_snapshot():
+    """An unreadable frame carries no data, so no probe can claim the event from it."""
+    error = ReadError(subsystem="flags", code="unreadable", message="synthetic")
+    return StateSnapshot.create(
+        rom_profile="synthetic",
+        snapshot_seq=1,
+        emulator_frame=0,
+        health=Health(valid=False, read_errors=(error,)),
+    )
+
+
+def test_rom_directory_lists_the_pinned_icefall_scene_facts():
+    directory = RomMapDirectory.__new__(RomMapDirectory)
+    assert directory.resolve_event("four_icefall_clear") == (
+        VarAtLeastProbe(var=0x4080, value=1),
+        FlagProbe(flag=0x08E),
+    )
+
+
+@pytest.mark.parametrize("proof", [ICEFALL_VAR, ICEFALL_FLAG])
+def test_real_icefall_objective_validates_and_follows_its_own_scene_facts(proof):
+    verdict = _validate(
+        reach_event("four_icefall_clear", probes=[event("four_icefall_clear", proof)]),
+        directory=RealEvents(),
+    )
+    assert verdict.ok, verdict.reasons
+    probe = verdict.resolved.probes[0]
+    # false before the scene, unknown while the frame is unreadable, true after it.
+    assert evaluate_probe(probe, icefall_snapshot()) is False
+    assert evaluate_probe(probe, unreadable_snapshot()) is False
+    after = icefall_snapshot(flag=True, scene=1)
+    assert evaluate_probe(probe, after) is True
+
+
+def test_real_icefall_each_fact_proves_only_its_own_alternative():
+    var_probe = _validate(
+        reach_event("four_icefall_clear", probes=[event("four_icefall_clear", ICEFALL_VAR)]),
+        directory=RealEvents(),
+    ).resolved.probes[0]
+    flag_probe = _validate(
+        reach_event("four_icefall_clear", probes=[event("four_icefall_clear", ICEFALL_FLAG)]),
+        directory=RealEvents(),
+    ).resolved.probes[0]
+    assert evaluate_probe(var_probe, icefall_snapshot(scene=1)) is True
+    assert evaluate_probe(var_probe, icefall_snapshot(flag=True)) is False
+    assert evaluate_probe(flag_probe, icefall_snapshot(flag=True)) is True
+    assert evaluate_probe(flag_probe, icefall_snapshot(scene=1)) is False
+
+
+def test_real_icefall_rejects_an_unrelated_or_arrival_only_proof():
+    unrelated = {"kind": "flag", "flag": C.FLAG_SYS_GAME_CLEAR}
+    verdict = _validate(
+        reach_event("four_icefall_clear", probes=[event("four_icefall_clear", unrelated)]),
+        directory=RealEvents(),
+    )
+    assert any(reason.code == "bad_event" for reason in verdict.reasons)
+    arrival_only = _validate(reach_event("four_icefall_clear"), directory=RealEvents())
+    assert any(reason.code == "bad_probe" for reason in arrival_only.reasons)
+
+
+def test_national_dex_flag_alone_cannot_assert_a_national_dex_event():
+    flag_only = {"kind": "flag", "flag": C.FLAG_SYS_NATIONAL_DEX}
+    verdict = _validate(
+        reach_event("national_dex", probes=[event("national_dex", flag_only)]),
+        directory=RealEvents(),
+    )
+    assert any(reason.code == "bad_event" for reason in verdict.reasons)
 
 
 def test_unknown_event_id_is_rejected():
