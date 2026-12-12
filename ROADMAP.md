@@ -56,4 +56,4 @@ The order below is a proposal, not a delivery gate; feature development is not b
 
 Report support for an exact game, region/revision, backend and host. Maintain capability-level implementation and verification independently. Distinguish boot, readable state, basic actions, complete story, ordinary postgame mechanics and repeated reproducible autonomous play. No title is declared fully supported merely because an emulator starts it. All public checks, maintainer review and source notices remain mandatory. Keep planned features explicitly marked as such.
 
-See [research methodology](docs/research/README.md), [capabilities](docs/capabilities/taxonomy.yaml) and [existing issues](https://github.com/aimd-labs/pokegent/issues).
+See [research registry](docs/research/registry.yaml), [capabilities](docs/capabilities/taxonomy.yaml) and [existing issues](https://github.com/aimd-labs/pokegent/issues).
