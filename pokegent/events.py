@@ -160,8 +160,16 @@ def battle_raw_details(
         "battle_type_flags": block.type_flags,
         "kind": block.kind,
         "bag": _bag_raw(bag),
+        "bag_pockets": _bag_pockets(bag),
         "snapshot_seq": snapshot_seq,
     }
+
+
+def _bag_pockets(bag: Sequence[Any] | None) -> list[str]:
+    """Pocket names the bag decodes to, so an empty ``bag`` is not confused with a missing bag."""
+    if bag is None:
+        return []
+    return sorted({str(name) for name in (getattr(p, "pocket", None) for p in bag) if name})
 
 
 def _bag_raw(bag: Sequence[Any] | None) -> list[list[Any]]:

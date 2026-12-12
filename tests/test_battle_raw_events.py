@@ -86,11 +86,12 @@ def test_options_event_records_raw_hp_without_exposing_it_in_frame(flags, scene_
                           "status1": 0, "status2": 0,
                           "moves": [[0, 89, 15], [1, 33, 20]],
                           "last_move": 89, "chosen_move": 89},
-        "battle_type_flags": flags, "kind": "wild", "bag": [], "snapshot_seq": 42,
+        "battle_type_flags": flags, "kind": "wild",
+        "bag": [], "bag_pockets": [], "snapshot_seq": 42,
     }
     # Size guard on the operator payload: two move-id lists plus the ran-move ids and status
     # words stay compact (it is emitted on every options build).
-    assert len(json.dumps(event["details"]["battle_raw"], separators=(",", ":"))) < 420
+    assert len(json.dumps(event["details"]["battle_raw"], separators=(",", ":"))) < 520
     assert event["public_visibility"] is False
     assert perception.frame.model_dump_json() == before
     # Player HP is observable; exact foe HP and maximum are hidden from context and all facts.
@@ -170,3 +171,5 @@ def test_battle_raw_records_the_bag_so_a_missing_ball_option_is_explainable():
     )
     raw = _emit(_perception(bag=bag))["details"]["battle_raw"]
     assert raw["bag"] == [[2, 7, "poke_balls"], [23, 2, "items"]]
+    # An empty stake list must not read as "bag unknown": the pockets are named separately.
+    assert raw["bag_pockets"] == ["items", "key_items", "poke_balls"]
