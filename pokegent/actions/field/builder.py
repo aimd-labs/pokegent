@@ -75,7 +75,7 @@ from pokegent.goals.tracker import evaluate_probe
 from pokegent.goals.validate import ResolvedObjective
 from pokegent.navigation.objectives import resolve_collect_navigation
 from pokegent.navigation.routing import MapGraph
-from pokegent.navigation.serving import serves_goal
+from pokegent.navigation.serving import patch_has_uncaught, serves_goal
 from pokegent.navigation.trigger_matching import first_planned_gate_at
 from pokegent.options.models import (
     OBJECTIVE_RELATION_NOT_SERVING,
@@ -2189,10 +2189,17 @@ class FieldBuilder:
                     objective.kind == "dex"
                     or (objective.kind == "collect" and objective.target.species is not None)
                 ):
-                    facts["serves_goal"] = (
+                    serves = (
                         local and method in (None, surface_method)
                         and (wanted is None or wanted in facts["encounter_species"])
                     )
+                    if serves and objective.kind == "dex" and wanted is None:
+                        # A count-only dex objective needs something catchable HERE; a patch
+                        # whose whole table is owned must not read "Objective: serves" (live
+                        # 2026-12-12: the player ground owned Ruin Valley grass for an hour).
+                        serves = patch_has_uncaught(facts)
+                    if serves is not None:
+                        facts["serves_goal"] = serves
             elif option.executor_ref == "field.fish":
                 # The rod cast is a field-action option with no target tile, so the generic
                 # item branch loop never enriches it.  Surface the map's fishing wild table so
@@ -2235,8 +2242,13 @@ class FieldBuilder:
                         local and method in (None, rod)
                         and (wanted is None or wanted in facts["encounter_species"])
                     )
-                    facts["serves_goal"] = serves
-                    if serves:
+                    if serves and objective.kind == "dex" and wanted is None:
+                        # Same fact as the grass branch: a count-only dex objective is advanced
+                        # only by a table that still holds something uncaught.
+                        serves = patch_has_uncaught(facts)
+                    if serves is not None:
+                        facts["serves_goal"] = serves
+                    if serves is True:
                         facts["satisfies_objective"] = True
                 if fishing_encounters:
                     additions.append(
