@@ -288,6 +288,26 @@ _EDGE_KEY = re.compile(
 _ROUTE_EDGE_KEY = re.compile(r"\bedge:[NSEW]:\d+:\d+\b")
 # Warp keys only: the route may name a warp tile the frame does not offer as an option (#195).
 _ROUTE_WARP_KEY = re.compile(r"\bwarp:\d+(?::\d+){2,}\b")
+# The rest of the executor-key family: field-move targets, obstacle plans and forced steps.
+_ROUTE_CUT_KEY = re.compile(r"\bcut:\d+\b")
+_ROUTE_SMASH_KEY = re.compile(r"\brock_smash:\d+\b")
+_ROUTE_STRENGTH_KEY = re.compile(r"\bstrength:\d+\b")
+_ROUTE_FLUTE_KEY = re.compile(r"\bpoke_flute:\d+\b")
+_ROUTE_ELEVATOR_KEY = re.compile(r"\belevator:\d+\b")
+_ROUTE_BOULDER_PLAN_KEY = re.compile(r"\bboulder_plan:[A-Za-z0-9_]+:[A-Za-z0-9_:]+\b")
+_ROUTE_MOVE_KEY = re.compile(r"\bmove:\d+(?::\d+){3,}:[NSEW]\b")
+# Prose each key family collapses to when the frame does not expose it as an option.
+_ROUTE_KEY_LABELS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (_ROUTE_WARP_KEY, "the warp entrance"),
+    (_ROUTE_EDGE_KEY, "the map edge"),
+    (_ROUTE_CUT_KEY, "the tree in front"),
+    (_ROUTE_SMASH_KEY, "the breakable rock"),
+    (_ROUTE_STRENGTH_KEY, "the boulder"),
+    (_ROUTE_FLUTE_KEY, "the sleeping Pokémon"),
+    (_ROUTE_ELEVATOR_KEY, "the elevator"),
+    (_ROUTE_BOULDER_PLAN_KEY, "the boulder push"),
+    (_ROUTE_MOVE_KEY, "a forced step"),
+)
 _INTERNAL_KEYS = ("executor_ref", "executor_args", "postcondition_ref", "source_task", "pointer")
 LeakKind = Literal[
     "fingerprint",
@@ -446,22 +466,37 @@ def sanitize_internal_text(value: Any, frame: DecisionFrame) -> Any:
     return value
 
 
-def sanitize_route_edge_keys(value: Any, option_ids: set[str]) -> Any:
-    """Relabel raw ``edge:D:g:n`` / ``warp:n:n:n`` keys that are not exposed options in route text.
+def _relabel_route_keys(text: str, option_ids: set[str]) -> str:
+    """Fold executor-facing keys the frame does not offer into player-facing prose."""
+    for pattern, label in _ROUTE_KEY_LABELS:
+        text = pattern.sub(
+            lambda match: match.group(0) if match.group(0) in option_ids else label, text
+        )
+    return text
 
-    The planner's route can name a border edge or a warp tile the frame does not offer
-    (#178/#179, #195). The key is not an option identity, so it is rendered as prose instead
-    of tripping the leak guard, which stays unchanged as the backstop for every other key.
+
+def sanitize_route_edge_keys(value: Any, option_ids: set[str]) -> Any:
+    """Relabel raw executor keys that are not exposed options in route text.
+
+    The planner's route can name a border edge, a warp tile, a field-move target or a forced
+    step the frame does not offer (#178/#179, #195, live-0740). The key is not an option
+    identity, so it is rendered as prose instead of tripping the leak guard, which stays
+    unchanged as the backstop for every other key. Mapping keys are relabelled too: the guard
+    scans them, so a state dict keyed by a raw key leaked before this covered them.
     """
     if isinstance(value, str):
-        value = _ROUTE_WARP_KEY.sub(
-            lambda m: m.group(0) if m.group(0) in option_ids else "the warp entrance", value
-        )
-        return _ROUTE_EDGE_KEY.sub(
-            lambda m: m.group(0) if m.group(0) in option_ids else "the map edge", value
-        )
+        return _relabel_route_keys(value, option_ids)
     if isinstance(value, Mapping):
-        return {key: sanitize_route_edge_keys(item, option_ids) for key, item in value.items()}
+        relabelled: dict[Any, Any] = {}
+        for key, item in value.items():
+            new_key = _relabel_route_keys(key, option_ids) if isinstance(key, str) else key
+            if new_key != key:
+                base, suffix = new_key, 1
+                while new_key in relabelled:
+                    suffix += 1
+                    new_key = f"{base} ({suffix})"
+            relabelled[new_key] = sanitize_route_edge_keys(item, option_ids)
+        return relabelled
     if isinstance(value, (list, tuple)):
         return [sanitize_route_edge_keys(item, option_ids) for item in value]
     return value
@@ -663,6 +698,24 @@ class StaleDecision(DeciderError):
     """Idle emulation invalidated the offered state; request a fresh decision, no input."""
 
     code = ErrorCode.E_STALE_DECISION
+
+
+class RejectedChoiceLimit(DeciderError):
+    """An external decider repeated one option id that was never in the served frame.
+
+    The HTTP boundary rejects each submission without applying input. After the bounded number
+    of identical rejections it raises this instead of waiting forever for a different choice,
+    so the runner can stop with the real failure code rather than retrying stale ids.
+    """
+
+    code = ErrorCode.E_CHOICE_NOT_IN_FRAME
+
+    def __init__(self, option_id: str, repeats: int) -> None:
+        super().__init__(
+            f"repeated rejected choice {option_id}: {self.code.value} ({repeats} identical)"
+        )
+        self.option_id = option_id
+        self.repeats = repeats
 
 
 @runtime_checkable

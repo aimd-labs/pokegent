@@ -426,12 +426,51 @@ class BattleBuilder:
         extra["foe_species"] = view.opponent.species
         if training:
             lv = [m.level for m in view.party if not m.fainted and not m.is_egg]
+            # A below-goal member that cannot battle is dropped from the switch list by the
+            # registry, so the frame itself has to name it: otherwise the only sign that the
+            # objective is stuck at "sweeping forever" is the level that never moves.
+            rows = {}
+            for personality, slot, goal in ctx.objective_levels:
+                named = personality is None and slot is None
+                for mon in view.party:
+                    if not (
+                        named
+                        or getattr(mon, "personality", None) == personality
+                        or mon.slot == slot
+                    ):
+                        continue
+                    if mon.level >= goal:
+                        continue
+                    fainted, egg = bool(mon.fainted), bool(mon.is_egg)
+                    rows.setdefault(
+                        mon.slot,
+                        {
+                            "slot": mon.slot,
+                            "name": mon.name,
+                            "level": mon.level,
+                            "goal_level": goal,
+                            "level_gap": goal - mon.level,
+                            "fainted": fainted,
+                            "cannot_battle": fainted or egg,
+                        },
+                    )
+            targets = [rows[key] for key in sorted(rows)]
+            note = "this wild battle is how this objective trains"
+            fainted_names = ", ".join(str(t["name"]) for t in targets if t["fainted"])
+            if fainted_names:
+                note += (
+                    f"; {fainted_names} is fainted and cannot gain experience:"
+                    " revive it (a Pokémon Center heals the party) before this battle"
+                    " can train the objective"
+                )
             extra["training_in_battle"] = {
                 "target_levels": [
                     {"personality": p, "slot": s, "level": g} for p, s, g in ctx.objective_levels
                 ],
                 "lowest_party_level": min(lv, default=None),
-                "note": "this wild battle is how this objective trains",
+                "targets": targets,
+                "lowest_target_level": min((t["level"] for t in targets), default=None),
+                "note": note,
             }
         matchup = self._party_matchup(options)
         if matchup:
