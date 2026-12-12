@@ -2803,6 +2803,7 @@ class Runner:
             "status": result.status.value,
             "error_code": result.error_code.value if result.error_code else None,
             "reason": result.reason,
+            "interrupted_scene": result.interrupted_scene,
             "elapsed_frames": result.elapsed_frames,
             "before_hash": result.before_hash,
             "after_hash": result.after_hash,
