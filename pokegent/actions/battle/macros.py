@@ -541,6 +541,29 @@ def send_out(ctx: StepContext) -> Macro:
 # -- bag: USE_BATTLE_ITEM / THROW_BALL -------------------------------------------------------------
 
 
+#: the bag's open animation outlasts a 30-frame wait: live-0758 seq 806/822 read one settling
+#: frame and abandoned a bag that had opened, so the turn went on closing it (only ``back`` served)
+BAG_SETTLE_STEP = 4
+BAG_SETTLE_PROBES = 60
+
+
+def _settle_bag(
+    obs: Observation,
+    step: int = BAG_SETTLE_STEP,
+    probes: int = BAG_SETTLE_PROBES,
+) -> Generator[Any, Observation, Observation]:
+    """Wait for the battle bag to finish opening; the list task comes up after the fade.
+
+    ``settling`` is the detector's "bag screen busy" claim, so it is a wait, not a failure: the
+    frame can be served mid-fade with the bag already open.
+    """
+    for _ in range(probes):
+        if not is_scene(obs, "battle.bag") or phase_of(obs) == "list":
+            return obs
+        obs = yield Advance(step)
+    return obs
+
+
 def _open_bag(
     ctx: StepContext, obs: Observation
 ) -> Generator[Any, Observation, Observation | None]:
@@ -548,6 +571,7 @@ def _open_bag(
         obs = yield from _select_action(ctx, obs, ACTION_BAG, wait=BAG_OPEN_WAIT)
         if obs is None:
             return None
+    obs = yield from _settle_bag(obs)
     if not is_scene(obs, "battle.bag") or phase_of(obs) != "list":
         _abort(ctx, f"the bag did not open ({scene_of(obs)}/{phase_of(obs)})")
         return None

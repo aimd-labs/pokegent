@@ -98,3 +98,19 @@ def test_break_free_ball_commits_and_battle_continues(monkeypatch):
     # PC_BALL verifies the throw commitment, never the catch (verifiers.py L10).
     assert result.status is ActionStatus.APPLIED and result.verified_outcome is True
     assert broke.snapshot.party == before.snapshot.party and broke.scene.scene_id == "battle.action"
+
+
+def test_a_bag_that_is_still_opening_is_waited_for_not_abandoned(monkeypatch):
+    """live-0758 seq 806/822: A opened the bag, the list task was not up yet.
+
+    The macro read one ``settling`` frame and aborted with "the bag did not open", so the served
+    bag frame offered only ``back`` and the turn went on closing a bag that had opened fine.
+    """
+    before = _obs([ME], 3, "battle.action")
+    settling = _obs([ME], 3, "battle.bag", phase="settling")
+    caught = _obs([ME], 2, "battle.message", used=BALL)
+    staged = [before, _obs([ME], 3, "battle.action", action=(1,))]
+    staged += [settling] * 4 + _throw(before)[3:]
+    thrown = _drive(monkeypatch, before, {"item_id": BALL}, staged + [caught],
+                    caught, R.THROW_BALL, R.PC_BALL)
+    assert thrown.status is ActionStatus.APPLIED and thrown.verified_outcome is True
