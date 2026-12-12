@@ -80,6 +80,13 @@ MAP_RETRIES = 3  # an unreadable map block around a transition: re-read this oft
 UNKNOWN = "scene.unknown"
 UNKNOWN_WAITS = 40  # a transition frame no detector names (an unnamed callback): wait, never press
 UNKNOWN_WAIT_FRAMES = 6
+#: A map load in progress. The scene detector names it, the map block is unreadable until the new
+#: map is in RAM, and there is no input to give: a final-step warp is *landing* here, not being
+#: interrupted (live-0754: door warps ended as ``action.interrupted`` with ``progressed: false``
+#: after 1251 frames / 65 inputs).
+MAP_TRANSITION = "field.map_transition"
+TRANSITION_WAITS = 60
+TRANSITION_WAIT_FRAMES = 6
 BIKE_ITEM = 360
 MENU_HOLD, MENU_WAIT = 4, 20
 START_POKEMON, START_BAG = 1, 2
@@ -477,6 +484,7 @@ class _Walk:
     npc_waits: int = 0
     map_retries: int = 0
     unknown_waits: int = 0
+    transition_waits: int = 0
     steps: int = 0
     # ``approach`` inputs are allowed to be pre-empted by unrelated field events.  Once RAM
     # proves that the avatar is on the interaction tile and facing the target, the final input and
@@ -3885,6 +3893,16 @@ class FieldMacros:
                 obs = yield Advance(UNKNOWN_WAIT_FRAMES)  # no input: the screen is in a transition
                 continue
             walk.unknown_waits = 0
+            if final_step and obs.scene.scene_id == MAP_TRANSITION:
+                # The final input started the very transition the option exists for.  The map
+                # block is unreadable until the destination is in RAM, so wait -- bounded, no
+                # input -- and let the read below decide ``left_map``.
+                walk.transition_waits += 1
+                if walk.transition_waits > TRANSITION_WAITS:
+                    return "failed"
+                obs = yield Advance(TRANSITION_WAIT_FRAMES)
+                continue
+            walk.transition_waits = 0
             if obs.scene.scene_id not in _MOVEMENT_SCENES:
                 m = obs.snapshot.map
                 if final_step and m is not None and _map_key(m) != start_map:
