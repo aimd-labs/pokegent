@@ -13,6 +13,7 @@ from pokegent.games.gen3.firered.reader.schemas import FlagSet
 from pokegent.games.gen3.firered.rom.rom_cache import RomDataError
 from pokegent.navigation.graph import NavigationGraph
 from pokegent.navigation.models import CapabilityState, NavigationNode
+from pokegent.options.models import Legality
 from pokegent.options.registry import BuildContext
 from pokegent.state.scenes import SceneResult
 
@@ -95,15 +96,24 @@ def test_ready_outdoor_scene_offers_visited_fly_destinations_without_goal(destin
     assert all(option.facts["visited"] is True for option in flies)
 
 
-def test_unvisited_destination_is_not_offered(destinations):
+def test_unvisited_destination_is_not_offered_and_reason_is_typed(destinations):
     draft = _draft(_snapshot(_outdoor_state(), flags=(19, 21)))
     assert [option.id for option in draft.options if option.id.startswith("fly:")] == [
         "fly:DemoLake"
     ]
+    diagnostic = next(
+        option for option in draft.options if option.id == "diag:fly:DemoExit"
+    )
+    assert diagnostic.legality is Legality.UNAVAILABLE
+    assert diagnostic.facts["reason"] == "not_visited"
+    # The rest of the field frame remains available, including the on-foot options that can
+    # reach a ferry or walk to the city.
+    assert any(option.chooseable for option in draft.options)
 
 
-def test_general_destinations_are_bounded_and_stable(destinations, monkeypatch):
-    limit = 3
+def test_every_visited_destination_is_offered_and_optional_cap_still_works(
+    destinations, monkeypatch
+):
     rows = tuple(
         fly.FlyDestination(
             mapsec=index + 1,
@@ -113,18 +123,22 @@ def test_general_destinations_are_bounded_and_stable(destinations, monkeypatch):
             visited_flag=30 + index,
             cell=(index, index),
         )
-        for index in range(limit + 2)
+        for index in range(5)
     )
     monkeypatch.setattr(fly, "DESTINATIONS", (CURRENT, *rows))
     monkeypatch.setattr(
         fly, "DESTINATIONS_BY_KEY", {CURRENT.map_key: CURRENT, **{row.map_key: row for row in rows}}
     )
     flags = (19, *(30 + index for index in range(len(rows))))
-    for _ in range(2):
-        draft = _draft(_snapshot(_outdoor_state(), flags=flags))
+    snaps = [_snapshot(_outdoor_state(), flags=flags) for _ in range(2)]
+    for snap in snaps:
+        draft = _draft(snap)
         assert [option.id for option in draft.options if option.id.startswith("fly:")] == [
-            f"fly:DemoStop{index}" for index in range(limit)
+            f"fly:DemoStop{index}" for index in range(len(rows))
         ]
+    assert [
+        row.name for row in fly.offered_destinations(snaps[0], _outdoor_state(), limit=3)
+    ] == [f"DemoStop{index}" for index in range(3)]
 
 
 def test_missing_badge_or_carrier_never_offers_fly(destinations):

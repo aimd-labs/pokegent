@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import heapq
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -12,6 +12,7 @@ from itertools import count
 from pokegent.events import EventSink, EventType
 from pokegent.games.gen3.firered.maps.map_constants import MAPGRID_UNDEFINED
 from pokegent.games.gen3.firered.maps.map_schema import MapState
+from pokegent.navigation.capabilities import requirement as _capability_requirement
 from pokegent.navigation.graph import NavigationGraph
 from pokegent.navigation.models import (
     CHOICE_REQUIREMENTS,
@@ -44,6 +45,19 @@ BLOCKED_SEARCH_TRUNCATED_FACT = "blocked route search truncated to keep the fron
 AVAILABLE_SEARCH_TRUNCATED_FACT = (
     "available route search truncated to keep the frontier reserve"
 )
+# Capabilities that can gate entry to a whole map (Surf, Cut, ...). When a requested dex wild
+# map is reachable only once one of these is granted, ``plan_to_maps`` surfaces the missing one
+# as a gate instead of silently serving a lower-odds reachable alternate (DIAG fix B:
+# route24-ceruleancave -- no Surf -> CeruleanCave_1F unreachable, planner served RockTunnel_B1F
+# 4%/1%). Ordering tries common mobility gates first so the gate is found cheaply.
+_MOVEMENT_CAPABILITY_KEYS = (
+    "surf", "cut", "strength", "rock_smash", "waterfall", "flash", "poke_flute", "fly",
+    "bicycle",
+)
+# A reachability probe deciding that a requested map is capability-gated never expands beyond
+# this many nodes; it short-circuits the moment the target map is reached.
+_CAPABILITY_GATE_PROBE_LIMIT = 100_000
+
 _objective_work: ContextVar[list[int] | None] = ContextVar("objective_work", default=None)
 
 
@@ -437,38 +451,84 @@ class NavigationPlanner:
         """
         if not map_keys:
             return None
-        distance: dict[NavigationNode, int] = {start: 0}
-        parent: dict[NavigationNode, tuple[NavigationNode, NavigationEdge]] = {}
-        heap: list[tuple[int, NavigationNode]] = [(0, start)]
-        explored = 0
-        while heap and explored < limit:
-            cost, node = heapq.heappop(heap)
-            if cost != distance.get(node):
-                continue
-            if not _take_objective_expansion(self.events, "maps"):
-                return None
-            explored += 1
-            if node.map_key in map_keys:
-                return NavigationPlan(
-                    start,
-                    NavigationTarget(*node.map_key),
-                    cost,
-                    self._route(parent, node),
-                    explored=explored,
+        requested = frozenset(map_keys)
+        for node, cost, parent, explored in self.reachable_nodes(
+            start, capabilities, live=live, limit=limit, exclude_kinds=exclude_kinds, phase="maps",
+        ):
+            if node.map_key in requested:
+                plan = NavigationPlan(
+                    start, NavigationTarget(*node.map_key), cost,
+                    self._route(parent, node), explored=explored,
                 )
-            for edge in self.graph.edges_from(
-                node,
+                return (
+                    self._surface_missing_capability_gate(plan, start, requested, capabilities)
+                    or plan
+                )
+        return None
+
+    def _surface_missing_capability_gate(
+        self,
+        plan: NavigationPlan,
+        start: NavigationNode,
+        requested: frozenset[tuple[int, int]],
+        capabilities: CapabilityState,
+    ) -> NavigationPlan | None:
+        """Surface a missing-capability gate instead of a silent lower-odds alternate.
+
+        The graph and the capability math are correct; the serving gap is that when the
+        intended source map (e.g. CeruleanCave_1F) is unreachable because the party lacks a
+        capability (Surf), ``plan_to_maps`` quietly serves the next reachable map in the
+        requested set.  When any requested map is reachable only once a capability the party
+        lacks is granted, attach a ``blocked_route_fact`` naming that capability and the
+        unreachable intended map, and add the requirement to ``unmet``, so the caller can see
+        the gate instead of chasing a worse-odds alternate.  The reachable route is preserved
+        (the player still has a plan).  Probes are skipped under an active objective-frame
+        budget so they can never flip a valid served plan into budget exhaustion.
+        """
+        if objective_frame_budget_state() is not None:
+            return None
+        served_key = plan.target.map_key
+        candidates = {key for key in requested if key != served_key}
+        if not candidates:
+            return None
+        for key in _MOVEMENT_CAPABILITY_KEYS:
+            if capabilities.has(key):
+                continue
+            granted = replace(
                 capabilities,
-                live=live if node.map_key == start.map_key else None,
-            ):
-                if edge.kind in exclude_kinds:
+                capabilities=capabilities.capabilities | {key},
+            )
+            for target_key in sorted(candidates):
+                reached = self._probe_map_reachable(
+                    start, frozenset({target_key}), granted, _CAPABILITY_GATE_PROBE_LIMIT
+                )
+                if reached is None:
                     continue
-                new_cost = cost + edge.cost
-                if new_cost >= distance.get(edge.destination, 1 << 60):
-                    continue
-                distance[edge.destination] = new_cost
-                parent[edge.destination] = node, edge
-                heapq.heappush(heap, (new_cost, edge.destination))
+                unmet = _capability_requirement(key, capabilities).label
+                fact = (
+                    f"{self._map_name(target_key)} unreachable from the current position: "
+                    f"needs {unmet}; serving {self._map_name(served_key)} as a reachable alternate"
+                )
+                return replace(
+                    plan,
+                    unmet=plan.unmet + (unmet,),
+                    blocked_route_fact=fact,
+                )
+        return None
+
+    def _probe_map_reachable(
+        self,
+        start: NavigationNode,
+        targets: frozenset[tuple[int, int]],
+        capabilities: CapabilityState,
+        limit: int,
+    ) -> NavigationNode | None:
+        """The first ``targets`` map reached under ``capabilities`` within ``limit``, or None."""
+        for node, _cost, _parent, _explored in self.reachable_nodes(
+            start, capabilities, live=None, limit=limit, phase="maps",
+        ):
+            if node.map_key in targets:
+                return node
         return None
 
     def plan_to_tiles(
@@ -484,6 +544,27 @@ class NavigationPlanner:
         """Find the nearest reachable tile in one Dijkstra search."""
         if not tiles:
             return None
+        for node, cost, parent, explored in self.reachable_nodes(
+            start, capabilities, live=live, limit=limit, phase="tiles",
+        ):
+            if node.map_key == map_key and (node.x, node.y) in tiles:
+                return NavigationPlan(
+                    start, NavigationTarget(*map_key, x=node.x, y=node.y), cost,
+                    self._route(parent, node), explored=explored,
+                )
+        return None
+
+    def reachable_nodes(
+        self,
+        start: NavigationNode,
+        capabilities: CapabilityState,
+        *,
+        live: MapState | None,
+        limit: int = 250_000,
+        exclude_kinds: frozenset[str] = frozenset(),
+        phase: str = "dex",
+    ) -> Iterator[tuple[NavigationNode, int, dict[NavigationNode, tuple], int]]:
+        """Yield proven reachable positions in ascending travel cost."""
         distance: dict[NavigationNode, int] = {start: 0}
         parent: dict[NavigationNode, tuple[NavigationNode, NavigationEdge]] = {}
         heap: list[tuple[int, NavigationNode]] = [(0, start)]
@@ -492,29 +573,21 @@ class NavigationPlanner:
             cost, node = heapq.heappop(heap)
             if cost != distance.get(node):
                 continue
-            if not _take_objective_expansion(self.events, "tiles"):
-                return None
+            if not _take_objective_expansion(self.events, phase):
+                return
             explored += 1
-            if node.map_key == map_key and (node.x, node.y) in tiles:
-                return NavigationPlan(
-                    start,
-                    NavigationTarget(map_key[0], map_key[1], x=node.x, y=node.y),
-                    cost,
-                    self._route(parent, node),
-                    explored=explored,
-                )
+            yield node, cost, parent, explored
             for edge in self.graph.edges_from(
-                node,
-                capabilities,
-                live=live if node.map_key == start.map_key else None,
+                node, capabilities, live=live if node.map_key == start.map_key else None,
             ):
+                if edge.kind in exclude_kinds:
+                    continue
                 new_cost = cost + edge.cost
                 if new_cost >= distance.get(edge.destination, 1 << 60):
                     continue
                 distance[edge.destination] = new_cost
                 parent[edge.destination] = node, edge
                 heapq.heappush(heap, (new_cost, edge.destination))
-        return None
 
     def plan_to_corridor_frontier(
         self,
@@ -848,6 +921,14 @@ class NavigationPlanner:
             isolated component of the destination map with no way onward.  ``_landing_continuation``
             boundedly re-walks the landing map and confirms a corridor-forward edge before the door
             is preferred, preserving the known advancing frontier as the negative control.
+
+        A sealed objective door is still the door to approach.  When the terminal warp carries an
+        unmet requirement (Ruin Valley's strength/Cut-sealed Dotted Hole door, #661), return the
+        same walk prefix with the warp's labels as ``unmet`` instead of dropping it for the cheaper
+        open corridor crossing.  Unmet edges are only expanded so this terminal warp can be found;
+        every other unmet edge is skipped, so the prefix never walks through a closed gate while the
+        caller still sees why the step is blocked and the boulder maze and walk in front of it stay
+        on the served route.
         """
         # Reserve one bounded, shared charged budget for ALL of this optional search -- the door
         # walk AND every landing-continuation probe charge the same counter, computed as a share
@@ -880,40 +961,57 @@ class NavigationPlanner:
             (0, 0, next(sequence), start_state)
         ]
         explored = 0
+        # A sealed (edge.unmet) terminal warp is only a bounded fallback, and its landing proof is
+        # DEFERRED until the open search completes so it cannot burn the shared reserve the open
+        # search needs to reach a farther OPEN door to the same objective (P1 #662).  Only the
+        # cheapest sealed candidate survives and is verified with whatever shared budget remains
+        # after the open door had its chance.  The prefix is never walked through a closed gate.
+        sealed_candidate: tuple[NavigationPlan, NavigationNode] | None = None
         while heap:
             cost, _order, _index, search_state = heapq.heappop(heap)
             node, stateful_flags = search_state
             if cost != distance.get(search_state):
                 continue
             if not self._take_door_expansion(charged):
-                return None
+                # The open search spent its share of the hard bound without reaching a usable OPEN
+                # door; bail out and give the deferred sealed candidate whatever budget is left.
+                break
             explored += 1
             effective = self._capabilities_for_state(capabilities, stateful_flags, tracked_flags)
             for edge in self.graph.edges_from(
                 node,
                 effective,
                 live=live if node.map_key == start.map_key else None,
-                include_unmet=False,
+                include_unmet=True,
             ):
                 dest_rank = rank.get(edge.destination.map_key)
-                if (
-                    edge.kind == "warp"
-                    and not edge.unmet
-                    and dest_rank is not None
-                    and dest_rank > start_rank
-                    and self._landing_continuation(
-                        edge.destination, corridor, rank, capabilities, charged
-                    )
-                ):
+                if edge.kind == "warp" and dest_rank is not None and dest_rank > start_rank:
                     route = self._route_stateful(parent, search_state) + (edge,)
-                    return NavigationPlan(
+                    plan = NavigationPlan(
                         start,
                         target,
                         sum(row.cost for row in route),
                         route,
-                        unmet=(),
+                        unmet=tuple(dict.fromkeys(edge.unmet)),
                         explored=explored,
                     )
+                    if edge.unmet:
+                        # Defer: keep searching for an OPEN door and record only the cheaper sealed
+                        # candidate; no landing-proof budget is charged for it yet.
+                        if sealed_candidate is None or plan.cost < sealed_candidate[0].cost:
+                            sealed_candidate = (plan, edge.destination)
+                        continue
+                    if self._landing_continuation(
+                        edge.destination, corridor, rank, capabilities, charged
+                    ):
+                        # The OPEN door is a usable step: prefer it over any sealed candidate.
+                        return plan
+                    # Else this open warp's landing is not a verified advance; it falls through to
+                    # the cross-map skip below and is not served.
+                if edge.unmet:
+                    # Only the terminal warp may be unmet: it is the blocked step the frame must
+                    # name.  Never walk the prefix through a closed gate.
+                    continue
                 # Current-map only: never expand through an edge that leaves ``start``'s map. The
                 # terminal warp handled above is the only transition allowed across a boundary.
                 if edge.destination.map_key != start.map_key:
@@ -926,6 +1024,14 @@ class NavigationPlanner:
                 distance[next_state] = new_cost
                 parent[next_state] = search_state, edge
                 heapq.heappush(heap, (new_cost, next(sequence), 0, next_state))
+        # The open search completed (heap drained or its direct share of the hard bound spent)
+        # without a usable OPEN door.  Verify the best deferred sealed candidate against whatever
+        # shared budget remains; a spent reserve just returns False and leaves the known advancing
+        # frontier intact, and an unverifiable landing is never served (#590/#661).
+        if sealed_candidate is not None:
+            sealed_plan, landing = sealed_candidate
+            if self._landing_continuation(landing, corridor, rank, capabilities, charged):
+                return sealed_plan
         return None
 
     def _landing_continuation(
