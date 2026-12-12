@@ -24,7 +24,9 @@ from pokegent.options.models import Legality, Option, Risk
 USE_CUT_DOOR = "field.use_cut_door"
 PC_CUT_DOOR_DONE = "field.cut_door_done"
 TEACH_HM = "field.teach_hm"
-DOTTED_HOLE_MAP = (3, 67)
+#: pret map groups: SixIsland_DottedHole_1F is map (1, 115), not (3, 67). Map (3, 67)
+#: does not exist; the door warp (Ruin Valley (3,61) index 0) dest is (1,115).
+DOTTED_HOLE_MAP = (1, 115)
 
 #: pret ``include/constants/map_groups.h``: SIX_ISLAND_RUIN_VALLEY is map (3, 61)
 RUIN_VALLEY_MAP = (3, 61)
@@ -94,7 +96,9 @@ def serves_objective(objective: Objective | ResolvedObjective | None) -> bool:
     if isinstance(objective, ResolvedObjective):
         return bool(
             objective.navigation_reason is None and objective.objective.kind == "reach"
-            and objective.target.map_key == DOTTED_HOLE_MAP
+            and objective.objective.target.map is not None
+            and normalize_map_name(objective.objective.target.map)
+            == "sixislanddottedhole1f"
         )
     return bool(
         objective is not None and objective.kind == "reach" and objective.target.map
@@ -238,6 +242,13 @@ def offer(
     door = target(option_id)
     plan = T.plan_target(nav, search, door)
     if plan is None:
+        # Fail closed on reachability.  A genuinely-present, blocking static Scientist keeps
+        # the stand node absent under default ``statics=True``, so there is no path and no
+        # option — the route is never loosened.  When the Scientist is verified stale (its
+        # ROM hide flag set, or a non-colliding/hidden body) ``blocks_navigation`` is already
+        # False, so the object is not a blocker and the default navigator reaches (24,25)
+        # with no constraint downgrade at all.  No ``statics=False`` anywhere: that would
+        # open every standing NPC/item ball along the whole route.
         return None
     x, y = BRAILLE_TILE
     return Option(
@@ -282,6 +293,76 @@ def offer(
     )
 
 
+def walk_toward(
+    snapshot: StateSnapshot,
+    state: MapState,
+    nav: N.Navigator,
+    search: N.Search,
+) -> Option | None:
+    """A LEGAL, short bounded forward walk toward the still-closed braille door.
+
+    ``offer()`` builds a plan to the door tile and returns None when that plan is
+    unavailable (e.g. a ``route search truncated to keep the frontier reserve`` frame that
+    withholds the deep goal-warp behind the corridor gate).  When the door is a *reachable*
+    forward goal (door closed + Cut available + right map), the builder must still give the
+    child at least one concrete forward step.  We walk to the closest reachable tile toward
+    the braille door: a SHORT step (never a long one-shot WALK_TO), so it cannot exhaust the
+    bounded ``field.walk_to`` executor and frame-limit the way a far single warp does
+    (live-0681).
+    """
+    if (state.identity.group, state.identity.number) != RUIN_VALLEY_MAP:
+        return None
+    flags = snapshot.flags
+    if flags is None:
+        return None
+    try:
+        if flags.is_set(FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE):
+            return None
+    except KeyError:
+        return None
+    if not field_capability(snapshot, "cut").available:
+        return None
+    bx, by = BRAILLE_TILE
+    best = None
+    best_key = None
+    for node, cost in search.cost.items():
+        if node in search.terminal:
+            continue
+        key = (abs(node[0] - bx) + abs(node[1] - by), cost, node)
+        if best_key is None or key < best_key:
+            best, best_key = node, key
+    if best is None or best == search.start:
+        return None
+    x, y = best[0], best[1]
+    return Option(
+        id=f"cut_door:walk:{x}:{y}",
+        label="Walk toward the braille door",
+        description=(
+            f"Step toward the closed Dotted Hole braille door at ({bx}, {by}); the full "
+            "route to it is behind this frame's frontier reserve, so keep moving forward "
+            "toward it."
+        ),
+        legality=Legality.LEGAL,
+        facts={
+            "target": {
+                "kind": "tile",
+                "map": list(RUIN_VALLEY_MAP),
+                "at": [x, y],
+                "x": x,
+                "y": y,
+            },
+            "walk_toward_door": True,
+            "serves_goal": True,
+            "route_step": True,
+            "field_move": MOVE_NAME.lower(),
+        },
+        executor_ref="field.walk_to",
+        executor_args={"x": x, "y": y},
+        postcondition_ref="field.at_tile",
+        verb="WALK",
+    )
+
+
 def door_open(ctx) -> bool:
     """Postcondition: the ROM flag that opens the Dotted Hole door is set."""
     flags = getattr(ctx.after, "flags", None)
@@ -304,4 +385,5 @@ __all__ = [
     "door_open",
     "offer",
     "target",
+    "walk_toward",
 ]
