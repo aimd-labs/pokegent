@@ -19,7 +19,11 @@ from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
-from pokegent.games.gen3.firered.rom.rom_data import ROM_PATH_ENV, require_supported
+from pokegent.games.gen3.firered.rom.rom_data import (
+    ROM_PATH_ENV,
+    default_profiles_path,
+    require_supported,
+)
 
 CACHE_ENV = "POKEGENT_ROM_DATA_CACHE"
 CACHE_FORMAT_VERSION = 4
@@ -98,7 +102,7 @@ def cache_root() -> Path:
 _ROM_SHA1_CACHE: dict[tuple[str, int, int, int], str] = {}
 _MapIndexIdentity = tuple[str, int, int, int, int, int]
 _CACHE_PATH_VALIDATION: dict[
-    tuple[str, str, int, int, str | None, _MapIndexIdentity | None], bool
+    tuple[str, str, int, int, str | None, _MapIndexIdentity | None, str], bool
 ] = {}
 
 
@@ -159,9 +163,18 @@ def existing_cache_path(rom: str | os.PathLike[str] | None = None) -> Path | Non
         index_digest = (
             _map_index_digest_for(index_identity) if index_identity is not None else None
         )
+        profile_digest = _profile_fingerprint()
     except OSError:
         return None
-    key = (str(target), sha1, stat.st_mtime_ns, stat.st_size, index_digest, index_identity)
+    key = (
+        str(target),
+        sha1,
+        stat.st_mtime_ns,
+        stat.st_size,
+        index_digest,
+        index_identity,
+        profile_digest,
+    )
     valid = _CACHE_PATH_VALIDATION.get(key)
     if valid is None:
         valid = _valid_cache(target, sha1)
@@ -192,6 +205,18 @@ def _generator_fingerprint() -> str:
     return digest.hexdigest()
 
 
+def _profile_fingerprint() -> str:
+    """Hash the profile document the decoder reads its addresses from (#687).
+
+    ``references/rom_profiles.yaml`` is decoder input, not shipped code: a corrected address (the
+    ``gEvolutionTable`` move is the worked example) changes what every table means without touching
+    a single ``.py`` file, so a cache built before the edit must not survive the upgrade. Read on
+    every call — the document is small, and any cache here would hide exactly the change it exists
+    to detect; ``POKEGENT_ROM_PROFILES`` is honoured through ``default_profiles_path``.
+    """
+    return hashlib.sha256(default_profiles_path().read_bytes()).hexdigest()
+
+
 def _valid_cache(directory: Path, sha1: str) -> bool:
     try:
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
@@ -200,6 +225,8 @@ def _valid_cache(directory: Path, sha1: str) -> bool:
         if manifest.get("format_version") != CACHE_FORMAT_VERSION:
             return False
         if manifest.get("generator_sha256") != _generator_fingerprint():
+            return False
+        if manifest.get("profile_sha256") != _profile_fingerprint():
             return False
         if ('map_index_sha256' not in manifest
                 or manifest['map_index_sha256'] != _map_index_digest()):
@@ -450,6 +477,7 @@ def _build_unlocked(
         manifest = {
             "format_version": CACHE_FORMAT_VERSION,
             "generator_sha256": _generator_fingerprint(),
+            "profile_sha256": _profile_fingerprint(),
             "map_index_sha256": _map_index_digest(),
             "sha1": sha1,
             "profile": profile.profile_id,
