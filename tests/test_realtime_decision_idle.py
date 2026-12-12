@@ -122,11 +122,18 @@ def change_observable(read, case):
     return replace(read, snapshot=snapshot)
 
 
-def decision(n=0, *, scene="menu.start", extra_option=False):
+def decision(n=0, *, scene="menu.start", extra_option=False, core_controls=False):
     options = [
         Option(id="confirm", label="Confirm", legality=Legality.LEGAL,
                executor_ref="test.confirm", postcondition_ref="test.pressed"),
     ]
+    if core_controls:
+        options.extend(
+            Option(id=f"control:{name}", label=f"Control {name}", legality=Legality.LEGAL,
+                   facts={"core_control": True}, executor_ref="test.confirm",
+                   postcondition_ref="test.pressed")
+            for name in ("walk:up:1", "press:a")
+        )
     if extra_option:
         options.append(Option(id="confirm:other", label="Confirm, other",
                               legality=Legality.LEGAL, executor_ref="test.confirm",
@@ -918,6 +925,49 @@ def test_external_valid_then_different_valid_first_wins(monkeypatch):
             refresh_allow.set()
             result = pending.result(timeout=5)
             assert result.option_id == "confirm"
+    finally:
+        decider.close()
+
+
+def test_external_first_wins_on_a_served_frame_with_core_controls(monkeypatch):
+    """The first-wins admission also holds on a served frame that carries core controls: the
+    first accepted choice is a core control, and neither a different core control, an
+    ordinary option, nor three identical unknown ids can overwrite it or arm a stop."""
+    decider = _external_decider(monkeypatch)
+    published = threading.Event()
+    decider.bind_agent_request(lambda *args: published.set())
+    refresh_entered = threading.Event()
+    refresh_allow = threading.Event()
+
+    def refresh(frame):
+        refresh_entered.set()
+        assert refresh_allow.wait(5)
+        return None
+
+    decider.bind_pending_frame(refresh)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(
+                decider.decide, decision(scene="field.free", core_controls=True))
+            assert published.wait(3), "decision was never served"
+            assert refresh_entered.wait(3), "waiter never entered the refresh callback"
+            served_id = decider._frame["frame_id"]
+            allowed = {option["id"] for option in decider._frame["options"]}
+            assert {"confirm", "control:walk:up:1", "control:press:a"} <= allowed
+            code, body = _choose(decider, served_id, option_id="control:walk:up:1")
+            assert code == 202 and body["accepted"] is True, (code, body)
+            assert decider._choice == "control:walk:up:1"
+            for other in ("control:press:a", "confirm"):
+                code, body = _choose(decider, served_id, option_id=other)
+                assert code == 409, (other, code, body)
+            for _ in range(3):
+                code, _ = _choose(decider, served_id, option_id="synthetic-unknown-control")
+                assert code == 409
+            assert decider._choice_rejection is None
+            assert decider._choice == "control:walk:up:1"
+            refresh_allow.set()
+            result = pending.result(timeout=5)
+            assert result.option_id == "control:walk:up:1"
     finally:
         decider.close()
 
