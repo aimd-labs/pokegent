@@ -689,9 +689,10 @@ policy is added. See [the schema and examples](objective-file.md#event-completio
 
 Opt-in with `external.free_actions: true`, `decider: agent` only; System One and hybrid are
 refused, so their selector paths are unchanged. The agent may answer `POST /choose` with
-`{"frame_id", "press": {"direction", "duration"}}` instead of an `option_id`. The bridge checks
-only the shape (up/down/left/right, 1–8 tiles, no other fields) and the frame token, then queues
-the shared walk id `ctl:walk:<D>:<n>`; no new option-id grammar or second input lane exists.
+`{"frame_id", "press": {"direction", "duration"}, "evidence": "text"}` (or `"vision"` with a
+`capture`) instead of an `option_id`. The bridge checks the shape (up/down/left/right, 1–8 tiles,
+known fields only) and the frame token, then queues the shared walk id `ctl:walk:<D>:<n>`; no new
+option-id grammar or second input lane exists.
 
 1. **Resolution.** The runner places the press on the decided frame as the walk control, marked
    `facts.direct_action = "press"`, with the walk executor (`field.core_walk`), its arguments
@@ -713,18 +714,26 @@ the shared walk id `ctl:walk:<D>:<n>`; no new option-id grammar or second input 
    the frame, so the agent reconciles against the decision of record instead of retrying blind.
    An identical request is an idempotent replay and returns the original acknowledgement without a
    second admission.
-4. **The press is bound to the decision it was served for.** Admission also requires the frame's
-   capture identity to equal the live one for that decision (`decision_id`, `snapshot_seq`,
-   `restore_epoch`, fingerprint, objective), so a token that outlived its snapshot, a reset
-   epoch, or a capture bound to another decision is refused before input. The acknowledgement
-   and the resolved request carry `evidence: "bound" | "text_only"` plus `decision_id`, so the
-   agent can tell a vision-checked press from a text-only one; `text_only` is an accepted policy,
-   not a silent downgrade.
+4. **The press names the evidence it was read from.** The mode is explicit and never inferred:
+   `evidence: "vision"` requires `capture: {decision_id, snapshot_seq, restore_epoch}`, the
+   identity of the observation the agent acted on, and `"text"` must carry no capture; both are
+   refused as shape errors before input. Admission also requires the frame's capture identity to
+   equal the live one for that decision (`decision_id`, `snapshot_seq`, `restore_epoch`,
+   fingerprint, objective) and, for `vision`, the claimed triple to equal the served one and the
+   bound capture to be present and usable, so a token that outlived its snapshot, a reset epoch, a
+   stale screenshot or a capture bound to another decision is refused before input. The
+   acknowledgement and the resolved request carry `evidence: "bound" | "text_only"`,
+   `decision_id`, `snapshot_seq`, `restore_epoch` and `proves`, one line naming what the mode
+   establishes: `bound` = the served frame for this decision, re-checked against the live
+   capture; `text_only` = server RAM legality only, with no view of the frame. `text_only` is an
+   explicit choice, never a silent downgrade.
 5. **Outcome.** `ActionResult.movement_outcome` (new optional field) is set for a press only and
    decided from RAM after the run, never from the request: `moved` and `map_changed` require the
    walk verifier to confirm the displacement; `blocked` is the walk verifier's own typed
    no-displacement verdict (`failure_reason=blocked`) and keeps `E_POSTCONDITION_NOT_MET`;
-   `transition` is a map load in progress whose destination is not readable yet; `failed` is a
+   `transition` is a map load in progress whose destination is not readable yet — and the same
+   applies when a different map is already readable but the verifier did not confirm the
+   displacement, since a map read is not an arrival; `failed` is a
    typed executor/adapter failure (timeout, unreadable endpoint) that is not a wall;
    `unverified` is a coordinate change or missing evidence RAM could not confirm. `dialog_started`,
    `battle_started`, `interrupted` and `rejected` are as before. It is never a success on

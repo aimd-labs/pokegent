@@ -111,19 +111,70 @@ def _intent_refused_response(exc: IntentRefused) -> tuple[int, dict[str, Any]]:
 #: an ``option_id``. Legality is decided from fresh game state when the input would be sent.
 _FREE_ACTIONS = {
     "press": {
-        "body": {"frame_id": "<frame id>", "press": {"direction": "left", "duration": 1}},
+        "body": {
+            "frame_id": "<frame id>",
+            "press": {"direction": "left", "duration": 1},
+            "evidence": "text",
+        },
         "directions": ["up", "down", "left", "right"],
         "duration_tiles": [1, 8],
+        "evidence_modes": {
+            "text": "no capture; RAM legality only, no view of the served frame",
+            "vision": "the capture identity the press was read from; refused if it "
+            "is not the served decision's or carries no usable capture",
+        },
         "outcomes": [
             "moved", "blocked", "dialog_started", "battle_started", "map_changed",
             "interrupted", "transition", "failed", "rejected", "unverified",
         ],  # fmt: skip
         "note": (
             "Walks in the free overworld only. It stops early when blocked or when a dialog, "
-            "battle or map change starts, and the next frame reports what happened."
+            "battle or map change starts, and the next frame reports what happened. The evidence "
+            "mode is explicit: text proves RAM legality only, vision additionally proves the "
+            "press was read from the served frame."
         ),
     },
 }  # fmt: skip
+
+#: What each accepted evidence mode actually proves, echoed in the press ack (#690 review).
+_PRESS_PROVES = {
+    "bound": "the served frame for this decision, re-checked against the live capture",
+    "text_only": "server RAM legality only; no view of the served frame is part of this decision",
+}  # fmt: skip
+
+_PRESS_EVIDENCE_MODES = frozenset({"vision", "text"})
+_CAPTURE_CLAIM_FIELDS = ("decision_id", "snapshot_seq", "restore_epoch")
+
+
+def _press_evidence(body: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The evidence mode a press asked for, with the capture identity it claims it acted on.
+
+    The mode is explicit so the server never downgrades a vision press to a text one behind the
+    agent's back: ``vision`` has to name the observation it read, ``text`` has to carry none.
+    Raises ``ValueError`` before anything is queued.
+    """
+    mode = body.get("evidence")
+    if mode not in _PRESS_EVIDENCE_MODES:
+        raise ValueError("press requires an explicit evidence field: vision or text")
+    capture = body.get("capture")
+    if mode == "text":
+        if capture is not None:
+            raise ValueError("press refused: text evidence must not carry a capture")
+        return mode, {}
+    if not isinstance(capture, Mapping):
+        raise ValueError(
+            "press refused: vision evidence requires the capture identity the press was read from"
+        )
+    extra = sorted(set(capture) - set(_CAPTURE_CLAIM_FIELDS))
+    if extra:
+        raise ValueError(f"press capture has unknown fields: {extra}")
+    claim = {name: capture.get(name) for name in _CAPTURE_CLAIM_FIELDS}
+    if not isinstance(claim["decision_id"], str) or not claim["decision_id"]:
+        raise ValueError("press refused: capture needs decision_id, snapshot_seq, restore_epoch")
+    missing = [name for name in _CAPTURE_CLAIM_FIELDS if name not in capture]
+    if missing:
+        raise ValueError("press refused: capture needs decision_id, snapshot_seq, restore_epoch")
+    return mode, claim
 
 
 def _capture_identity(frame: DecisionFrame) -> dict[str, Any]:
@@ -1398,13 +1449,14 @@ class ExternalDecider:
             raise ValueError("press requires free mode (external.free_actions: true)")
         if not isinstance(body.get("frame_id"), str) or "option_id" in body:
             raise ValueError("press requires frame_id and no option_id")
-        extra = sorted(set(body) - {"frame_id", "press"})
+        extra = sorted(set(body) - {"frame_id", "press", "evidence", "capture"})
         if extra:
             raise ValueError(f"press has unknown fields: {extra}")
         try:
             direction, duration = direct.parse_press(body["press"])
         except direct.PressRequestError as exc:
             raise ValueError(str(exc)) from None
+        mode, claim = _press_evidence(body)
         with self._condition:
             if self._frame is None or body["frame_id"] != self._frame["frame_id"]:
                 raise LookupError("stale frame")
@@ -1429,7 +1481,20 @@ class ExternalDecider:
                 _evidence_matches_identity(evidence, identity) and evidence.usable()
             ):
                 raise ValueError("press refused: the bound capture does not match this decision")
-            binding = "bound" if evidence is not None else "text_only"
+            if mode == "vision":
+                served = {name: identity.get(name) for name in _CAPTURE_CLAIM_FIELDS}
+                if claim != served:
+                    raise ValueError(
+                        "press refused: the capture does not match the served decision"
+                    )
+                if evidence is None:
+                    raise ValueError(
+                        "press refused: vision evidence requested but this decision serves "
+                        "no usable capture"
+                    )
+                binding = "bound"
+            else:
+                binding = "text_only"
             self._choice = option_id
             self._direct_request = {
                 **request,
@@ -1446,6 +1511,9 @@ class ExternalDecider:
                 "status": "queued",
                 "evidence": binding,
                 "decision_id": self._direct_request["decision_id"],
+                "snapshot_seq": self._direct_request["snapshot_seq"],
+                "restore_epoch": self._direct_request["restore_epoch"],
+                "proves": _PRESS_PROVES[binding],
             }
             self._record_intent(
                 body["frame_id"], kind="press", option_id=option_id, ack=ack, request=request

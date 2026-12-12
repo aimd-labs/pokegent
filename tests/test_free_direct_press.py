@@ -310,22 +310,41 @@ def test_a_free_mode_press_is_queued_as_the_shared_walk_id(no_sockets):
     assert body["free_actions"]["press"]["directions"] == ["up", "down", "left", "right"]
 
     for bad in (
-        {"frame_id": body["frame_id"], "press": {"direction": "a"}},
-        {"frame_id": body["frame_id"], "press": {"direction": "left", "duration": 20}},
-        {"frame_id": body["frame_id"], "press": {"direction": "left"}, "option_id": "sign"},
+        {"frame_id": body["frame_id"], "press": {"direction": "a"}, "evidence": "text"},
+        {
+            "frame_id": body["frame_id"],
+            "press": {"direction": "left", "duration": 20},
+            "evidence": "text",
+        },
+        {
+            "frame_id": body["frame_id"],
+            "press": {"direction": "left"},
+            "option_id": "sign",
+            "evidence": "text",
+        },
     ):
         with pytest.raises(ValueError):
             external.choose(bad)
     with pytest.raises(LookupError):
-        external.choose({"frame_id": "external-999", "press": {"direction": "left"}})
+        external.choose(
+            {"frame_id": "external-999", "press": {"direction": "left"}, "evidence": "text"}
+        )
 
     reply = external.choose(
-        {"frame_id": body["frame_id"], "press": {"direction": "left", "duration": 2}}
+        {
+            "frame_id": body["frame_id"],
+            "press": {"direction": "left", "duration": 2},
+            "evidence": "text",
+        }
     )
+    assert external._frame is not None
+    served = external._frame[server._CAPTURE_IDENTITY_KEY]
     assert reply == {
         "accepted": True, "frame_id": body["frame_id"], "option_id": "ctl:walk:W:2",
         "action": "press", "status": "queued", "evidence": "text_only",
-        "decision_id": external._frame["_capture_identity"]["decision_id"],
+        "decision_id": served["decision_id"], "snapshot_seq": served["snapshot_seq"],
+        "restore_epoch": served["restore_epoch"],
+        "proves": server._PRESS_PROVES["text_only"],
     }  # fmt: skip
     thread.join(2)
     assert outcome["result"].option_id == "ctl:walk:W:2"
@@ -519,7 +538,9 @@ def test_a_second_intent_for_the_same_frame_is_refused(no_sockets):
     external = server.ExternalDecider(free_actions=True)
     thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
     body = external.frame_response(wait_timeout=0.0)[1]
-    external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+    external.choose(
+        {"frame_id": body["frame_id"], "press": {"direction": "left"}, "evidence": "text"}
+    )
 
     with pytest.raises(server.IntentRefused, match="already accepted") as refused:
         external.choose({"frame_id": body["frame_id"], "option_id": body["options"][0]["id"]})
@@ -527,7 +548,9 @@ def test_a_second_intent_for_the_same_frame_is_refused(no_sockets):
         "frame_id": body["frame_id"], "action": "press", "option_id": "ctl:walk:W:1",
     }  # fmt: skip
     with pytest.raises(server.IntentRefused, match="already accepted"):
-        external.choose({"frame_id": body["frame_id"], "press": {"direction": "right"}})
+        external.choose(
+            {"frame_id": body["frame_id"], "press": {"direction": "right"}, "evidence": "text"}
+        )
 
     assert external._choice == "ctl:walk:W:1"  # the first intent still stands
     thread.join(2)
@@ -539,7 +562,11 @@ def test_an_identical_intent_replay_keeps_the_first_admission(no_sockets):
     external = server.ExternalDecider(free_actions=True)
     thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
     body = external.frame_response(wait_timeout=0.0)[1]
-    request = {"frame_id": body["frame_id"], "press": {"direction": "left", "duration": 2}}
+    request = {
+        "frame_id": body["frame_id"],
+        "press": {"direction": "left", "duration": 2},
+        "evidence": "text",
+    }
     first = external.choose(request)
 
     assert external.choose(request) == first
@@ -587,7 +614,9 @@ def test_a_press_refuses_a_stale_capture_identity(no_sockets):
     external._frame[server._CAPTURE_IDENTITY_KEY] = identity
 
     with pytest.raises(ValueError, match="capture identity"):
-        external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+        external.choose(
+            {"frame_id": body["frame_id"], "press": {"direction": "left"}, "evidence": "text"}
+        )
     assert external._choice is None
     thread.join(2)
 
@@ -613,19 +642,24 @@ def test_a_press_refuses_evidence_bound_to_another_decision(no_sockets):
     )
 
     with pytest.raises(ValueError, match="capture"):
-        external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+        external.choose(
+            {"frame_id": body["frame_id"], "press": {"direction": "left"}, "evidence": "text"}
+        )
     assert external._choice is None
     thread.join(2)
 
 
 def test_a_press_records_whether_a_capture_was_bound(no_sockets):
-    """Text-only is an explicit policy: no evidence bound, the press still admits the input."""
+    """Text mode is an explicit choice: no evidence bound, the press still admits the input."""
     external = server.ExternalDecider(free_actions=True)
     thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
     body = external.frame_response(wait_timeout=0.0)[1]
-    reply = external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+    reply = external.choose(
+        {"frame_id": body["frame_id"], "press": {"direction": "left"}, "evidence": "text"}
+    )
 
     assert reply["evidence"] == "text_only"
+    assert reply["proves"] == server._PRESS_PROVES["text_only"]
     request = external.take_direct_request()
     assert request is not None
     assert request["evidence"] == "text_only"
@@ -653,12 +687,168 @@ def test_a_press_accepts_evidence_that_matches_the_served_decision(no_sockets):
         state_fingerprint=served["state_fingerprint"],
     )
 
-    reply = external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+    reply = external.choose(
+        {
+            "frame_id": body["frame_id"],
+            "press": {"direction": "left"},
+            "evidence": "vision",
+            "capture": {
+                "decision_id": served["decision_id"],
+                "snapshot_seq": served["snapshot_seq"],
+                "restore_epoch": served["restore_epoch"],
+            },
+        }
+    )
     assert reply == {
         "accepted": True, "frame_id": body["frame_id"], "option_id": "ctl:walk:W:1",
         "action": "press", "status": "queued", "evidence": "bound",
-        "decision_id": served["decision_id"],
+        "decision_id": served["decision_id"], "snapshot_seq": served["snapshot_seq"],
+        "restore_epoch": served["restore_epoch"],
+        "proves": server._PRESS_PROVES["bound"],
     }  # fmt: skip
+    thread.join(2)
+
+
+# -- the evidence mode is explicit, and vision proves the served frame ---------------------------
+
+
+def test_a_press_without_an_evidence_mode_is_refused(no_sockets):
+    """No silent downgrade: the server has to be told whether the press was read from the frame."""
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    with pytest.raises(ValueError, match="explicit evidence"):
+        external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+    assert external._choice is None
+    thread.join(2)
+
+
+def test_a_vision_press_must_name_the_capture_it_was_read_from(no_sockets):
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    with pytest.raises(ValueError, match="requires the capture identity"):
+        external.choose(
+            {"frame_id": body["frame_id"], "press": {"direction": "left"}, "evidence": "vision"}
+        )
+    assert external._choice is None
+    thread.join(2)
+
+
+def test_text_evidence_must_not_carry_a_capture(no_sockets):
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    with pytest.raises(ValueError, match="must not carry a capture"):
+        external.choose(
+            {
+                "frame_id": body["frame_id"],
+                "press": {"direction": "left"},
+                "evidence": "text",
+                "capture": {"decision_id": "d1", "snapshot_seq": 1, "restore_epoch": 0},
+            }
+        )
+    assert external._choice is None
+    thread.join(2)
+
+
+def test_a_vision_press_from_an_old_capture_is_refused(no_sockets):
+    """A press read from an older observation cannot ride the fresher decision's token."""
+    from test_capture_evidence import Source, identity, pair
+
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    assert external._frame is not None
+    served = identity()
+    external._frame[server._CAPTURE_IDENTITY_KEY] = served
+    external._capture_identity = served
+    current = pair(int(served["snapshot_seq"]), int(served["restore_epoch"]))
+    external._frame[server._CAPTURE_EVIDENCE_KEY] = server.bind_evidence(
+        server.capture_pair(Source(current)),
+        decision_id=served["decision_id"],
+        run_id=served["run_id"],
+        snapshot_seq=current.snapshot.frame,
+        restore_epoch=served["restore_epoch"],
+        state_fingerprint=served["state_fingerprint"],
+    )
+
+    with pytest.raises(ValueError, match="does not match the served decision"):
+        external.choose(
+            {
+                "frame_id": body["frame_id"],
+                "press": {"direction": "left"},
+                "evidence": "vision",
+                "capture": {
+                    "decision_id": served["decision_id"],
+                    "snapshot_seq": int(served["snapshot_seq"]) - 1,
+                    "restore_epoch": served["restore_epoch"],
+                },
+            }
+        )
+    assert external._choice is None
+    thread.join(2)
+
+
+def test_a_vision_press_is_refused_after_a_restore(no_sockets):
+    """A reset moves the restore epoch: the pre-reset capture is no longer this decision's."""
+    from test_capture_evidence import Source, identity, pair
+
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    assert external._frame is not None
+    served = identity()
+    external._frame[server._CAPTURE_IDENTITY_KEY] = served
+    external._capture_identity = served
+    before_restore = pair(int(served["snapshot_seq"]), int(served["restore_epoch"]))
+    external._frame[server._CAPTURE_EVIDENCE_KEY] = server.bind_evidence(
+        server.capture_pair(Source(before_restore)),
+        decision_id=served["decision_id"],
+        run_id=served["run_id"],
+        snapshot_seq=before_restore.snapshot.frame,
+        restore_epoch=served["restore_epoch"],
+        state_fingerprint=served["state_fingerprint"],
+    )
+
+    with pytest.raises(ValueError, match="does not match the served decision"):
+        external.choose(
+            {
+                "frame_id": body["frame_id"],
+                "press": {"direction": "left"},
+                "evidence": "vision",
+                "capture": {
+                    "decision_id": served["decision_id"],
+                    "snapshot_seq": served["snapshot_seq"],
+                    "restore_epoch": int(served["restore_epoch"]) + 1,
+                },
+            }
+        )
+    assert external._choice is None
+    thread.join(2)
+
+
+def test_a_vision_press_needs_a_served_capture(no_sockets):
+    """A correct capture claim cannot invent evidence the server never served."""
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    assert external._frame is not None
+    served = external._frame[server._CAPTURE_IDENTITY_KEY]
+    with pytest.raises(ValueError, match="serves no usable capture"):
+        external.choose(
+            {
+                "frame_id": body["frame_id"],
+                "press": {"direction": "left"},
+                "evidence": "vision",
+                "capture": {
+                    "decision_id": served["decision_id"],
+                    "snapshot_seq": served["snapshot_seq"],
+                    "restore_epoch": served["restore_epoch"],
+                },
+            }
+        )
+    assert external._choice is None
     thread.join(2)
 
 
@@ -718,3 +908,25 @@ def test_a_transition_scene_is_only_a_map_change_with_a_readable_destination():
         == direct.MAP_CHANGED
     )
     assert "transition" in direct.OUTCOMES and "failed" in direct.OUTCOMES
+
+
+def test_a_readable_destination_without_verification_is_not_an_arrival():
+    """A different map readable under the fade is travel in progress, not an arrival.
+
+    The walk verifier can fail while the destination is already readable (a timeout in the middle
+    of the fade), and a map read is not a confirmation that the avatar arrived where it asked to
+    go. Contracts section 23.5: `map_changed` requires the verifier to confirm the displacement,
+    so the unconfirmed case has to stay `transition` -- never a success on ambiguity, never a
+    wall either.
+    """
+    before = _obs(FREE.scene_id)
+    moved_map = _obs("field.map_transition", group=3, number=67, x=5, y=5)
+    timed_out = _outcome_result(
+        "timed_out",
+        verified=False,
+        failure_reason="field.core_moved not met (frame_limit)",
+    )
+    assert direct.classify(before, moved_map, timed_out) == direct.TRANSITION
+    # On the same map the same unconfirmed read stays unverified, never `moved`.
+    same_map = _obs(FREE.scene_id, x=13, y=27)
+    assert direct.classify(before, same_map, timed_out) == direct.UNVERIFIED
