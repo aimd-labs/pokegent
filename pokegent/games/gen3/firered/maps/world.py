@@ -212,6 +212,9 @@ class NpcOpportunity:
     checked_flags: tuple[int, ...] = ()
     set_flags: tuple[int, ...] = ()
     mart: tuple[int, ...] = ()
+    #: One entry per ``pokemart`` command in the clerk script. Story-gated clerks keep several
+    #: lists and the open menu only shows one of them; the flat ``mart`` above is their union.
+    mart_lists: tuple[tuple[int, ...], ...] = ()
 
     @property
     def approximate_level(self) -> int | None:
@@ -1257,7 +1260,8 @@ class WorldAdapter:
                 if trainer_flag is not None and snapshot.flags is not None and trainer_flag < 0x900
                 else None
             )
-            marts = tuple(self._mart_items(cmds))
+            mart_lists = tuple(self._mart_lists(cmds))
+            marts = tuple(item_id for items in mart_lists for item_id in items)
             yield NpcOpportunity(
                 local_id=obj.local_id,
                 x=obj.x,
@@ -1287,6 +1291,7 @@ class WorldAdapter:
                 checked_flags=checked,
                 set_flags=set_flags,
                 mart=marts,
+                mart_lists=mart_lists,
             )
 
     def _trainer_id(self, obj: MapObject, cmds: tuple[Cmd, ...]) -> int | None:
@@ -1344,7 +1349,8 @@ class WorldAdapter:
             for index in range(count)
         )
 
-    def _mart_items(self, cmds: tuple[Cmd, ...]):
+    def _mart_lists(self, cmds: tuple[Cmd, ...]):
+        """Yield the item ids of each ``pokemart`` command, one tuple per stock list."""
         for cmd in cmds:
             if cmd.name != "pokemart" or len(cmd.operands) != 4:
                 continue
@@ -1362,7 +1368,11 @@ class WorldAdapter:
                     break
                 items.append(item_id)
             if items:
-                yield from items
+                yield tuple(items)
+
+    def _mart_items(self, cmds: tuple[Cmd, ...]):
+        for items in self._mart_lists(cmds):
+            yield from items
 
     def _shop_offers(self, snapshot: StateSnapshot, ids: tuple[int, ...]):
         for item_id in ids:
@@ -1376,13 +1386,22 @@ class WorldAdapter:
             )
 
     def shop_inventory(self, snapshot: StateSnapshot) -> tuple[ShopOffer, ...] | None:
-        """The active list, resolved by its RAM row count when a map has multiple clerks."""
+        """The active list, resolved by its RAM row count when a map has multiple clerks.
+
+        A story-gated clerk carries several ``pokemart`` lists; offering their union repeated
+        ``buy:<item_id>`` ids and the frame was rejected, so each list is a separate candidate.
+        """
         if snapshot.map is None and snapshot.player is not None:
             static = self.map_reader.read_static(snapshot.player.map_group, snapshot.player.map_num)
             if static.usable:
                 snapshot = snapshot.with_map(static.state)
         view = self.view(snapshot)
-        candidates = [offers for _local_id, offers in view.marts]
+        candidates = [
+            tuple(self._shop_offers(snapshot, items))
+            for npc in view.npcs
+            for items in (npc.mart_lists or ((npc.mart,) if npc.mart else ()))
+            if items
+        ]
         if not candidates:
             return None
         ui = snapshot.ui
