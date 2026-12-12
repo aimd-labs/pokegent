@@ -49,6 +49,23 @@ _SERVED_COMPACT_KEY = "_served_compact"
 DETAIL_FULL = "full"
 DETAIL_COMPACT = "compact"
 DETAIL_VALUES = (DETAIL_FULL, DETAIL_COMPACT)
+#: `/frame?when=` values. `any` is the default and keeps today's behaviour: the newest frame,
+#: whatever scene it carries. `steady` holds a poll through the scenes that are on purpose
+#: undecidable, so a consumer that waits for input is not handed a mid-warp/mid-script frame.
+WHEN_ANY = "any"
+WHEN_STEADY = "steady"
+WHEN_VALUES = (WHEN_ANY, WHEN_STEADY)
+#: Scenes the reader reports while the game is between maps or inside a script: the world is not
+#: ours to act in, so `when=steady` keeps waiting instead of returning them (see field/evidence).
+STEADY_HOLD_SCENES = frozenset(
+    {
+        "field.map_transition",
+        "field.scripted_movement",
+        "field.trainer_vision",
+        "field.moving",
+        "field.turning",
+    }
+)
 #: Private, never-served identity used to bind optional image evidence to one decision (#619).
 _CAPTURE_IDENTITY_KEY = "_capture_identity"
 #: A consumer may attach an already bound image to this pending frame.
@@ -473,6 +490,7 @@ class ExternalDecider:
                     query = parse_qs(parsed.query)
                     raw_wait = query.get("wait", [None])[0]
                     raw_detail = query.get("detail", [DETAIL_FULL])[0]
+                    raw_when = query.get("when", [WHEN_ANY])[0]
                     try:
                         wait = None if raw_wait is None else float(raw_wait)
                     except (TypeError, ValueError):
@@ -484,12 +502,16 @@ class ExternalDecider:
                     if raw_detail not in DETAIL_VALUES:
                         self._send(400, {"error": "detail must be 'full' or 'compact'"})
                         return
+                    if raw_when not in WHEN_VALUES:
+                        self._send(400, {"error": "when must be 'any' or 'steady'"})
+                        return
                     self._send(
                         *owner.frame_response(
                             all_options=query.get("all") == ["1"],
                             diagnostics=query.get("diagnostics") == ["1"],
                             detail=raw_detail,
                             wait_timeout=wait,
+                            when=raw_when,
                         )
                     )
                     return
@@ -1086,22 +1108,36 @@ class ExternalDecider:
         diagnostics: bool = False,
         detail: str = DETAIL_FULL,
         wait_timeout: float | None = None,
+        when: str = WHEN_ANY,
     ) -> tuple[int, dict[str, Any]]:
         """Return the current frame, long-polling across perception transitions.
 
         ``detail="compact"`` replaces the per-option criterion prose with
         ``{id, label, cost_steps, flags}`` plus one legend line per flag used; option ids are
         unchanged, so `/choose` reads exactly the same ids. The default stays byte-identical.
+
+        ``when="steady"`` keeps the poll open while the served scene is one the reader reports
+        for "not our turn" (map load, scripted movement, the avatar mid-step): the reply is then
+        the same empty-poller body a timeout already returns, never a frame with no options.
         """
         with self._condition:
             timeout = self.frame_wait_timeout if wait_timeout is None else wait_timeout
             deadline = time.monotonic() + timeout
-            while self._frame is None and self._status not in {"safe_pause", "stopped"}:
+
+            def settled() -> bool:
+                frame = self._frame
+                if frame is None:
+                    return False
+                if when != WHEN_STEADY:
+                    return True
+                return str(frame.get("scene") or "") not in STEADY_HOLD_SCENES
+
+            while not settled() and self._status not in {"safe_pause", "stopped"}:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
                 self._condition.wait(remaining)
-            if self._frame is not None:
+            if self._frame is not None and settled():
                 result = dict(self._frame)
                 diagnostic_rows = result.pop(_SERVED_DIAGNOSTICS_KEY, None)
                 compact_rows = result.pop(_SERVED_COMPACT_KEY, None)
