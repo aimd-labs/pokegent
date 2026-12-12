@@ -1916,8 +1916,11 @@ class FieldMacros:
         if sum(1 for move in mon.moves if move.move_id) >= 4:
             for _ in range(20):
                 obs = yield WaitUntil(_teach_prompt_observation, max_frames=240)
-                yes_no = obs.snapshot.ui.menu.yes_no
-                choice = obs.snapshot.ui.menu.menu
+                # The prompt's opening text box is admitted before any menu window exists, so
+                # read the answer state through a menu that may still be unallocated (issue #693).
+                menu = obs.snapshot.ui.menu
+                yes_no = menu.yes_no if menu is not None else None
+                choice = menu.menu if menu is not None else None
                 if (yes_no is not None and yes_no.task_active is True) or (
                     choice is not None and choice.window_in_use and choice.max_cursor_pos == 1
                 ):
