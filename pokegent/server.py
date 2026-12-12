@@ -154,11 +154,11 @@ def _press_evidence(body: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     Raises ``ValueError`` before anything is queued.
     """
     mode = body.get("evidence")
-    if mode not in _PRESS_EVIDENCE_MODES:
+    if not isinstance(mode, str) or mode not in _PRESS_EVIDENCE_MODES:
         raise ValueError("press requires an explicit evidence field: vision or text")
     capture = body.get("capture")
     if mode == "text":
-        if capture is not None:
+        if "capture" in body:
             raise ValueError("press refused: text evidence must not carry a capture")
         return mode, {}
     if not isinstance(capture, Mapping):
@@ -174,6 +174,13 @@ def _press_evidence(body: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
     missing = [name for name in _CAPTURE_CLAIM_FIELDS if name not in capture]
     if missing:
         raise ValueError("press refused: capture needs decision_id, snapshot_seq, restore_epoch")
+    for name in ("snapshot_seq", "restore_epoch"):
+        value = claim[name]
+        # ``null`` is the frame saying it served no boundary at all; that is a served-capture
+        # problem, refused below with a message that blames the frame, not the client. A JSON
+        # number that is not an integer (a float, a string, a bool) is the client lying.
+        if value is not None and type(value) is not int:
+            raise ValueError(f"press refused: capture {name} must be an integer")
     return mode, claim
 
 
@@ -1465,7 +1472,17 @@ class ExternalDecider:
                 self._condition.notify_all()
                 raise LookupError("stale frame: observable state changed")
             option_id = direct.option_id(direction, duration)
-            request = {"action": "press", "direction": direction, "duration": duration}
+            request = {
+                "action": "press",
+                "direction": direction,
+                "duration": duration,
+                # The evidence is part of the identity, not decoration: a text press and a
+                # vision press of the same walk are different intents, and the claim they read
+                # from is what vision asserts. A retry that changes either is a conflict, never
+                # a replay of the acknowledgement the other intent earned.
+                "evidence": mode,
+                "capture": dict(claim) if mode == "vision" else None,
+            }
             replay = self._admit_one_intent(
                 body, kind="press", option_id=option_id, request=request
             )

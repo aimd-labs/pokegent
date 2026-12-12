@@ -930,3 +930,148 @@ def test_a_readable_destination_without_verification_is_not_an_arrival():
     # On the same map the same unconfirmed read stays unverified, never `moved`.
     same_map = _obs(FREE.scene_id, x=13, y=27)
     assert direct.classify(before, same_map, timed_out) == direct.UNVERIFIED
+
+
+# -- replay identity is the whole press: mode, capture claim and the walk -----------------------
+
+
+def _served_decision_with_capture(external):
+    """Bind a usable capture to the served frame; returns the served identity triple."""
+    from test_capture_evidence import Source, identity, pair
+
+    served = identity()
+    external._frame[server._CAPTURE_IDENTITY_KEY] = served
+    external._capture_identity = served
+    bound = pair(int(served["snapshot_seq"]), int(served["restore_epoch"]))
+    external._frame[server._CAPTURE_EVIDENCE_KEY] = server.bind_evidence(
+        server.capture_pair(Source(bound)),
+        decision_id=served["decision_id"],
+        run_id=served["run_id"],
+        snapshot_seq=bound.snapshot.frame,
+        restore_epoch=served["restore_epoch"],
+        state_fingerprint=served["state_fingerprint"],
+    )
+    return {
+        name: served[name]
+        for name in ("decision_id", "snapshot_seq", "restore_epoch")
+    }  # fmt: skip
+
+
+def test_a_changed_evidence_mode_is_a_conflict_not_a_replay(no_sockets):
+    """A text press and a vision press are different intents, even for the same walk."""
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    claim = _served_decision_with_capture(external)
+    text_request = {
+        "frame_id": body["frame_id"],
+        "press": {"direction": "left"},
+        "evidence": "text",
+    }
+    first = external.choose(text_request)
+    assert first["evidence"] == "text_only"
+
+    with pytest.raises(server.IntentRefused, match="already accepted") as refused:
+        external.choose(
+            {
+                "frame_id": body["frame_id"],
+                "press": {"direction": "left"},
+                "evidence": "vision",
+                "capture": claim,
+            }
+        )
+    assert refused.value.intent["option_id"] == "ctl:walk:W:1"
+    assert external._choice == "ctl:walk:W:1"
+    assert external.choose(text_request) == first  # the accepted identity still replays
+    thread.join(2)
+
+
+def test_a_non_string_evidence_mode_is_a_shape_error(no_sockets):
+    """An unhashable or non-text mode is a refused request, never a TypeError."""
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    for bad in (["text"], {"mode": "text"}, 1, 1.5, True):
+        with pytest.raises(ValueError, match="explicit evidence"):
+            external.choose(
+                {"frame_id": body["frame_id"], "press": {"direction": "left"}, "evidence": bad}
+            )
+    assert external._choice is None
+    thread.join(2)
+
+
+@pytest.mark.parametrize("field", ["snapshot_seq", "restore_epoch"])
+@pytest.mark.parametrize("value", [True, 1.5, "1"])
+def test_a_capture_claim_with_a_non_integer_number_is_refused(field, value, no_sockets):
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    claim = {"decision_id": "d1", "snapshot_seq": 1, "restore_epoch": 0}
+    claim[field] = value
+    with pytest.raises(ValueError, match=f"{field} must be an integer"):
+        external.choose(
+            {
+                "frame_id": body["frame_id"],
+                "press": {"direction": "left"},
+                "evidence": "vision",
+                "capture": claim,
+            }
+        )
+    assert external._choice is None
+    thread.join(2)
+
+
+def test_text_evidence_carrying_a_null_capture_is_refused(no_sockets):
+    """``text`` must carry no capture: a present-and-null field is still the field."""
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    with pytest.raises(ValueError, match="must not carry a capture"):
+        external.choose(
+            {
+                "frame_id": body["frame_id"],
+                "press": {"direction": "left"},
+                "evidence": "text",
+                "capture": None,
+            }
+        )
+    assert external._choice is None
+    thread.join(2)
+
+
+def test_a_different_capture_claim_never_replays_an_accepted_intent(no_sockets):
+    """The claim is part of the admitted identity, not a decoration of the request."""
+    external = server.ExternalDecider(free_actions=True)
+    claim = {"decision_id": "d1", "snapshot_seq": 4, "restore_epoch": 0}
+    accepted = {"action": "press", "direction": "W", "duration": 1, "evidence": "vision",
+                "capture": claim}  # fmt: skip
+    with external._condition:
+        external._record_intent(
+            "f1", kind="press", option_id="ctl:walk:W:1", ack={"accepted": True},
+            request=accepted,
+        )  # fmt: skip
+        assert external._admit_one_intent(
+            {"frame_id": "f1"}, kind="press", option_id="ctl:walk:W:1", request=accepted
+        ) == {"accepted": True}
+        changed = {**accepted, "capture": {**accepted["capture"], "snapshot_seq": 5}}
+        with pytest.raises(server.IntentRefused, match="already accepted"):
+            external._admit_one_intent(
+                {"frame_id": "f1"}, kind="press", option_id="ctl:walk:W:1", request=changed
+            )
+
+
+def test_an_identical_retry_after_consumption_replays_without_a_second_input(no_sockets):
+    """The retry window is the frame token, not the queued request: replaying adds no input."""
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    request = {
+        "frame_id": body["frame_id"],
+        "press": {"direction": "left", "duration": 2},
+        "evidence": "text",
+    }
+    first = external.choose(request)
+    assert external.take_direct_request() is not None
+    assert external.choose(request) == first
+    assert external.take_direct_request() is None
+    thread.join(2)
