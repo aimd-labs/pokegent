@@ -216,16 +216,28 @@ def _tool_done_observation(snapshot, slot: int) -> bool:
 
 
 def _teach_prompt_observation(current) -> bool:
+    """Something is on screen that A will advance.
+
+    A teach prompt opens as a plain text box ("<MON> wants to learn <MOVE>.") and only later raises
+    the yes/no window, so a waiting text box is prompt-ready even when ``yes_no`` is absent or not
+    in use yet (issue #693: both teach paths waited on this predicate and never got to their tap).
+    The answer itself still requires the window.
+    """
     snapshot = current.snapshot
     ui = snapshot.ui
-    yes_no = ui.menu.yes_no if ui is not None and ui.valid and ui.menu is not None else None
-    choice = ui.menu.menu if ui is not None and ui.valid and ui.menu is not None else None
+    if ui is None or not ui.valid:
+        return False
+    if ui.text is not None and ui.text.waiting_for_button:
+        return True
+    if ui.menu is None:
+        return False
+    yes_no = ui.menu.yes_no
+    choice = ui.menu.menu
     return bool(
         yes_no is not None
         and yes_no.window_in_use
         and (
-            (ui.text is not None and ui.text.waiting_for_button)
-            or yes_no.task_active is True
+            yes_no.task_active is True
             or (choice is not None and choice.window_in_use and choice.max_cursor_pos == 1)
         )
     )
