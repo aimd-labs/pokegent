@@ -367,7 +367,7 @@ def executor_specs(macros: Any) -> list[ExecutorSpec]:
                   "steps": Arg(int, choices=WALK_STEPS)},
             allowed_scenes=walk_allowed,
             max_inputs=MAX_WALK_STEPS + 1, max_frames=MAX_WALK_STEPS * 90 + 60,
-            settle_frames=300, settle_wall_s=20.0,
+            settle_frames=480, settle_wall_s=20.0,
         ),  # fmt: skip
         ExecutorSpec(
             PRESS, ExecutionKind.ATOMIC, press,
