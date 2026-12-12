@@ -43,7 +43,7 @@ from pokegent.games.gen3.firered.reader.snapshot_sources import (
 from pokegent.games.gen3.firered.reader.ui_schemas import UiEvidence
 from pokegent.games.gen3.firered.rom.dialog_text import DialogText
 from pokegent.games.gen3.firered.rom.rom_data import RomProfile
-from pokegent.loop import Runner, RunnerConfig
+from pokegent.loop import Runner, RunnerConfig, RunStatus
 from pokegent.options.models import ChoiceResult, DecisionFrame, Legality, Option, StaleDecision
 from pokegent.pipeline import Observation, Perception, PerceptionKind
 from pokegent.server import ExternalDecider
@@ -639,6 +639,54 @@ def test_external_bridge_freezes_and_accepts_fresh_frame_via_http(actor, monkeyp
     finally:
         decider.close()
 
+
+def test_external_repeated_not_in_frame_choice_stops_with_typed_reason(monkeypatch):
+    """Issue 664: an unchanged stale option id is rejected for a bounded number of attempts,
+    then the run records a typed no-progress reason instead of blocking forever."""
+    decider = _external_decider(monkeypatch)
+    events = MemoryEventLog("synthetic")
+    published = threading.Event()
+    decider.bind_agent_request(lambda *args: published.set())
+    runner = Runner(
+        decider=decider,
+        executor=SimpleNamespace(actor=object(), perceiver=True),
+        events=events,
+        perceiver=SimpleNamespace(source=None),
+        config=RunnerConfig(),
+    )
+    try:
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            pending = pool.submit(runner._decide, decision(scene="field.free"))
+            assert published.wait(3), "decision was never served"
+            served_id = decider._frame["frame_id"]
+            codes = [
+                _choose(decider, served_id, option_id="external-5")[0] for _ in range(3)
+            ]
+            assert codes == [400, 400, 400]
+            try:
+                status = pending.result(timeout=5)
+            except TimeoutError:
+                # Pre-fix control: no bound, so unblock the decision and fail on its status
+                # instead of leaving the test suite waiting forever.
+                runner.stop_event.set()
+                decider.cancel()
+                status = pending.result(timeout=5)
+            assert status is RunStatus.SAFE_PAUSE
+            assert decider._frame is None
+        finally:
+            decider.close()
+            pool.shutdown(wait=True)
+        stuck = events.of_type(EventType.PROGRESS_STUCK)
+        assert len(stuck) == 1
+        assert stuck[0].outcome == "rejected_choice"
+        assert stuck[0].details["option_id"] == "external-5"
+        assert stuck[0].details["repeats"] == 3
+        assert stuck[0].details["error_code"] == ErrorCode.E_CHOICE_NOT_IN_FRAME.value
+        assert runner.stop_reason(RunStatus.SAFE_PAUSE)[0] == "no_progress"
+        assert "E_CHOICE_NOT_IN_FRAME" in runner.stop_reason(RunStatus.SAFE_PAUSE)[1]["reason"]
+    finally:
+        decider.close()
 
 def test_external_bridge_refresh_only_traffic_does_not_arm_freeze(monkeypatch):
     """Re-serving the same RAM snapshot under a NEW served frame id (an ID-refresh
