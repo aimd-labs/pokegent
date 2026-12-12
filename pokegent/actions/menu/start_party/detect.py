@@ -19,6 +19,14 @@ _GIVE_ACTIONS = frozenset(
     {"use_item", "give_item", "give_pc_item", "give_mailbox_mail", "reusable_item"}
 )
 
+#: ``gPartyMenu.menuType`` of the scripted "show me that Pokémon" screen that
+#: ``ChoosePartyMonByMenuType`` opens (``PARTY_MENU_TYPE_CHOOSE_SINGLE_MON`` in
+#: include/constants/party_menu.h): an NPC script hands the choice to the player and then
+#: inspects the mon chosen. Only the matching ``PARTY_ACTION_CHOOSE_AND_CLOSE`` is claimed,
+#: so the eReader/facility "choose multiple mons" screen and item transfers stay unclaimed.
+_SCRIPTED_CHOOSE_MENU_TYPE = 3
+_SCRIPTED_CHOOSE_ACTION = "choose_and_close"
+
 
 def _tasks(ui: Any) -> frozenset[str]:
     return frozenset(task.func.name for task in ui.tasks.active if task.func.name is not None)
@@ -108,7 +116,13 @@ class StartPartyDetector:
             )
 
         party = ui.menu.party
-        if party is None or party.active_hint is not True or party.menu_type != 0:
+        if party is None or party.active_hint is not True:
+            return None
+        scripted_choose = (
+            party.menu_type == _SCRIPTED_CHOOSE_MENU_TYPE
+            and party.action_name == _SCRIPTED_CHOOSE_ACTION
+        )
+        if party.menu_type != 0 and not scripted_choose:
             return None
         fade = ui.field.fade_active is True
         choose = "Task_HandleChooseMonInput" in task_names
