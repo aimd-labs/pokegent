@@ -128,6 +128,7 @@ Maintainers review and merge accepted changes; the agent bot never merges its ow
 New contributors can run the checks above, then comment on an
 [open issue](https://github.com/aimd-labs/pokegent/issues) to confirm scope before a larger
 change. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, and the required maintainer review.
+To verify release artifacts and compatibility evidence, follow [release verification](docs/release-verification.md).
 Report vulnerabilities privately through GitHub Security Advisories; see [SECURITY.md](SECURITY.md).
 The [Code of Conduct](CODE_OF_CONDUCT.md) applies to project spaces.
 

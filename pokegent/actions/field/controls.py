@@ -1,0 +1,414 @@
+"""Core field controls: primitive actions that never depend on the planner (#673).
+
+A person exploring the field walks, turns, presses A or B, and uses a known field move on the
+tile in front. These controls give the deciding agent the same reach. They are offered whenever
+fresh RAM shows a controllable avatar, whatever the route search or option planner produced, so
+a missing or truncated planner option can never leave the agent without a legal action.
+
+Every control keeps the ordinary safety contract: bounded inputs and frames, fresh-state
+revalidation before input, and a RAM verifier with a typed failure reason. Pressing A grants
+no new confirmation authority: dialogs and prompts it opens are owned by their usual families
+and prompt policies.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pokegent.actions._exec.models import Advance, ExecutionKind, Tap, WaitUntil
+from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext, VerifierSpec
+from pokegent.actions.field import evidence as E
+from pokegent.games.gen3 import mechanics_ids as I
+from pokegent.options.models import Legality, Option, Risk
+from pokegent.options.registry import BuildContext, FrameDraft
+
+PREFIX = "ctl"
+WALK = "field.core_walk"
+PRESS = "field.core_press"
+FIELD_MOVE = "field.core_field_move"
+PC_MOVED = "field.core_moved"
+PC_PRESSED = "field.core_pressed"
+PC_FIELD_MOVE = "field.core_field_move_done"
+#: the existing face executor and verifier (one turn tap, RAM facing)
+FACE = "field.face"
+PC_FACING = "field.facing"
+
+DIRECTIONS = ("N", "S", "W", "E")
+COMPASS = {"N": "north", "S": "south", "W": "west", "E": "east"}
+#: Bounded step counts. The walk stops early when a step does not move the avatar.
+WALK_STEPS = (1, 2, 4, 8)
+MAX_WALK_STEPS = max(WALK_STEPS)
+BUTTONS = ("A", "B")
+PRESS_HOLD, PRESS_WAIT = 2, 1
+#: Field moves usable from the party menu on the faced tile: key -> (name, move id).
+FIELD_MOVES = {
+    "cut": ("Cut", I.MOVE_CUT),
+    "surf": ("Surf", I.MOVE_SURF),
+    "strength": ("Strength", I.MOVE_STRENGTH),
+    "rock_smash": ("Rock Smash", I.MOVE_ROCK_SMASH),
+    "waterfall": ("Waterfall", I.MOVE_WATERFALL),
+}
+_MOVE_IDS = tuple(move_id for _name, move_id in FIELD_MOVES.values())
+_MOVEMENT_SCENES = frozenset({E.FREE, E.DARKNESS})
+_LISTED = 16  # bound for the warps and objects listed in the observation
+
+
+def is_control(option: Option) -> bool:
+    return option.facts.get("core_control") is True
+
+
+def controllable(snapshot: Any, scene: Any) -> bool:
+    """Fresh RAM shows a free, controllable avatar in a movement scene (no script, no menu)."""
+    from pokegent.actions.field.macros import _free_field_observation
+    from pokegent.pipeline import Observation
+
+    state = getattr(snapshot, "map", None)
+    player = getattr(state, "player", None)
+    if scene.scene_id not in _MOVEMENT_SCENES or scene.busy or player is None:
+        return False
+    if player.forced or player.moving or player.controllable_flag is False:
+        return False
+    try:
+        return bool(_free_field_observation(Observation(snapshot, scene)))
+    except Exception:  # unreadable UI evidence withholds the controls (fail closed)
+        return False
+
+
+def carrier_slot(snapshot: Any, move_id: int) -> int | None:
+    """The first non-egg party member that knows ``move_id``."""
+    for member in getattr(snapshot, "party", ()):
+        if getattr(member, "is_egg", False):
+            continue
+        if any(int(move.move_id) == move_id for move in member.moves):
+            return int(member.slot)
+    return None
+
+
+def _usable_field_moves(snapshot: Any) -> list[tuple[str, str, int, int]]:
+    from pokegent.navigation.capabilities import from_snapshot
+
+    try:
+        caps = from_snapshot(snapshot)
+    except Exception:  # capability facts unreadable: no field-move control (fail closed)
+        return []
+    out = []
+    for key, (name, move_id) in FIELD_MOVES.items():
+        if not caps.has(key):
+            continue
+        slot = carrier_slot(snapshot, move_id)
+        if slot is not None:
+            out.append((key, name, move_id, slot))
+    return out
+
+
+def control_options(snapshot: Any, scene: Any) -> list[Option]:
+    """The core controls for this snapshot, or none when the avatar is not controllable."""
+    if not controllable(snapshot, scene):
+        return []
+    player = snapshot.map.player
+    base = {"core_control": True, "policy_note": "core control; always available"}
+    options: list[Option] = []
+    for d in DIRECTIONS:
+        for steps in WALK_STEPS:
+            noun = "step" if steps == 1 else "steps"
+            options.append(Option(
+                id=f"{PREFIX}:walk:{d}:{steps}",
+                label=f"Walk {COMPASS[d]} up to {steps} {noun}",
+                description=(
+                    f"Face {COMPASS[d]} and walk up to {steps} {noun}; stops early when blocked "
+                    "or when the game takes over (warp, battle, dialog)."
+                ),
+                legality=Legality.LEGAL,
+                facts={**base, "control": "walk", "direction": d, "steps": steps},
+                executor_ref=WALK,
+                executor_args={"direction": d, "steps": steps},
+                postcondition_ref=PC_MOVED,
+                risk=Risk.LOW,
+            ))  # fmt: skip
+    for d in DIRECTIONS:
+        if d == player.facing:
+            continue
+        options.append(Option(
+            id=f"{PREFIX}:face:{d}",
+            label=f"Turn to face {COMPASS[d]}",
+            description=f"Turn to face {COMPASS[d]} without stepping.",
+            legality=Legality.LEGAL,
+            facts={**base, "control": "face", "direction": d},
+            executor_ref=FACE,
+            executor_args={"turn_to": d},
+            postcondition_ref=PC_FACING,
+            risk=Risk.LOW,
+        ))  # fmt: skip
+    for button in BUTTONS:
+        what = "talk, read or interact with what is in front" if button == "A" else "cancel"
+        options.append(Option(
+            id=f"{PREFIX}:press:{button.lower()}",
+            label=f"Press {button}",
+            description=f"Press {button} once ({what}).",
+            legality=Legality.LEGAL,
+            facts={**base, "control": "press", "button": button},
+            executor_ref=PRESS,
+            executor_args={"button": button},
+            postcondition_ref=PC_PRESSED,
+            risk=Risk.LOW,
+        ))  # fmt: skip
+    for key, name, move_id, slot in _usable_field_moves(snapshot):
+        options.append(Option(
+            id=f"{PREFIX}:field_move:{key}",
+            label=f"Use {name} on the tile in front",
+            description=(
+                f"Use {name} from the party menu while facing {COMPASS[player.facing]}. "
+                "If nothing in front can take it, the game refuses and the menu is closed."
+            ),
+            legality=Legality.CONDITIONAL,
+            facts={**base, "control": "field_move", "field_move": key, "move_name": name,
+                   "facing": player.facing},
+            executor_ref=FIELD_MOVE,
+            executor_args={"party_slot": slot, "move_id": move_id},
+            postcondition_ref=PC_FIELD_MOVE,
+        ))  # fmt: skip
+    return options
+
+
+def observation(snapshot: Any) -> dict[str, Any] | None:
+    """Bounded position/surroundings facts for exploring without planner options.
+
+    These are hints for the agent, never a gate: an unreadable neighbour is ``unknown`` and the
+    walk controls stay offered. This dict reaches the model verbatim, so every key is a plain
+    lowercase word and every text value is player prose (no ``snake_case`` or raw map
+    constants): the payload guard rejects any executor-argument token, such as an option's
+    ``local_id`` argument name, that appears in model-facing text (#673 hotfix).
+    """
+    state = getattr(snapshot, "map", None)
+    player = getattr(state, "player", None)
+    if state is None or player is None:
+        return None
+    from pokegent.actions.field.targets import pretty_map_name
+    from pokegent.games.gen3.firered.maps.map_motion import predict_step
+
+    around: dict[str, str] = {}
+    for d in DIRECTIONS:
+        try:
+            prediction = predict_step(state, d)
+            outcome = _prose(prediction.outcome)
+            if prediction.outcome == "blocked" and prediction.reason:
+                outcome += f" ({_prose(prediction.reason)})"
+            around[d] = outcome
+        except Exception:
+            around[d] = "unknown"
+    ident = state.identity
+    return {
+        "map": {
+            "group": ident.group,
+            "number": ident.number,
+            "name": pretty_map_name(ident.name),
+        },
+        "position": [player.x, player.y],
+        "facing": player.facing,
+        "surfing": bool(player.surfing),
+        "biking": bool(player.biking),
+        "ahead": around,
+        "warps": [
+            {"x": w.x, "y": w.y, "to": pretty_map_name(w.dest_name)}
+            for w in state.warps[:_LISTED]
+        ],
+        "objects": [
+            {"npc": o.local_id, "x": o.x, "y": o.y, "kind": _prose(o.role)}
+            for o in state.objects
+            if o.hidden_flag_set is not True and (o.live is None or not o.live.invisible)
+        ][:_LISTED],
+    }
+
+
+def _prose(value: object) -> str:
+    """``item_ball`` -> ``item ball``: identifiers rendered as words for model-facing text."""
+    return str(value).replace("_", " ")
+
+
+def with_controls(draft: FrameDraft, ctx: BuildContext) -> FrameDraft:
+    """Append the core controls (and their observation) to a field draft."""
+    controls = control_options(ctx.snapshot, ctx.scene)
+    if not controls:
+        return draft
+    taken = {option.id for option in draft.options}
+    context = dict(draft.context)
+    try:
+        facts = observation(ctx.snapshot)
+    except Exception:
+        facts = None
+    if facts is not None:
+        context["controls"] = facts
+    return FrameDraft(
+        options=(*draft.options, *(option for option in controls if option.id not in taken)),
+        state_fingerprint=draft.state_fingerprint,
+        context=context,
+        deadline_ms=draft.deadline_ms,
+        all_options=draft.all_options,
+    )
+
+
+# -- executors ---------------------------------------------------------------------------------
+
+
+def _where(obs: Any) -> tuple[object, ...] | None:
+    state = getattr(obs.snapshot, "map", None)
+    player = getattr(state, "player", None)
+    if state is None or player is None:
+        return None
+    return (state.identity.group, state.identity.number, player.x, player.y)
+
+
+def _settled(obs: Any) -> bool:
+    if obs.scene.scene_id not in _MOVEMENT_SCENES:
+        return True  # the game took over (warp, battle, dialog): the walk ends here
+    player = obs.snapshot.map.player if obs.snapshot.map is not None else None
+    return player is not None and not player.moving and player.tile_transition_state == 0
+
+
+def walk(ctx: StepContext):
+    """Face ``direction`` and step up to ``steps`` tiles, one verified tile at a time."""
+    from pokegent.actions.field.macros import BUTTON, STEP_HOLD, STEP_WAIT, TURN_HOLD, TURN_WAIT
+    from pokegent.pipeline import Observation
+
+    direction = ctx.args["direction"]
+    steps = int(ctx.args["steps"])
+    obs = Observation(ctx.snapshot, ctx.scene)
+    player = ctx.snapshot.map.player
+    if player.facing != direction:
+        obs = yield Tap(BUTTON[direction], hold_frames=TURN_HOLD, wait_frames=TURN_WAIT)
+        obs = yield WaitUntil(_settled, max_frames=30)
+        if obs.scene.scene_id not in _MOVEMENT_SCENES:
+            return obs
+    for _ in range(steps):
+        before = _where(obs)
+        obs = yield Tap(BUTTON[direction], hold_frames=STEP_HOLD, wait_frames=STEP_WAIT)
+        obs = yield WaitUntil(_settled, max_frames=60)
+        if obs.scene.scene_id not in _MOVEMENT_SCENES:
+            return obs  # the game took over; its own family owns the next decision
+        after = _where(obs)
+        if after is None or after == before or after[:2] != before[:2]:
+            return obs  # blocked, unreadable or a new map: stop here
+    return obs
+
+
+def press(ctx: StepContext):
+    return Tap(ctx.args["button"].lower(), hold_frames=PRESS_HOLD, wait_frames=PRESS_WAIT)
+
+
+class FieldMoveRefused(RuntimeError):
+    failure_reason = "field_move_refused"
+
+
+def _field_move_executor(macros: Any):
+    def use(ctx: StepContext):
+        """Use a known HM move from the party menu on the faced tile.
+
+        The game's own field-move setup decides whether the faced tile can take the move.
+        A refusal keeps the party menu open; that is a typed failure and the executor's
+        cleanup closes the menu layers again.
+        """
+        obs = yield from macros._use_party_field_move(ctx)
+
+        def left_party(current) -> bool:
+            ui = current.snapshot.ui
+            party = ui.menu.party if ui is not None and ui.valid and ui.menu else None
+            return not (party is not None and party.active_hint is True)
+
+        obs = yield WaitUntil(left_party, max_frames=240, max_wall_s=20.0,
+                              failure_reason="field_move_refused")  # fmt: skip
+        if not left_party(obs):
+            raise FieldMoveRefused("the game refused the field move here")
+        return (yield Advance(frames=2))
+
+    return use
+
+
+def executor_specs(macros: Any) -> list[ExecutorSpec]:
+    from pokegent.actions.field.macros import _field_free_after_bag_failure
+
+    walk_allowed = frozenset({*_MOVEMENT_SCENES, "field.map_transition", "scene.unknown"})
+    menu_allowed = frozenset({
+        *_MOVEMENT_SCENES, "menu.open", "menu.start", "party.list", "party.action",
+        "field.map_transition", "field.scripted_movement", "scene.unknown",
+    })  # fmt: skip
+    return [
+        ExecutorSpec(
+            WALK, ExecutionKind.MACRO, walk,
+            args={"direction": Arg(str, choices=DIRECTIONS),
+                  "steps": Arg(int, choices=WALK_STEPS)},
+            allowed_scenes=walk_allowed,
+            max_inputs=MAX_WALK_STEPS + 1, max_frames=MAX_WALK_STEPS * 90 + 60,
+            settle_frames=300, settle_wall_s=20.0,
+        ),  # fmt: skip
+        ExecutorSpec(
+            PRESS, ExecutionKind.ATOMIC, press,
+            args={"button": Arg(str, choices=BUTTONS)},
+            allowed_scenes=_MOVEMENT_SCENES,
+            max_inputs=1, max_frames=PRESS_HOLD + PRESS_WAIT + 8,
+            settle_frames=120, settle_wall_s=10.0,
+        ),  # fmt: skip
+        ExecutorSpec(
+            FIELD_MOVE, ExecutionKind.MACRO, _field_move_executor(macros),
+            args={"party_slot": Arg(int, min=0, max=5),
+                  "move_id": Arg(int, choices=_MOVE_IDS)},
+            allowed_scenes=menu_allowed,
+            max_inputs=60, max_frames=6000, settle_frames=1800, settle_wall_s=90.0,
+            failure_cleanup=_field_free_after_bag_failure, macro_manages_busy=True,
+        ),  # fmt: skip
+    ]
+
+
+# -- verifiers ---------------------------------------------------------------------------------
+
+
+def _key(snapshot: Any) -> tuple[object, ...] | None:
+    state = getattr(snapshot, "map", None)
+    player = getattr(state, "player", None)
+    if state is None or player is None:
+        return None
+    return (state.identity.group, state.identity.number, player.x, player.y)
+
+
+def moved(ctx) -> bool:
+    """The avatar changed tile or map, or the game took over during the walk."""
+    if ctx.scene.scene_id not in _MOVEMENT_SCENES and ctx.scene.scene_id != "field.map_transition":
+        return ctx.after.usable  # battle/dialog/warp started by the walk
+    before, after = _key(ctx.before), _key(ctx.after)
+    return before is not None and after is not None and after != before
+
+
+def moved_failure(ctx) -> str | None:
+    before, after = _key(ctx.before), _key(ctx.after)
+    if after is None:
+        return "position_unreadable"
+    if before == after:
+        return "blocked"
+    return None
+
+
+def pressed(ctx) -> bool:
+    before, after = ctx.before.emulator_frame, ctx.after.emulator_frame
+    return bool(ctx.after.usable and before is not None and after is not None and after > before)
+
+
+def field_move_done(ctx) -> bool:
+    """The party menu closed and the game is back in the field or running the move's script."""
+    ui = ctx.after.ui
+    party = ui.menu.party if ui is not None and ui.valid and ui.menu is not None else None
+    if party is not None and party.active_hint is True:
+        return False
+    return bool(ctx.after.usable) and not ctx.scene.scene_id.startswith(("party.", "menu."))
+
+
+def field_move_failure(ctx) -> str | None:
+    return None if field_move_done(ctx) else "field_move_refused"
+
+
+def verifier_specs() -> list[VerifierSpec]:
+    return [
+        VerifierSpec(PC_MOVED, moved, max_frames=120, max_wall_s=10.0,
+                     failure_reason=moved_failure),  # fmt: skip
+        VerifierSpec(PC_PRESSED, pressed, max_frames=4, max_wall_s=2.0),
+        VerifierSpec(PC_FIELD_MOVE, field_move_done, max_frames=240, max_wall_s=20.0,
+                     failure_reason=field_move_failure),  # fmt: skip
+    ]
