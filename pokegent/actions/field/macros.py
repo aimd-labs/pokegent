@@ -63,6 +63,9 @@ BUTTON = {"N": "up", "S": "down", "W": "left", "E": "right"}
 _MOVEMENT_SCENES = frozenset({E.FREE, E.DARKNESS})
 
 TURN_HOLD, TURN_WAIT = 4, 1  # < 8: the game only turns
+# The press has to survive the tail of the previous step: the avatar finishes walking before the
+# game looks at a turn, so hold until the target facing is read, at most this many frames.
+TURN_HOLD_MAX = 16
 STEP_HOLD, STEP_WAIT = 6, 1  # 1..16: exactly one tile
 # A mounted edge transition needs a little more input time than a mounted tile step: the
 # connection seam is reached after the avatar's final bike movement has settled.
@@ -1193,7 +1196,28 @@ class FieldMacros:
 
     @staticmethod
     def face(ctx: StepContext) -> Step:
-        return Tap(BUTTON[ctx.args["turn_to"]], hold_frames=TURN_HOLD, wait_frames=TURN_WAIT)
+        """Turn in place, keeping the direction pressed until the game actually reads it.
+
+        Gen3 starts a turn only when the avatar is idle.  A tap that lands in the tail of the step
+        the avatar just finished is read and thrown away, so the old facing survives: live-0753 had
+        eight ``ctl:face:*`` actions directly after ``ctl:walk:*`` that hit the frame limit with the
+        same ``ctl:face`` option still offered on the very next frame.  Same mechanism as the item
+        presses (contracts section 16): the press has to stay down until the game reads it, and
+        ``until`` releases it on the first frame the avatar reports the target facing.
+        """
+        turn_to = ctx.args["turn_to"]
+
+        def turned(obs) -> bool:
+            state = obs.snapshot.map
+            return state is not None and state.player is not None and state.player.facing == turn_to
+
+        return Tap(
+            BUTTON[turn_to],
+            hold_frames=TURN_HOLD,
+            wait_frames=TURN_WAIT,
+            until=turned,
+            max_hold_frames=TURN_HOLD_MAX,
+        )
 
     @staticmethod
     def wait_script(ctx: StepContext) -> Step:
