@@ -810,7 +810,9 @@ def build_runner(
                 raise PluginRefusal(
                     RefusalCode.MISSING_CAPABILITY, "navigation_factory must be callable"
                 )
-            needs_directory = objectives is not None or objective_plan is not None
+            needs_directory = (
+                objectives is not None or objective_plan is not None or config.dex_fallback
+            )
             nav_bundle = navigation_factory(
                 admitted_bytes, profile, events=events, needs_directory=needs_directory
             )
@@ -922,6 +924,13 @@ def build_runner(
         logger=logger,
     )
     tables = menu_services.tables
+    if session is not None and config.dex_fallback:
+        from pokegent.goals.dex_fallback import DexFallback
+
+        if isinstance(session.fallback, DexFallback):
+            session.fallback.navigation = navigation
+            session.fallback.tables = tables
+            session.fallback.directory = navigation_directory
     if session is not None and tables is not None:
         session.tracker.tables = tables
     elif session is not None and rom_path is None:
@@ -2236,7 +2245,7 @@ def run_offline(
                     rom_bytes,
                     profile,
                     events=events,
-                    needs_directory=objective is not None,
+                    needs_directory=objective is not None or cfg.dex_fallback,
                 )
                 graph, navigation, directory = (
                     services.graph,
