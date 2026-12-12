@@ -88,8 +88,9 @@ and the response adds `detail: "compact"` plus `legend`, one entry per flag that
 uses (`objective`, `route`, `wild`, `trainer`, `blocked`, `irreversible`, `no_effect`, `visited`,
 `uncertain`, `ko`, `no_damage`). `cost_steps` is the travel/action cost the criterion would print,
 or `null` when the option has none. Option ids are copied verbatim, so `POST /choose` accepts
-exactly the same ids; `filtered_reason` survives on `all_options` rows. A measured 41-option walk
-frame drops from 10,390 to ~3,700 bytes of option rows plus a ~275-byte legend. `detail=full` is
+exactly the same ids; `filtered_reason` survives on `all_options` rows. Measured through the live
+server on a 41-option field frame, the whole response drops from 10,404 to 5,051 bytes: option rows
+9,495 to 3,915 bytes plus a 194-byte legend for the five flags it used. `detail=full` is
 the default and returns the unchanged criterion text; any other value returns HTTP 400. The two
 modes are projections of one frame, so option identity, the option-set hash and `handoff` do not
 depend on which one a client asks for.
