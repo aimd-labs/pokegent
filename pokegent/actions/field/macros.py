@@ -302,30 +302,45 @@ def _task_active(ui, name: str) -> bool:
     )
 
 
-def _free_field_observation(obs) -> bool:
+def _field_blocker(obs) -> str | None:
+    """Name the RAM layer that keeps the field from being freely controllable (``None`` if free).
+
+    A frame that withholds the walk controls must say which layer holds the avatar: a script, a
+    menu window, a fade/warp callback or an unreadable UI. The predicates are exactly the ones
+    ``_free_field_observation`` has always used, so only the prose is new.
+    """
     snapshot = obs.snapshot
     ui = snapshot.ui
     if ui is None or not ui.valid or ui.main.callback2 is None or ui.menu is None:
-        return False
+        return "ui unreadable"
+    if ui.main.callback2.name != "CB2_Overworld":
+        return f"callback {ui.main.callback2.name}"
+    if ui.script.running is not False:
+        return "script running"
+    if ui.script.controls_locked is not False:
+        return "script holds input"
+    if ui.field.forced_movement is not False:
+        return "forced movement"
     menu = ui.menu
-    return bool(
+    for name, is_open in (
+        ("start menu", menu.start_menu is not None and menu.start_menu.task_active),
+        ("bag", menu.bag is not None and menu.bag.active_hint is True),
+        ("party", menu.party is not None and menu.party.active_hint is True),
+        ("list window", menu.list_menu is not None and menu.list_menu.window_in_use),
+        ("menu window", menu.menu is not None and menu.menu.window_in_use),
+        ("yes/no window", menu.yes_no is not None and menu.yes_no.window_in_use),
+        ("summary screen", menu.summary_screen_open),
+    ):
+        if is_open:
+            return f"{name} open"
+    return None
+
+
+def _free_field_observation(obs) -> bool:
+    return (
         obs.scene.scene_id in _MOVEMENT_SCENES
         and not obs.scene.busy
-        and ui.main.callback2.name == "CB2_Overworld"
-        and ui.script.running is False
-        and ui.script.controls_locked is False
-        and ui.field.forced_movement is False
-        and not any(
-            (
-                menu.start_menu is not None and menu.start_menu.task_active,
-                menu.bag is not None and menu.bag.active_hint is True,
-                menu.party is not None and menu.party.active_hint is True,
-                menu.list_menu is not None and menu.list_menu.window_in_use,
-                menu.menu is not None and menu.menu.window_in_use,
-                menu.yes_no is not None and menu.yes_no.window_in_use,
-                menu.summary_screen_open,
-            )
-        )
+        and _field_blocker(obs) is None
     )
 
 
