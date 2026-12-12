@@ -55,6 +55,10 @@ Kind = Literal[
     "reach", "talk", "fight", "collect", "shop", "heal", "dex", "train", "hold", "team-prep"
 ]
 
+#: Callers stringify a JSON null and send the result as ``target.map``; none of these tokens is a
+#: pret map name, so they mean "no map" (see ``Target._drop_null_map``).
+_NULL_MAP_TOKENS = frozenset({"", "null", "none", "undefined"})
+
 #: probe kinds (``success_probes``)
 PROBE_KINDS = (
     "map_arrival",
@@ -110,6 +114,20 @@ class Target(_Frozen):
         if self.encounter_method is None:
             data.pop("encounter_method", None)
         return data
+
+    @field_validator("map", mode="before")
+    @classmethod
+    def _drop_null_map(cls, value: object) -> object:
+        """A stringified JSON null is an absent map, not a map name.
+
+        Callers serialize ``target.map: null`` into the literal string ``"null"``, which no pret
+        map resolves to, so the validator used to refuse it as ``unknown_map`` even for kinds
+        whose map is optional. These tokens mean "no map"; a kind that needs one now reports
+        ``missing_target`` instead.
+        """
+        if isinstance(value, str) and value.strip().casefold() in _NULL_MAP_TOKENS:
+            return None
+        return value
 
     @model_validator(mode="after")
     def _coords_pair(self) -> Target:
