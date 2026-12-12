@@ -1,0 +1,502 @@
+"""Free-mode direct press (#690, PR 1): ``press(direction, duration)`` without a candidate id.
+
+The press resolves to the shared core walk control and runs through the real executor and its
+RAM verifier. Synthetic RAM only: no ROM, no save, no network.
+"""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+from test_core_field_controls import FREE, _Field, _planner_blind, _start
+from test_field_start_menu_entry import _ScriptedPerceiver
+from test_served_diagnostics import _frame, _start_offer
+
+from pokegent import app, server
+from pokegent.actions._exec.executor import Executor
+from pokegent.actions._exec.models import ActionStatus
+from pokegent.actions._exec.registry import ExecutorRegistry, VerifierRegistry
+from pokegent.actions.field import controls, direct, macros, verify
+from pokegent.actions.field.builder import FieldBuilder
+from pokegent.errors import ErrorCode
+from pokegent.events import EventType
+from pokegent.loop import Runner
+from pokegent.options.models import ChoiceResult, DecisionFrame, Legality, Option
+from pokegent.options.registry import BuildContext
+from pokegent.pipeline import Observation, Perception, PerceptionKind
+from pokegent.state.scenes import SceneResult
+from pokegent.user_config import load_user_config
+from tools import direct_action_trace
+
+BATTLE = SceneResult(scene_id="battle.entering", confidence=1, detector="synthetic")
+DIALOG = SceneResult(scene_id="dialog.advance", confidence=1, detector="synthetic")
+YES_NO = SceneResult(scene_id="dialog.yes_no", confidence=1, detector="synthetic")
+
+
+# -- request shape -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ({"direction": "left", "duration": 1}, ("W", 1)),
+        ({"direction": "UP", "duration": 8}, ("N", 8)),
+        ({"direction": "east", "duration": 3}, ("E", 3)),
+        ({"direction": "down"}, ("S", 1)),
+    ],
+)
+def test_press_requests_are_parsed_to_the_shared_walk_id(raw, expected):
+    assert direct.parse_press(raw) == expected
+    assert direct.parse_option_id(direct.option_id(*expected)) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        {"direction": "a", "duration": 1},  # no confirm button through press
+        {"direction": "start", "duration": 1},
+        {"direction": "left", "duration": 0},
+        {"direction": "left", "duration": 9},
+        {"direction": "left", "duration": True},
+        {"direction": "left", "duration": 1.5},
+        {"direction": "left", "duration": 1, "button": "A"},
+    ],
+)
+def test_malformed_or_non_dpad_requests_are_refused(raw):
+    with pytest.raises(direct.PressRequestError):
+        direct.parse_press(raw)
+
+
+def test_only_canonical_walk_ids_count_as_a_press():
+    assert direct.parse_option_id("ctl:walk:W:3") == ("W", 3)
+    for other in ("ctl:walk:W:0", "ctl:walk:W:9", "ctl:walk:NE:1", "ctl:walk:W:01",
+                  "ctl:press:a", "ctl:face:W", "warp:3:61:0"):  # fmt: skip
+        assert direct.parse_option_id(other) is None
+
+
+# -- through the real executor -----------------------------------------------------------------
+
+
+def _without_left(monkeypatch):
+    """The candidate generator offers every control except walking left (west)."""
+    original = controls.control_options
+
+    def no_left(snapshot, scene):
+        return [
+            o for o in original(snapshot, scene)
+            if not (o.facts.get("control") == "walk" and o.facts.get("direction") == "W")
+        ]  # fmt: skip
+
+    monkeypatch.setattr(controls, "control_options", no_left)
+
+
+class _Game(_Field):
+    """The scripted field, plus tiles that start a battle, a dialog or a new map on arrival."""
+
+    def __init__(self, snap, blocked=frozenset(), events=None, script_running=False):
+        super().__init__(snap, blocked)
+        self.scene = FREE
+        self.events = dict(events or {})
+        if script_running:
+            ui = snap.ui
+            script = ui.script.model_copy(update={"running": True})
+            self.snap = snap.model_copy(update={"ui": ui.model_copy(update={"script": script})})
+
+    def observe(self):
+        return Observation(self.snap, self.scene)
+
+    def tap(self, buttons, hold_frames=2, wait_frames=1):
+        held = super().tap(buttons, hold_frames, wait_frames)
+        player = self.snap.map.player
+        event = self.events.get((player.x, player.y))
+        if event == "battle":
+            self.scene = BATTLE
+        elif event == "dialog":
+            self.scene = DIALOG
+        elif event == "warp":
+            self._place(5, 5, "N", map_key=(3, 67))
+        return held
+
+
+class _Perceiver(_ScriptedPerceiver):
+    """Builds the real field frame for revalidation (the candidate generator under test)."""
+
+    def __init__(self, game, scene=None, frame=None):
+        super().__init__(game.observe)
+        self.game, self.scene, self.frame = game, scene, frame
+
+    def perceive(self, decision_id="", confirm=True, **_kw):
+        scene = self.scene or self.game.scene
+        frame = self.frame or _field_frame(self.game.snap, scene, decision_id or "d1")
+        return Perception(PerceptionKind.READY, self.game.snap, scene, frame)
+
+
+def _field_frame(snap, scene=FREE, decision_id="d1"):
+    draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=scene))
+    return DecisionFrame.from_options(
+        draft.options, decision_id=decision_id, run_id="r", snapshot_seq=snap.snapshot_seq,
+        scene_id=scene.scene_id, scene_confidence=1.0,
+        state_fingerprint=draft.state_fingerprint, context=draft.context,
+    )  # fmt: skip
+
+
+def _executor(game, perceiver=None):
+    executors, verifiers = ExecutorRegistry(), VerifierRegistry()
+    for spec in macros.executor_specs():
+        executors.register(spec)
+    for spec in verify.verifier_specs():
+        verifiers.register(spec)
+    return Executor(
+        game, executors, verifiers, perceiver or _Perceiver(game),
+        clock=lambda: 0.0, interrupt_requested=lambda: False,
+    )  # fmt: skip
+
+
+def _press(game, direction, duration, *, perceiver=None, frame=None):
+    frame = frame or _field_frame(game.snap)
+    adopted = direct.with_press(frame, direction, duration)
+    option_id = direct.option_id(direction, duration)
+    return frame, adopted, _executor(game, perceiver).execute(adopted, option_id)
+
+
+def test_left_is_executed_and_verified_although_the_generator_does_not_offer_it(monkeypatch):
+    _planner_blind(monkeypatch)
+    _without_left(monkeypatch)
+    game = _Game(_start())  # (20, 30) facing south
+    frame, adopted, result = _press(game, "W", 1)
+
+    assert "ctl:walk:W:1" not in frame.all_chooseable_ids()  # the generator lacks "left"
+    assert "ctl:walk:E:1" in frame.all_chooseable_ids()  # ... but offers the other walks
+    assert "ctl:walk:W:1" in adopted.chooseable_ids()
+    assert result.status is ActionStatus.APPLIED, result.reason
+    assert result.verified_outcome is True
+    assert result.movement_outcome == direct.MOVED
+    assert (game.snap.map.player.x, game.snap.map.player.y) == (19, 30)
+    assert game.taps == ["left", "left"]  # one turn, one step: the shared walk executor
+
+
+def test_an_offered_walk_and_a_press_share_one_executor_and_verifier(monkeypatch):
+    _planner_blind(monkeypatch)
+    game = _Game(_start())
+    offered = _field_frame(game.snap).get("ctl:walk:W:2")
+    pressed = direct.press_option("W", 2)
+    assert offered.id == pressed.id
+    assert (pressed.executor_ref, dict(pressed.executor_args), pressed.postcondition_ref) == (
+        offered.executor_ref, dict(offered.executor_args), offered.postcondition_ref,
+    )  # fmt: skip
+    # Already offered: the entry is replaced by the press, never duplicated, so the press
+    # still reports a movement outcome.
+    frame = _field_frame(game.snap)
+    adopted = direct.with_press(frame, "W", 2)
+    assert sorted(adopted.all_chooseable_ids()) == sorted(frame.all_chooseable_ids())
+    assert direct.is_direct(adopted.get("ctl:walk:W:2"))
+
+
+def test_a_blocked_press_returns_blocked_not_success_and_no_retry(monkeypatch):
+    _planner_blind(monkeypatch)
+    _without_left(monkeypatch)
+    game = _Game(_start(), blocked={(19, 30)})
+    _frame_, _adopted, result = _press(game, "W", 4)
+
+    assert result.status is not ActionStatus.APPLIED
+    assert result.error_code is ErrorCode.E_POSTCONDITION_NOT_MET
+    assert result.failure_reason == "blocked"
+    assert result.movement_outcome == direct.BLOCKED
+    assert (game.snap.map.player.x, game.snap.map.player.y) == (20, 30)
+    assert game.taps == ["left", "left"]  # one turn, one refused step: the walk stops there
+
+
+@pytest.mark.parametrize(
+    ("event", "outcome", "scene"),
+    [
+        ("battle", direct.BATTLE_STARTED, "battle.entering"),
+        ("dialog", direct.DIALOG_STARTED, "dialog.advance"),
+        ("warp", direct.MAP_CHANGED, "field.free"),
+    ],
+)
+def test_the_press_ends_when_the_game_takes_over(event, outcome, scene, monkeypatch):
+    _planner_blind(monkeypatch)
+    game = _Game(_start(), events={(18, 30): event})
+    _frame_, _adopted, result = _press(game, "W", 8)
+
+    assert result.movement_outcome == outcome, (result.status, result.reason)
+    assert game.scene.scene_id == scene
+    # Turn, two steps; the walk never continues past the takeover (8 were requested).
+    assert game.taps == ["left", "left", "left"]
+
+
+def test_a_press_while_a_script_runs_is_rejected_without_input(monkeypatch):
+    _planner_blind(monkeypatch)
+    game = _Game(_start(), script_running=True)
+    frame, _adopted, result = _press(game, "W", 1)
+
+    assert not any(o.id.startswith("ctl:walk:") for o in frame.options)
+    assert result.status is ActionStatus.REJECTED
+    assert result.error_code is ErrorCode.E_NOT_CHOOSEABLE
+    assert "direct press refused" in result.reason
+    assert result.movement_outcome == direct.REJECTED
+    assert game.taps == [] and game.frames == 0
+
+
+@pytest.mark.parametrize("scene", [DIALOG, YES_NO, BATTLE])
+def test_a_press_outside_the_free_field_is_rejected_without_input(scene, monkeypatch):
+    """No confirmation or battle input can be reached through press: zero input, typed reason."""
+    _planner_blind(monkeypatch)
+    game = _Game(_start())
+    game.scene = scene
+    held = Option(id="dialog:advance", label="Advance", legality=Legality.LEGAL,
+                  executor_ref="test.none")  # fmt: skip
+    frame = DecisionFrame.from_options(
+        (held,), decision_id="d1", run_id="r", snapshot_seq=game.snap.snapshot_seq,
+        scene_id=scene.scene_id, scene_confidence=1.0, state_fingerprint="sha256:" + "0" * 64,
+    )  # fmt: skip
+    perceiver = _Perceiver(game, scene=scene, frame=frame)
+    _frame_, _adopted, result = _press(game, "W", 1, perceiver=perceiver, frame=frame)
+
+    assert result.status is ActionStatus.REJECTED
+    assert "not a free field movement scene" in result.reason
+    assert result.movement_outcome == direct.REJECTED
+    assert game.taps == []
+
+
+def test_a_builder_verdict_that_the_walk_is_unavailable_still_wins(monkeypatch):
+    _planner_blind(monkeypatch)
+    game = _Game(_start())
+    frame = _field_frame(game.snap)
+    unavailable = Option(id="ctl:walk:W:1", label="no", legality=Legality.UNAVAILABLE,
+                         executor_ref=controls.WALK)  # fmt: skip
+    rebuilt = frame.model_copy(update={
+        "options": tuple(o for o in frame.options if o.id != "ctl:walk:W:1"),
+        "diagnostics": (unavailable,),
+    })  # fmt: skip
+    perceiver = _Perceiver(game, frame=rebuilt)
+    decided = frame.model_copy(update={
+        "options": tuple(o for o in frame.options if o.id != "ctl:walk:W:1"),
+    })  # fmt: skip
+    _frame_, _adopted, result = _press(game, "W", 1, perceiver=perceiver, frame=decided)
+    assert result.status is ActionStatus.REJECTED and game.taps == []
+
+
+# -- the agent bridge --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def no_sockets(monkeypatch):
+    monkeypatch.setattr(
+        server, "ThreadingHTTPServer",
+        lambda *args: SimpleNamespace(
+            server_address=("127.0.0.1", 19760), serve_forever=lambda: None,
+            shutdown=lambda: None, server_close=lambda: None,
+        ),
+    )  # fmt: skip
+
+
+def test_the_bridge_accepts_press_only_in_free_mode(no_sockets):
+    selector = server.ExternalDecider()
+    thread, _outcome = _start_offer(selector, _frame(), wait_timeout=5.0)
+    body = selector.frame_response(wait_timeout=0.0)[1]
+    assert "free_actions" not in body
+    with pytest.raises(ValueError, match="free mode"):
+        selector.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+    selector.choose({"frame_id": body["frame_id"], "option_id": body["options"][0]["id"]})
+    thread.join(2)
+
+
+def test_a_free_mode_press_is_queued_as_the_shared_walk_id(no_sockets):
+    external = server.ExternalDecider(free_actions=True)
+    thread, outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    assert body["free_actions"]["press"]["directions"] == ["up", "down", "left", "right"]
+
+    for bad in (
+        {"frame_id": body["frame_id"], "press": {"direction": "a"}},
+        {"frame_id": body["frame_id"], "press": {"direction": "left", "duration": 20}},
+        {"frame_id": body["frame_id"], "press": {"direction": "left"}, "option_id": "sign"},
+    ):
+        with pytest.raises(ValueError):
+            external.choose(bad)
+    with pytest.raises(LookupError):
+        external.choose({"frame_id": "external-999", "press": {"direction": "left"}})
+
+    reply = external.choose(
+        {"frame_id": body["frame_id"], "press": {"direction": "left", "duration": 2}}
+    )
+    assert reply == {"accepted": True, "frame_id": body["frame_id"],
+                     "option_id": "ctl:walk:W:2", "action": "press", "status": "queued"}
+    thread.join(2)
+    assert outcome["result"].option_id == "ctl:walk:W:2"
+    assert external.take_direct_request() == {"action": "press", "direction": "W",
+                                              "duration": 2}  # fmt: skip
+    assert external.take_direct_request() is None  # consumed once
+
+
+def test_the_outcome_feedback_names_the_movement_result(no_sockets):
+    external = server.ExternalDecider(free_actions=True)
+    result = SimpleNamespace(
+        status=ActionStatus.UNCERTAIN, option_id="ctl:walk:W:1", verified_outcome=False,
+        reason="blocked", dialog_text=(), movement_outcome=direct.BLOCKED,
+    )  # fmt: skip
+    external.record_action_result(None, result)
+    assert external._outcome["movement_outcome"] == "blocked"
+    assert external._outcome["applied"] is False
+
+
+# -- the runner's three-stage log --------------------------------------------------------------
+
+
+class _Events:
+    def __init__(self):
+        self.seen = []
+
+    def __call__(self, type, **kw):
+        self.seen.append((type, kw))
+
+
+def _runner(decider):
+    events = _Events()
+    return SimpleNamespace(decider=decider, _emit=events), events
+
+
+def _selector_frame():
+    walk_e = direct.press_option("E", 1).model_copy(update={"facts": {"core_control": True}})
+    return DecisionFrame.from_options(
+        (walk_e,), decision_id="d1", run_id="r", snapshot_seq=1, scene_id="field.free",
+        scene_confidence=1.0, state_fingerprint="sha256:" + "0" * 64,
+    )  # fmt: skip
+
+
+def test_the_runner_adopts_a_press_and_logs_the_request():
+    decider = SimpleNamespace(
+        free_actions=True,
+        take_direct_request=lambda: {"action": "press", "direction": "W", "duration": 1},
+    )
+    runner, events = _runner(decider)
+    frame = _selector_frame()
+    choice = ChoiceResult(option_id="ctl:walk:W:1", provider_id="agent")
+    adopted = Runner._adopt_direct_request(runner, frame, choice)
+
+    assert "ctl:walk:W:1" in adopted.chooseable_ids()
+    assert direct.is_direct(adopted.get("ctl:walk:W:1"))
+    [(kind, kw)] = events.seen
+    assert kind is EventType.DIRECT_ACTION_REQUESTED
+    assert kw["details"]["offered"] is False and kw["details"]["direction"] == "W"
+
+
+def test_the_runner_ignores_press_without_free_mode_or_from_another_provider():
+    frame = _selector_frame()
+    choice = ChoiceResult(option_id="ctl:walk:W:1", provider_id="agent")
+    request = {"action": "press", "direction": "W", "duration": 1}
+    off, events = _runner(SimpleNamespace(free_actions=False, take_direct_request=lambda: request))
+    assert Runner._adopt_direct_request(off, frame, choice) is frame and not events.seen
+    on, events = _runner(SimpleNamespace(free_actions=True, take_direct_request=lambda: request))
+    system_one = ChoiceResult(option_id="ctl:walk:W:1", provider_id="system1")
+    assert Runner._adopt_direct_request(on, frame, system_one) is frame and not events.seen
+
+
+def test_the_runner_logs_rejection_and_verified_outcome_separately():
+    frame = direct.with_press(_selector_frame(), "W", 1)
+    runner, events = _runner(SimpleNamespace())
+    rejected = SimpleNamespace(status=ActionStatus.REJECTED, reason="direct press refused: x",
+                               error_code=ErrorCode.E_NOT_CHOOSEABLE,
+                               movement_outcome=direct.REJECTED)  # fmt: skip
+    Runner._log_direct_result(runner, frame, "ctl:walk:W:1", rejected)
+    assert [(k, kw["outcome"]) for k, kw in events.seen] == [
+        (EventType.DIRECT_ACTION_RESOLVED, "rejected"),
+    ]
+    assert events.seen[0][1]["details"]["reason"] == "direct press refused: x"
+
+    events.seen.clear()
+    moved = SimpleNamespace(status=ActionStatus.APPLIED, reason="", error_code=None,
+                            verified_outcome=True, interrupted_scene=None, failure_reason=None,
+                            movement_outcome=direct.MOVED)  # fmt: skip
+    Runner._log_direct_result(runner, frame, "ctl:walk:W:1", moved)
+    assert [(k, kw["outcome"]) for k, kw in events.seen] == [
+        (EventType.DIRECT_ACTION_RESOLVED, "accepted"),
+        (EventType.DIRECT_ACTION_OUTCOME, "moved"),
+    ]
+    # An ordinary (offered) option produces no direct-action log at all.
+    events.seen.clear()
+    Runner._log_direct_result(runner, _selector_frame(), "ctl:walk:E:1", moved)
+    assert events.seen == []
+
+
+# -- configuration -----------------------------------------------------------------------------
+
+
+def test_free_actions_is_an_agent_only_boolean(tmp_path):
+    def load(text):
+        path = tmp_path / "pokegent.yaml"
+        path.write_text(text, encoding="utf-8")
+        return load_user_config(path)
+
+    assert load("decider: agent\nexternal:\n  free_actions: true\n")["external"]["free_actions"]
+    with pytest.raises(ValueError, match="boolean"):
+        load("decider: agent\nexternal:\n  free_actions: 'yes'\n")
+    with pytest.raises(ValueError, match="requires decider: agent"):
+        load("decider: hybrid\nexternal:\n  free_actions: true\n")
+
+
+def test_build_decider_refuses_free_actions_outside_agent_mode(no_sockets):
+    with pytest.raises(app.AppError, match="requires --decider agent"):
+        app.build_decider("hybrid", config_raw={"external": {"free_actions": True}},
+                          events=None, out_dir=None)  # fmt: skip
+    decider, _warnings, closer = app.build_decider(
+        "agent", config_raw={"external": {"free_actions": True}}, events=None, out_dir=None,
+    )  # fmt: skip
+    try:
+        assert decider.free_actions is True
+    finally:
+        closer()
+
+
+# -- old vs new contract trace (offline tooling for the stuck-save comparison) -------------------
+
+
+def _write_events(path, rows):
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return path
+
+
+def test_the_trace_attributes_each_press_to_model_validator_or_executor(tmp_path, capsys):
+    old = _write_events(tmp_path / "old.jsonl", [
+        {"type": "decision.agent.completed", "request_id": "d1"},
+        {"type": "option.rejected", "request_id": "d2", "outcome": "E_CHOICE_NOT_IN_FRAME"},
+        {"type": "progress.stuck", "request_id": "d3"},
+    ])  # fmt: skip
+    new = _write_events(tmp_path / "new.jsonl", [
+        {"type": "action.direct.requested", "request_id": "d1", "scene_id": "field.free",
+         "details": {"direction": "W", "duration": 1, "offered": False}},
+        {"type": "action.direct.resolved", "request_id": "d1", "outcome": "accepted"},
+        {"type": "action.direct.outcome", "request_id": "d1", "outcome": "map_changed"},
+        {"type": "action.direct.requested", "request_id": "d2",
+         "details": {"direction": "N", "duration": 2, "offered": True}},
+        {"type": "action.direct.resolved", "request_id": "d2", "outcome": "rejected",
+         "details": {"reason": "direct press refused: not a free field movement scene"}},
+        {"type": "action.direct.requested", "request_id": "d3",
+         "details": {"direction": "E", "duration": 1, "offered": False}},
+        {"type": "action.direct.resolved", "request_id": "d3", "outcome": "accepted"},
+        {"type": "action.direct.outcome", "request_id": "d3", "outcome": "blocked"},
+    ])  # fmt: skip
+    assert direct_action_trace.main([f"old={old}", f"new={new}"]) == 0
+    value = json.loads(capsys.readouterr().out)
+    assert value["runs"]["old"]["counts"] == {
+        "agent_decisions": 1, "options_rejected": 1, "stuck_verdicts": 1,
+    }  # fmt: skip
+    run = value["runs"]["new"]
+    assert run["counts"]["press_requested"] == 3
+    assert run["press_outcomes"] == {"blocked": 1, "map_changed": 1}
+    assert run["press_rejections"] == {"direct press refused: not a free field movement scene": 1}
+    assert run["effective_presses_not_offered"] == 1  # d1; d3 was blocked
+    assert [p.get("outcome", p.get("resolved")) for p in run["presses"]] == [
+        "map_changed", "rejected", "blocked",
+    ]
+
+
+def test_the_trace_refuses_bad_input_without_echoing_it(tmp_path, capsys):
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("not json secret-token\n", encoding="utf-8")
+    assert direct_action_trace.main([f"run={bad}"]) == 2
+    err = capsys.readouterr().err
+    assert "not JSON" in err and "secret-token" not in err
+    assert direct_action_trace.main([f"a={bad}", f"a={bad}"]) == 2

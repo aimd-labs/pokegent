@@ -24,6 +24,13 @@ A successful interaction postcondition alone does not establish state change. Th
 pass normal frame and executor validation. `battle.opponent_knowledge` (`guide` by default or
 `fair_play`), `field.menus`, and `output.run_dir`.
 
+`external.free_actions` (default `false`) turns on free mode for `decider: agent`: the
+agent may answer a frame with `press(direction, duration)` instead of an option id. The
+press runs through the existing walk executor and its RAM verifier; legality comes from
+fresh RAM at input time, not from the candidate list. It is refused for `system1` and
+`hybrid`, whose selector paths stay unchanged. See
+[connect your agent](getting-started/connect-your-agent.md#free-mode-press-a-direction-without-an-option-id).
+
 `hybrid.shadow` (default `false`) is an opt-in observational mode for
 `decider: hybrid`. Before each ordinary agent decision it makes one bounded System One call
 using the existing timeout, retry, rate and breaker controls. That claim or failure is kept
