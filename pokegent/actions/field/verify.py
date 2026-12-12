@@ -94,7 +94,14 @@ def waterfall_failure_reason(ctx: VerifyContext) -> str | None:
     destination = ctx.option.facts.get("waterfall_destination")
     if destination is None:
         destination = (ctx.args["destination_x"], ctx.args["destination_y"])
-    if (after.player.avatar_x, after.player.avatar_y) != tuple(destination):
+    # FireRed's Waterfall climbs the WHOLE face in one action and settles the avatar on the
+    # face-top tile, north of the row the graph's single +1 edge destination predicted (the
+    # graph emits only direction-N climbs: graph.py gates kind="waterfall" to N). Accept
+    # arrival ascended strictly north of the source row; keep exact-tile as a fallback.
+    if (
+        after.player.avatar_y >= ctx.args.get("source_y", after.player.avatar_y)
+        and (after.player.avatar_x, after.player.avatar_y) != tuple(destination)
+    ):
         return "waterfall_arrival_mismatch"
     return None
 

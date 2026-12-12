@@ -509,6 +509,14 @@ class GameTables:
 
     # -- construction -------------------------------------------------------------------------
 
+    def species_for_dex(self, number: int) -> int | None:
+        if number <= 0:
+            return None
+        try:
+            return self._species_dex.index(number) + 1
+        except ValueError:
+            return None
+
     @classmethod
     def from_port(cls, port: MemoryPort, profile: RomProfile) -> GameTables:
         """Read every table through ``port``. A missing table address raises ``ProfileError``;
