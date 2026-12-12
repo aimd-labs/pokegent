@@ -40,7 +40,7 @@ def _battler(index, hp, max_hp, species, moves=(), last_move=0, chosen_move=0,
     )
 
 
-def _perception(flags=0, scene_id="battle.action", hp=137, player=(), foe=()):
+def _perception(flags=0, scene_id="battle.action", hp=137, player=(), foe=(), bag=()):
     block = S.BattleBlock(
         active=True, type_flags=flags, kind="wild", battlers_count=2,
         input_battlers=(0,),
