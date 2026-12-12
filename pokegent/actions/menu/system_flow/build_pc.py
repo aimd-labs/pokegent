@@ -965,14 +965,17 @@ def foreign_menu(
             "foreign_screen": foreign_screen,
         },
     )
-    # A START save prompt is a corroborated yes/no menu, not an unknown scene.
-    # Keep the universal B escape, but expose the affirmative branch so a
-    # deterministic decider can complete the save and observe the game return
-    # to the field.
+    # Any corroborated generic menu is a screen the game is waiting on, not an
+    # unknown scene: keep the universal B escape and expose the affirmative
+    # branch as well.  B alone is the *no*/back branch, so an escape-only frame
+    # on a scripted handoff (the Route 12 fishing guru's "Allow me to see it,
+    # quick!" raises a choose-mon/summary screen no family claims) can only
+    # abort the script and the NPC re-offers it forever.  A pseudo-menu that is
+    # not a choice (the town map's ``region_map``) stays escape-only.
     confirm = Option(
         id="confirm",
         label="Confirm",
-        description="Confirm the open START-menu prompt.",
+        description=f"Confirm the open {entry.menu.replace('_', ' ')} screen.",
         legality=Legality.LEGAL,
         executor_ref=R.REF_PRESS_A,
         postcondition_ref=R.POST_MENU_CONFIRMED,
@@ -987,9 +990,16 @@ def foreign_menu(
             "inputs": 1,
         },
     )
-    built = (confirm, cancel) if menu_type == "start_menu_subprompt" else (cancel,)
+    built = (confirm, cancel) if menu_type in F.GENERIC_MENU_TYPES else (cancel,)
     return FrameDraft(
         options=built,
         state_fingerprint=fingerprint(verdict.scene_id, menu=entry.menu),
-        context={"summary": f"The {entry.menu.replace('_', ' ')} is open and no plan owns it."},
+        context={
+            "summary": (
+                f"The {entry.menu.replace('_', ' ')} is open and no plan owns it. "
+                "Confirm to advance it, or cancel to back out."
+                if menu_type in F.GENERIC_MENU_TYPES
+                else f"The {entry.menu.replace('_', ' ')} is open and no plan owns it."
+            )
+        },
     )
