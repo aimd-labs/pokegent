@@ -31,6 +31,9 @@ _GENERIC_MENU_TYPES = frozenset(
         "pc_storage",
     }
 )
+#: Public name for the corroborated menu types; the generic fallback in ``build_pc``
+#: reads it to decide whether the open screen is waiting on a choice.
+GENERIC_MENU_TYPES = _GENERIC_MENU_TYPES
 _FIELD_CALLBACKS = ("CB2_Overworld", "CB2_OverworldBasic")
 
 
