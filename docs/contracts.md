@@ -713,7 +713,10 @@ option-id grammar or second input lane exists.
    typed `code` and `accepted_intent: {frame_id, action, option_id}` naming the intent that owns
    the frame, so the agent reconciles against the decision of record instead of retrying blind.
    An identical request is an idempotent replay and returns the original acknowledgement without a
-   second admission. Identity is the whole press — `direction`, `duration`, the evidence mode and
+   second admission, and it replays before the frame is judged current: the record outlives the
+   decision it was served for, so a retry that arrives after the runner consumed the input and RAM
+   moved on replays the original acknowledgement instead of being told a press that already went in
+   failed. Identity is the whole press — `direction`, `duration`, the evidence mode and
    (for `vision`) the capture claim — so a retry that switches mode or re-reads a different
    capture is a different intent and gets the same conflict, never the first intent's
    acknowledgement.

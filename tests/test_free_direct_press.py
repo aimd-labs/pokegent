@@ -1075,3 +1075,49 @@ def test_an_identical_retry_after_consumption_replays_without_a_second_input(no_
     assert external.choose(request) == first
     assert external.take_direct_request() is None
     thread.join(2)
+
+
+def test_an_identical_retry_replays_after_the_decision_went_stale(no_sockets):
+    """The admitted intent owns its acknowledgement.
+
+    The runner consumed the press and then the served decision stopped matching RAM.  The
+    retry is the same intent, so it replays the ack: telling the client its press failed when
+    the input is already in the queue is the failure mode this record exists to prevent.
+    """
+    external = server.ExternalDecider(free_actions=True)
+    state = {"valid": True}
+    external.bind_decision_valid(lambda: state["valid"])
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    request = {
+        "frame_id": body["frame_id"],
+        "press": {"direction": "left", "duration": 2},
+        "evidence": "text",
+    }
+    first = external.choose(request)
+    assert external.take_direct_request() is not None
+    state["valid"] = False
+    assert external.choose(request) == first
+    assert external.take_direct_request() is None
+    thread.join(2)
+
+
+def test_a_changed_press_is_still_a_conflict_while_the_decision_is_stale(no_sockets):
+    """Hoisting the replay lookup must not turn a changed intent into a replay."""
+    external = server.ExternalDecider(free_actions=True)
+    state = {"valid": True}
+    external.bind_decision_valid(lambda: state["valid"])
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    accepted = {
+        "frame_id": body["frame_id"],
+        "press": {"direction": "left", "duration": 2},
+        "evidence": "text",
+    }
+    external.choose(accepted)
+    assert external.take_direct_request() is not None
+    state["valid"] = False
+    with pytest.raises(server.IntentRefused, match="already accepted"):
+        external.choose({**accepted, "press": {"direction": "up", "duration": 2}})
+    assert external.take_direct_request() is None
+    thread.join(2)
