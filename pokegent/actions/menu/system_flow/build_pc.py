@@ -325,9 +325,32 @@ def _storage_main(
             selected=verdict.evidence.get("selected"),
             storage=getattr(storage, "occupied", None),
         ),
-        context={"summary": "Choose a Pokémon-storage operation.", "repetition_scope": "pc"},
+        context={
+            "summary": _storage_summary(party_count),
+            "repetition_scope": "pc",
+            "party": {
+                "count": party_count,
+                "capacity": PARTY_SIZE,
+                "full": party_count >= PARTY_SIZE,
+            },
+        },
         deadline_ms=10000,
     )
+
+
+def _storage_summary(party_count: int) -> str:
+    """Name the party gate in the served state: a full party drops WITHDRAW from ``criteria``.
+
+    Diagnostics carry the same reason but never reach System One, so a provider that only sees
+    four rows cannot tell a gated withdraw from a missing feature.
+    """
+    summary = "Choose a Pokémon-storage operation."
+    if party_count >= PARTY_SIZE:
+        summary += (
+            f" The party is full ({party_count}/{PARTY_SIZE}), so Withdraw is unavailable:"
+            " deposit a Pokémon into a box first, then withdraw."
+        )
+    return summary
 
 
 def _player_pc(snapshot: Any, phase: str, options: SystemFlowOptions) -> FrameDraft:
@@ -942,14 +965,17 @@ def foreign_menu(
             "foreign_screen": foreign_screen,
         },
     )
-    # A START save prompt is a corroborated yes/no menu, not an unknown scene.
-    # Keep the universal B escape, but expose the affirmative branch so a
-    # deterministic decider can complete the save and observe the game return
-    # to the field.
+    # Any corroborated generic menu is a screen the game is waiting on, not an
+    # unknown scene: keep the universal B escape and expose the affirmative
+    # branch as well.  B alone is the *no*/back branch, so an escape-only frame
+    # on a scripted handoff (the Route 12 fishing guru's "Allow me to see it,
+    # quick!" raises a choose-mon/summary screen no family claims) can only
+    # abort the script and the NPC re-offers it forever.  A pseudo-menu that is
+    # not a choice (the town map's ``region_map``) stays escape-only.
     confirm = Option(
         id="confirm",
         label="Confirm",
-        description="Confirm the open START-menu prompt.",
+        description=f"Confirm the open {entry.menu.replace('_', ' ')} screen.",
         legality=Legality.LEGAL,
         executor_ref=R.REF_PRESS_A,
         postcondition_ref=R.POST_MENU_CONFIRMED,
@@ -964,9 +990,16 @@ def foreign_menu(
             "inputs": 1,
         },
     )
-    built = (confirm, cancel) if menu_type == "start_menu_subprompt" else (cancel,)
+    built = (confirm, cancel) if menu_type in F.GENERIC_MENU_TYPES else (cancel,)
     return FrameDraft(
         options=built,
         state_fingerprint=fingerprint(verdict.scene_id, menu=entry.menu),
-        context={"summary": f"The {entry.menu.replace('_', ' ')} is open and no plan owns it."},
+        context={
+            "summary": (
+                f"The {entry.menu.replace('_', ' ')} is open and no plan owns it. "
+                "Confirm to advance it, or cancel to back out."
+                if menu_type in F.GENERIC_MENU_TYPES
+                else f"The {entry.menu.replace('_', ' ')} is open and no plan owns it."
+            )
+        },
     )

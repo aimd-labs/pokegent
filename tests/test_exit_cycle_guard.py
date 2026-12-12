@@ -329,6 +329,7 @@ def test_runner_stops_the_three_action_cycle_after_nine_actions():
     assert summary.status is RunStatus.ESCALATED
     assert summary.stop_reason == "no_progress"
     assert summary.stop_details["reason"] == "exit_cycle:entries=9,actions=3,maps=2"
+    assert summary.stop_details["recovery_reason"] == "map_cycle"
     assert len(executions) == 9
 
 
