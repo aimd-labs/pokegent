@@ -490,6 +490,11 @@ records the frames the button was down, an `atomic` option stays atomic, `max_in
 raises stops the hold. `until=None` (every existing step) behaves exactly as before. The predicate must ask the game
 (`gMain.heldKeys`, `ui.main.held_keys`), never the clock; the battle family's `macros.press` is the reference use.
 
+Reference uses added later: `field.macros.face` holds a turn for up to `TURN_HOLD_MAX = 16` frames until the avatar
+reports the target `facing` (a 4-frame tap right after `ctl:walk` is dropped in the tail of the step: live-0753 had
+eight such `ctl:face:*` actions hit the verifier's frame limit with the option still offered next frame). Its predicate
+reads the observed avatar facing, not the clock, and the step stays one input.
+
 Validate changes with `ruff check .`, `python -m compileall pokegent addons`, and
 `python tests/games/gen3/test_imports.py`.
 
