@@ -7,9 +7,11 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from pokegent.events import EventSink
+from pokegent.games.gen3.firered.maps.map_constants import VECTOR
 from pokegent.games.gen3.firered.maps.map_names import map_name
 from pokegent.games.gen3.firered.maps.obstacles import option_key
 from pokegent.games.gen3.firered.reader.capabilities import field_capability
+from pokegent.games.gen3.firered.rom.wild import ROD_ITEMS
 from pokegent.goals.models import probe_leaves
 from pokegent.goals.validate import ResolvedObjective, resolve_map
 from pokegent.navigation.capabilities import from_snapshot, missing_field_move_fact
@@ -192,7 +194,9 @@ class NavigationAdapter:
             if objective_frame_budget_exhausted():
                 return self._abandon(cache_key, OBJECTIVE_FRAME_BUDGET_FACT)
         wild_maps = getattr(resolved, "navigation_map_keys", frozenset())
-        if wild_maps:
+        if wild_maps and getattr(
+            getattr(resolved.objective, "target", None), "encounter_method", None,
+        ) is None:
             plan = self.planner.plan_to_maps(
                 start, wild_maps, capabilities, live=state
             )
@@ -757,7 +761,7 @@ class NavigationAdapter:
         if local_step is None:
             local_step = self._train_route_step(options, plan, resolved)
         if local_step is None:
-            local_step = self._wild_route_step(options, plan, resolved)
+            local_step = self._wild_route_step(options, plan, resolved, snapshot=snapshot)
         if resolved is not None and getattr(resolved.objective, "kind", None) == "fight":
             probe_step = self._defeated_fight_probe_step(options, resolved)
             if probe_step is not None:
@@ -1737,7 +1741,8 @@ class NavigationAdapter:
 
     @staticmethod
     def _wild_route_step(
-        options: list[Option], plan: NavigationPlan, resolved: ResolvedObjective | None
+        options: list[Option], plan: NavigationPlan, resolved: ResolvedObjective | None,
+        *, snapshot=None,
     ) -> Option | None:
         """Mark the encounter tile when a catch/dex target is already on this map."""
         if (
@@ -1749,35 +1754,51 @@ class NavigationAdapter:
             or plan.start.map_key not in resolved.navigation_map_keys
         ):
             return None
-        candidates = [
-            option
-            for option in options
-            if option.chooseable
-            and option.facts.get("selection_reason") != "repeated_failure"
-            and (
-                option.facts.get("target", {}).get("kind") in {"grass", "surf", "landing"}
-                # A rod cast is the fishing encounter step: the option is offered while
-                # facing fishable water (source: src/item_use.c CanFish) and runs the
-                # bounded field.fish cast, whose wild table can roll the rare species.
-                or option.executor_ref == "field.fish"
-            )
-        ]
         methods = dict(getattr(resolved, "navigation_map_methods", ())).get(
             plan.start.map_key, frozenset()
         )
-        candidates = [
-            option
-            for option in candidates
-            if (
-                "land" in methods
-                and option.facts.get("target", {}).get("kind") == "grass"
-            )
-            or (
-                "water" in methods
-                and option.facts.get("target", {}).get("kind") in {"surf", "landing"}
-            )
-            or ("fishing" in methods and option.executor_ref == "field.fish")
-        ]
+        candidates = []
+        for option in options:
+            if not option.chooseable or option.facts.get("selection_reason") == "repeated_failure":
+                continue
+            target = option.facts.get("target", {})
+            kind = target.get("kind")
+            if option.executor_ref == "field.fish":
+                rod = option.executor_args.get("item_id")
+                if "fishing" in methods or any(ROD_ITEMS.get(method) == rod
+                                                for method in methods & ROD_ITEMS.keys()):
+                    candidates.append(option)
+            elif kind == "grass":
+                method = "water" if option.facts.get("surface") == "water" else "land"
+                if method in methods:
+                    candidates.append(option)
+            elif kind == "surf" and "water" in methods:
+                candidates.append(option)
+            elif (
+                kind == "obstacle" and target.get("role") == "rock_smash"
+                and "rock_smash" in methods
+            ):
+                candidates.append(option)
+        if not candidates and snapshot is not None and methods & ROD_ITEMS.keys():
+            state = snapshot.map
+            if state is not None and state.player is not None and not state.player.surfing:
+                # The rod only appears once the avatar faces the water. Use a legal face
+                # option at the selected bank; the item builder rechecks the resulting RAM.
+                for option in options:
+                    target = option.facts.get("target", {})
+                    direction = target.get("direction")
+                    if (
+                        not option.chooseable or target.get("kind") != "face"
+                        or direction not in VECTOR
+                    ):
+                        continue
+                    dx, dy = VECTOR[direction]
+                    front = state.tile(plan.start.x + dx, plan.start.y + dy)
+                    if (
+                        front.terrain == "water" and front.kind != "waterfall"
+                        and not front.collision
+                    ):
+                        candidates.append(option)
         return min(
             candidates,
             key=lambda option: (int(option.facts.get("steps", 9_999)), option.id),
