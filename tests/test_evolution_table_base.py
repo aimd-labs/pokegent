@@ -52,7 +52,10 @@ def rom_bytes() -> bytes:
 
 def row(rom: bytes, base: int, species: int) -> list[tuple[int, int, int]]:
     offset = base - 0x08000000 + RECORD_SIZE * RECORDS_PER_SPECIES * species
-    records = (struct.unpack_from("<HHH", rom, offset + RECORD_SIZE * index) for index in range(RECORDS_PER_SPECIES))
+    records = (
+        struct.unpack_from("<HHH", rom, offset + RECORD_SIZE * index)
+        for index in range(RECORDS_PER_SPECIES)
+    )
     return [record for record in records if record != (0, 0, 0)]
 
 
