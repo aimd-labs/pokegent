@@ -391,6 +391,27 @@ class _Field:
         return None
 
 
+BUSY_FREE = SceneResult(scene_id="field.free", confidence=1, busy=True, detector="synthetic")
+BUSY_BATTLE = SceneResult(scene_id="battle.entering", confidence=1, busy=True, detector="synthetic")
+
+
+class _EncounterField(_Field):
+    """A step here rolls a wild encounter: the field stays busy, then the battle claims it."""
+
+    def __init__(self, snap, blocked=frozenset(), *, battle_at=420):
+        super().__init__(snap, blocked)
+        self.battle_at = battle_at
+        self.started = snap.emulator_frame or 0
+
+    def observe(self):
+        elapsed = (self.snap.emulator_frame or 0) - self.started
+        if elapsed >= self.battle_at:
+            return Observation(self.snap, BUSY_BATTLE)
+        if elapsed > 0:
+            return Observation(self.snap, BUSY_FREE)
+        return Observation(self.snap, FREE)
+
+
 @pytest.fixture
 def run(monkeypatch):
     def party_cut(_self, _ctx):
@@ -452,6 +473,22 @@ def test_walk_stops_at_the_first_blocked_step_within_its_budget(run):
     assert (game.snap.map.player.x, game.snap.map.player.y) == (22, 30)
     # One turn, two steps, one refused step: never the full eight.
     assert game.taps == ["right", "right", "right", "right"]
+
+
+def test_walk_that_rolls_a_wild_encounter_is_not_a_timeout(run):
+    """live-0753: 9 walks died with ``E_WAIT_TIMEOUT_FRAMES`` although the step did start a battle.
+
+    A wild encounter keeps the field busy through its intro (measured: the battle scene reads
+    ~300+ frames after the step), so the post-step busy wait expired on a *handoff* and the
+    player was handed a phantom failure for an action that worked.  Synthetic frames only:
+    nothing here is native evidence.
+    """
+    game = _EncounterField(_start(), battle_at=420)
+    player = game.snap.map.player
+    game._place(player.x, player.y, "E")
+    result = run(game, "ctl:walk:E:8")
+    assert result.error_code is not ErrorCode.E_WAIT_TIMEOUT_FRAMES, result.reason
+    assert result.status is ActionStatus.APPLIED, result.reason
 
 
 def test_face_and_press_are_verified(run):
