@@ -82,6 +82,19 @@ At most 32 items are served and each reason is capped at 240 characters. The row
 UNKNOWN/UNAVAILABLE/UNSUPPORTED options and never add a selectable option, option id or action
 authority; the default response and the option set are unchanged.
 
+`GET /frame?detail=compact` opts into the same decision with less prose: each row of `options` and
+`all_options` becomes `{"id", "label", "cost_steps", "flags"}` instead of `{"id", "criterion"}`,
+and the response adds `detail: "compact"` plus `legend`, one entry per flag that frame actually
+uses (`objective`, `route`, `wild`, `trainer`, `blocked`, `irreversible`, `no_effect`, `visited`,
+`uncertain`, `ko`, `no_damage`). `cost_steps` is the travel/action cost the criterion would print,
+or `null` when the option has none. Option ids are copied verbatim, so `POST /choose` accepts
+exactly the same ids; `filtered_reason` survives on `all_options` rows. Measured through the live
+server on a 41-option field frame, the whole response drops from 10,404 to 5,051 bytes: option rows
+9,495 to 3,915 bytes plus a 194-byte legend for the five flags it used. `detail=full` is
+the default and returns the unchanged criterion text; any other value returns HTTP 400. The two
+modes are projections of one frame, so option identity, the option-set hash and `handoff` do not
+depend on which one a client asks for.
+
 While `--on-objective-done hold` is holding after completion, `/status` and the no-frame response
 from `step` retain their existing fields and add `waiting_for_objective: true` plus the completed
 `objective_id`.
