@@ -312,7 +312,7 @@ def _free_field_observation(obs) -> bool:
         obs.scene.scene_id in _MOVEMENT_SCENES
         and not obs.scene.busy
         and ui.main.callback2.name == "CB2_Overworld"
-        and ui.script.running is False
+        and (ui.script.running is False or E.parked_waitstate(ui))
         and ui.script.controls_locked is False
         and ui.field.forced_movement is False
         and not any(
