@@ -51,7 +51,7 @@ def _perception(flags=0, scene_id="battle.action", hp=137, player=(), foe=(), ba
         ),
     )
     snapshot = NS(
-        battle=block, snapshot_seq=42, party=(), bag=(), player=NS(badges=()),
+        battle=block, snapshot_seq=42, party=(), bag=bag, player=NS(badges=()),
     )
     scene = SceneResult(scene_id=scene_id, confidence=1)
     draft = BattleBuilder().build(BuildContext(snapshot=snapshot, scene=scene))
@@ -86,7 +86,7 @@ def test_options_event_records_raw_hp_without_exposing_it_in_frame(flags, scene_
                           "status1": 0, "status2": 0,
                           "moves": [[0, 89, 15], [1, 33, 20]],
                           "last_move": 89, "chosen_move": 89},
-        "battle_type_flags": flags, "kind": "wild", "snapshot_seq": 42,
+        "battle_type_flags": flags, "kind": "wild", "bag": [], "snapshot_seq": 42,
     }
     # Size guard on the operator payload: two move-id lists plus the ran-move ids and status
     # words stay compact (it is emitted on every options build).
@@ -159,3 +159,14 @@ def test_no_raw_payload_for_field_scene_or_missing_battle_block(scene_id, missin
         perception.frame.model_copy(update={"scene_id": scene_id}),
     )
     assert "battle_raw" not in _emit(perception)["details"]
+
+
+def test_battle_raw_records_the_bag_so_a_missing_ball_option_is_explainable():
+    """No `ball:` option is ambiguous: empty poke_balls pocket, a pocket misdecode, filtered out."""
+    bag = (
+        NS(pocket="items", items=(NS(item_id=23, quantity=2), NS(item_id=15, quantity=0))),
+        NS(pocket="poke_balls", items=(NS(item_id=2, quantity=7),)),
+        NS(pocket="key_items", items=()),
+    )
+    raw = _emit(_perception(bag=bag))["details"]["battle_raw"]
+    assert raw["bag"] == [[2, 7, "poke_balls"], [23, 2, "items"]]

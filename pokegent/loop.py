@@ -1490,7 +1490,9 @@ class Runner:
             block = getattr(perception.snapshot, "battle", None)
             if block is not None:
                 battle_details["battle_raw"] = battle_raw_details(
-                    block, perception.snapshot.snapshot_seq
+                    block,
+                    perception.snapshot.snapshot_seq,
+                    bag=getattr(perception.snapshot, "bag", None),
                 )
         controls = frame.context.get("controls")
         if isinstance(controls, Mapping) and isinstance(controls.get("withheld"), str):
