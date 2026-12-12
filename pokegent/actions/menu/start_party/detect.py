@@ -28,6 +28,20 @@ _SCRIPTED_CHOOSE_MENU_TYPE = 3
 _SCRIPTED_CHOOSE_ACTION = "choose_and_close"
 
 
+def scripted_choose_menu(party: Any) -> bool:
+    """True for the scripted ``ChoosePartyMon`` list, which is a choose list by construction.
+
+    That menu type never grows an action submenu and closes the instant a row is picked, so its
+    rows are chooseable even on the frames where the reader has not resolved the cursor task and
+    the detector would otherwise park it as a busy ``load_party`` (#PLAY BLOCKER, live-0757/0758).
+    """
+    return (
+        party is not None
+        and getattr(party, "menu_type", None) == _SCRIPTED_CHOOSE_MENU_TYPE
+        and getattr(party, "action_name", None) == _SCRIPTED_CHOOSE_ACTION
+    )
+
+
 def _tasks(ui: Any) -> frozenset[str]:
     return frozenset(task.func.name for task in ui.tasks.active if task.func.name is not None)
 
@@ -118,14 +132,13 @@ class StartPartyDetector:
         party = ui.menu.party
         if party is None or party.active_hint is not True:
             return None
-        scripted_choose = (
-            party.menu_type == _SCRIPTED_CHOOSE_MENU_TYPE
-            and party.action_name == _SCRIPTED_CHOOSE_ACTION
-        )
+        scripted_choose = scripted_choose_menu(party)
         if party.menu_type != 0 and not scripted_choose:
             return None
         fade = ui.field.fade_active is True
-        choose = "Task_HandleChooseMonInput" in task_names
+        # ``CHOOSE_SINGLE_MON`` never grows an action menu, so it is the choose phase even on a
+        # frame where the cursor task has not resolved yet.
+        choose = "Task_HandleChooseMonInput" in task_names or scripted_choose
         submenu = "Task_HandleSelectionMenuInput" in task_names
         building = "Task_TryCreateSelectionWindow" in task_names
         if choose and party.action_name == "switch":
