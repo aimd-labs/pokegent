@@ -73,22 +73,45 @@ class _Boulder:
 class _FakeWorld:
     """Minimal BoulderWorld surface: the walkable region the player can reach without pushing.
 
-    ``reached`` is the set of tiles the player may walk to.  A tile outside ``reached`` with a
-    boulder immediately beyond the region boundary is the *frontier* the demote relies on to prove
-    the gate is a boulder puzzle (vs. a Cut door or an unrelated boulder).
+    ``reached`` is the set of tiles the player may walk to.  A boulder on ``gate`` is the
+    *frontier* the demote relies on to prove the gate is a boulder puzzle (vs. a Cut door or an
+    unrelated boulder).
+
+    ``region`` answers with the solver's *typed* exit predicate (warp-id membership in
+    ``region.warps``), not with door pixels: the demote re-runs the region with one boulder slot
+    set to ``-1`` and asks whether the warp id enters that set.  So the fake exposes one movable
+    boulder slot and reports the warp reachable when its door tile is already walkable, or once
+    the boulder that sits between the frontier and the door has been taken off the map.
     """
 
-    def __init__(self, reached):
+    def __init__(self, reached, *, door=(5, 10), gate=(4, 10)):
         self._reached = set(reached)
+        self._door = tuple(door)
+        self._gate = tuple(gate)
 
     def initial(self):
-        return ((), 0)
+        return ((0,), 0)  # one movable boulder occupies slot 0
 
     def start_node(self):
         return (0, 0, 0)
 
+    def _gate_is_on_the_only_path(self):
+        def adjacent(a, b):
+            return abs(a[0] - b[0]) + abs(a[1] - b[1]) == 1
+
+        return adjacent(self._gate, self._door) and any(
+            adjacent(self._gate, t) for t in self._reached
+        )
+
     def region(self, mask, positions, start):
-        return SimpleNamespace(dist={(x, y, 0): 0 for (x, y) in self._reached})
+        open_now = self._door in self._reached
+        cleared = bool(positions) and all(p < 0 for p in positions)
+        reachable = open_now or (cleared and self._gate_is_on_the_only_path())
+        return SimpleNamespace(
+            dist={(x, y, 0): 0 for (x, y) in self._reached},
+            warps={0} if reachable else set(),
+            edges=set(),
+        )
 
 
 def _plans(results, world):
@@ -153,7 +176,8 @@ def test_cut_only_gate_without_boulder_frontier_stays_legal(monkeypatch):
     warp = _run(
         monkeypatch,
         boulders=[_Boulder((10, 10))],  # far from the door: disambiguator says NOT a boulder gate
-        world=_FakeWorld(reached={(1, 10), (2, 10), (3, 10)}),  # door (5,10) blocked
+        # boulder far from the door: the disambiguator says NOT a boulder gate
+        world=_FakeWorld(reached={(1, 10), (2, 10), (3, 10)}, gate=(10, 10)),
         results={Goal("warp", (0,)): NoPlan(goal=Goal("warp", (0,)), reason="unsolvable")},
     )
 
