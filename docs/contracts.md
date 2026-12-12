@@ -713,11 +713,15 @@ option-id grammar or second input lane exists.
    typed `code` and `accepted_intent: {frame_id, action, option_id}` naming the intent that owns
    the frame, so the agent reconciles against the decision of record instead of retrying blind.
    An identical request is an idempotent replay and returns the original acknowledgement without a
-   second admission.
+   second admission. Identity is the whole press — `direction`, `duration`, the evidence mode and
+   (for `vision`) the capture claim — so a retry that switches mode or re-reads a different
+   capture is a different intent and gets the same conflict, never the first intent's
+   acknowledgement.
 4. **The press names the evidence it was read from.** The mode is explicit and never inferred:
    `evidence: "vision"` requires `capture: {decision_id, snapshot_seq, restore_epoch}`, the
    identity of the observation the agent acted on, and `"text"` must carry no capture; both are
-   refused as shape errors before input. Admission also requires the frame's capture identity to
+   refused as shape errors before input, as is a claim whose `snapshot_seq` or `restore_epoch` is
+   present but not an integer. Admission also requires the frame's capture identity to
    equal the live one for that decision (`decision_id`, `snapshot_seq`, `restore_epoch`,
    fingerprint, objective) and, for `vision`, the claimed triple to equal the served one and the
    bound capture to be present and usable, so a token that outlived its snapshot, a reset epoch, a
