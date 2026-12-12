@@ -80,6 +80,13 @@ MAP_RETRIES = 3  # an unreadable map block around a transition: re-read this oft
 UNKNOWN = "scene.unknown"
 UNKNOWN_WAITS = 40  # a transition frame no detector names (an unnamed callback): wait, never press
 UNKNOWN_WAIT_FRAMES = 6
+#: A map load in progress. The scene detector names it, the map block is unreadable until the new
+#: map is in RAM, and there is no input to give: a final-step warp is *landing* here, not being
+#: interrupted (live-0754: door warps ended as ``action.interrupted`` with ``progressed: false``
+#: after 1251 frames / 65 inputs).
+MAP_TRANSITION = "field.map_transition"
+TRANSITION_WAITS = 60
+TRANSITION_WAIT_FRAMES = 6
 BIKE_ITEM = 360
 MENU_HOLD, MENU_WAIT = 4, 20
 START_POKEMON, START_BAG = 1, 2
@@ -216,16 +223,28 @@ def _tool_done_observation(snapshot, slot: int) -> bool:
 
 
 def _teach_prompt_observation(current) -> bool:
+    """Something is on screen that A will advance.
+
+    A teach prompt opens as a plain text box ("<MON> wants to learn <MOVE>.") and only later raises
+    the yes/no window, so a waiting text box is prompt-ready even when ``yes_no`` is absent or not
+    in use yet (issue #693: both teach paths waited on this predicate and never got to their tap).
+    The answer itself still requires the window.
+    """
     snapshot = current.snapshot
     ui = snapshot.ui
-    yes_no = ui.menu.yes_no if ui is not None and ui.valid and ui.menu is not None else None
-    choice = ui.menu.menu if ui is not None and ui.valid and ui.menu is not None else None
+    if ui is None or not ui.valid:
+        return False
+    if ui.text is not None and ui.text.waiting_for_button:
+        return True
+    if ui.menu is None:
+        return False
+    yes_no = ui.menu.yes_no
+    choice = ui.menu.menu
     return bool(
         yes_no is not None
         and yes_no.window_in_use
         and (
-            (ui.text is not None and ui.text.waiting_for_button)
-            or yes_no.task_active is True
+            yes_no.task_active is True
             or (choice is not None and choice.window_in_use and choice.max_cursor_pos == 1)
         )
     )
@@ -302,30 +321,56 @@ def _task_active(ui, name: str) -> bool:
     )
 
 
-def _free_field_observation(obs) -> bool:
+def _field_blocker(obs) -> str | None:
+    """Name the RAM layer that keeps the field from being freely controllable (``None`` if free).
+
+    A frame that withholds the walk controls must say which layer holds the avatar: a script, a
+    menu window, a fade/warp callback or an unreadable UI. The predicates mirror the gate below
+    (including ``parked_waitstate``), so only the prose is new.
+    """
     snapshot = obs.snapshot
     ui = snapshot.ui
     if ui is None or not ui.valid or ui.main.callback2 is None or ui.menu is None:
-        return False
+        return "ui unreadable"
+    if ui.main.callback2.name != "CB2_Overworld":
+        return f"callback {ui.main.callback2.name}"
+    script, field = ui.script, ui.field
+    if script.controls_locked is not False:
+        return "script holds input"
+    if script.running is not False and not E.parked_waitstate(ui):
+        if script.status_name not in (None, "waiting"):
+            return f"script {script.status_name}"
+        if script.mode_name != "bytecode":
+            return f"script mode {script.mode_name}"
+        if field.warp_pending:
+            return "warp pending"
+        if field.moving:
+            return "mid-step"
+        if field.fade_active:
+            return "fade active"
+        return "script running"
+    if field.forced_movement is not False:
+        return "forced movement"
     menu = ui.menu
-    return bool(
+    for name, is_open in (
+        ("start menu", menu.start_menu is not None and menu.start_menu.task_active),
+        ("bag", menu.bag is not None and menu.bag.active_hint is True),
+        ("party", menu.party is not None and menu.party.active_hint is True),
+        ("list window", menu.list_menu is not None and menu.list_menu.window_in_use),
+        ("menu window", menu.menu is not None and menu.menu.window_in_use),
+        ("yes/no window", menu.yes_no is not None and menu.yes_no.window_in_use),
+        ("summary screen", menu.summary_screen_open),
+    ):
+        if is_open:
+            return f"{name} open"
+    return None
+
+
+def _free_field_observation(obs) -> bool:
+    return (
         obs.scene.scene_id in _MOVEMENT_SCENES
         and not obs.scene.busy
-        and ui.main.callback2.name == "CB2_Overworld"
-        and ui.script.running is False
-        and ui.script.controls_locked is False
-        and ui.field.forced_movement is False
-        and not any(
-            (
-                menu.start_menu is not None and menu.start_menu.task_active,
-                menu.bag is not None and menu.bag.active_hint is True,
-                menu.party is not None and menu.party.active_hint is True,
-                menu.list_menu is not None and menu.list_menu.window_in_use,
-                menu.menu is not None and menu.menu.window_in_use,
-                menu.yes_no is not None and menu.yes_no.window_in_use,
-                menu.summary_screen_open,
-            )
-        )
+        and _field_blocker(obs) is None
     )
 
 
@@ -439,6 +484,7 @@ class _Walk:
     npc_waits: int = 0
     map_retries: int = 0
     unknown_waits: int = 0
+    transition_waits: int = 0
     steps: int = 0
     # ``approach`` inputs are allowed to be pre-empted by unrelated field events.  Once RAM
     # proves that the avatar is on the interaction tile and facing the target, the final input and
@@ -1904,8 +1950,11 @@ class FieldMacros:
         if sum(1 for move in mon.moves if move.move_id) >= 4:
             for _ in range(20):
                 obs = yield WaitUntil(_teach_prompt_observation, max_frames=240)
-                yes_no = obs.snapshot.ui.menu.yes_no
-                choice = obs.snapshot.ui.menu.menu
+                # The prompt's opening text box is admitted before any menu window exists, so
+                # read the answer state through a menu that may still be unallocated (issue #693).
+                menu = obs.snapshot.ui.menu
+                yes_no = menu.yes_no if menu is not None else None
+                choice = menu.menu if menu is not None else None
                 if (yes_no is not None and yes_no.task_active is True) or (
                     choice is not None and choice.window_in_use and choice.max_cursor_pos == 1
                 ):
@@ -3276,6 +3325,7 @@ class FieldMacros:
         # Thread the claimable proof into _adopt's interrupted-approach fallback too, so a
         # set-hidden claimable NPC (gem-giver) is not re-refused mid-walk. Reset per _run.
         self._claimable_collect_npcs = claimable_collect_npcs
+        dropped = False
         try:
             target = resolve(state0, N.Navigator(state0))
             if target is None:
@@ -3458,6 +3508,7 @@ class FieldMacros:
             self.ledger.record_success(key)
         except GeneratorExit:
             # the executor dropped the macro: a bound ran out while we waited for the effect
+            dropped = True
             if walk.phase == "interact":
                 reason = "no_effect"
             elif walk.phase == "await_map":
@@ -3465,7 +3516,12 @@ class FieldMacros:
             raise
         finally:
             if reason and reason != "unexpected_map":
-                self.ledger.record_failure(key, reason, progressed=progressed)
+                # A row written on the generator's own exit describes only the current attempt:
+                # an interruption may retire exactly it (Refs #653).
+                self.ledger.record_failure(
+                    key, reason, progressed=progressed, cleanup=dropped,
+                    attempt=getattr(ctx.frame, "decision_id", ""),
+                )
 
     def _break_ice(
         self, walk: _Walk, target: T.Target, start_map: tuple[int, int]
@@ -3617,6 +3673,7 @@ class FieldMacros:
         walk = _Walk(state0, Observation(ctx.snapshot, ctx.scene))
         progressed = False
         reason = ""
+        dropped = False
         try:
             endpoint = 0
             while walk.steps < max_steps:
@@ -3640,11 +3697,19 @@ class FieldMacros:
                 progressed = progressed or walk.steps > 0
                 endpoint = 1 - endpoint
             return
+        except GeneratorExit:
+            # The executor dropped the generator: the row describes only the current attempt
+            # and an interruption may retire exactly it (Refs #653).
+            dropped = True
+            raise
         finally:
             if not reason and walk.steps == 0:
                 reason = "no_effect"
             if reason:
-                self.ledger.record_failure(key, reason, progressed=progressed)
+                self.ledger.record_failure(
+                    key, reason, progressed=progressed, cleanup=dropped,
+                    attempt=getattr(ctx.frame, "decision_id", ""),
+                )
             else:
                 self.ledger.record_success(key)
 
@@ -3828,6 +3893,16 @@ class FieldMacros:
                 obs = yield Advance(UNKNOWN_WAIT_FRAMES)  # no input: the screen is in a transition
                 continue
             walk.unknown_waits = 0
+            if final_step and obs.scene.scene_id == MAP_TRANSITION:
+                # The final input started the very transition the option exists for.  The map
+                # block is unreadable until the destination is in RAM, so wait -- bounded, no
+                # input -- and let the read below decide ``left_map``.
+                walk.transition_waits += 1
+                if walk.transition_waits > TRANSITION_WAITS:
+                    return "failed"
+                obs = yield Advance(TRANSITION_WAIT_FRAMES)
+                continue
+            walk.transition_waits = 0
             if obs.scene.scene_id not in _MOVEMENT_SCENES:
                 m = obs.snapshot.map
                 if final_step and m is not None and _map_key(m) != start_map:

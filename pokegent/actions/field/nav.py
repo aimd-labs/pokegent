@@ -23,6 +23,7 @@ strategy.
 from __future__ import annotations
 
 import heapq
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from pokegent.actions.field.surf import nav as surf_nav
@@ -69,6 +70,23 @@ def is_mobile(obj: MapObject) -> bool:
     if obj.movement_type_name in MOBILE_MOVEMENT:
         return True
     return obj.movement_type_name is None and (obj.range_x > 0 or obj.range_y > 0)
+
+
+def first_static_blocker(
+    state: MapState, tiles: Iterable[tuple[int, int]]
+) -> MapObject | None:
+    """The first static object (item ball / standing NPC) standing on ``tiles``.
+
+    Names the prerequisite behind a ``forced_blocked_by_static`` verdict — the object a forced run
+    stops on, which the player has to collect or wait out before the route opens.
+    """
+    blockers = state.blocker_positions()
+    for tile in tiles:
+        for obj in blockers.get(tile, ()):
+            if obj.role in OBSTACLE_ROLES or is_mobile(obj):
+                continue
+            return obj
+    return None
 
 
 @dataclass(frozen=True)
@@ -264,7 +282,21 @@ class Navigator:
             traversal = traverse_forced(self.state, d, from_xy=(x, y))
             if traversal is None or traversal.loop:
                 return None
-            destination = traversal.landing_xy
+            # A forced run does not pass through what blocks it. ``traverse_forced`` only knows
+            # live objects, so a static blocker (item ball, standing NPC) or a warp tile inside the
+            # run would otherwise be slid over: the plan would stall on the first slide. Stop the
+            # run at the first such tile, as the game does, and refuse a run that never leaves its
+            # own start tile (that is not progress).
+            destination = (x, y)
+            for tile in traversal.tiles:
+                tile_elevation = self.state.elevation(*tile)
+                if self.warp_at(*tile, e) is not None or self.blocker_category(
+                    *tile, e if tile_elevation == 15 else tile_elevation
+                ) is not None:
+                    break
+                destination = tile
+            if destination == (x, y):
+                return None
             map_elev = self.state.elevation(*destination)
             ne = e if map_elev == 15 else map_elev
             warp = self.warp_at(*destination, e)
@@ -414,7 +446,15 @@ class Navigator:
 
 def relaxation_levels() -> tuple[tuple[str, Constraints], ...]:
     """Cumulative relaxations used to explain WHY a target is unreachable (first level that makes
-    it reachable names the reason)."""
+    it reachable names the reason).
+
+    The forced-movement levels are isolated on top of forced-only so the verdict names the one
+    thing a forced route still needs: nothing but forced tiles (``forced_movement``), a static
+    object off the route (``forced_blocked_by_static``: collect the item ball / wait for the NPC),
+    a field move (``forced_needs_field_move``: cut/smash/push), and only then the cumulative
+    catch-all. Each level is its own reason so the memoized explain never reuses a neighbour's
+    constraints.
+    """
     return (
         ("blocked_by_npc", Constraints(wanderers=False)),
         ("blocked_by_static_npc", Constraints(wanderers=False, statics=False)),
@@ -423,8 +463,11 @@ def relaxation_levels() -> tuple[tuple[str, Constraints], ...]:
             "needs_surf",
             Constraints(wanderers=False, statics=False, obstacles=False, water=True),
         ),
+        ("forced_movement", Constraints(forced=True)),
+        ("forced_blocked_by_static", Constraints(wanderers=False, statics=False, forced=True)),
+        ("forced_needs_field_move", Constraints(wanderers=False, obstacles=False, forced=True)),
         (
-            "forced_movement",
+            "forced_movement_with_relaxations",
             Constraints(wanderers=False, statics=False, obstacles=False, water=True, forced=True),
         ),
     )
