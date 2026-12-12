@@ -320,6 +320,10 @@ CALLBACK2_KINDS: dict[str, str] = {
     "CB2_LoadMap": "map_load",
     "CB2_LoadMap2": "map_load",
     "CB2_DoChangeMap": "map_load",
+    # ChangeMap's fade callback: it runs with the flash-transition task while the new map is
+    # being faded in (decompile: src/field_fadetransition.c, CB2_ChangeMapMain ->
+    # Task_FlashTransition_Exit_*). Without it a warp in the field is scene.unknown.
+    "CB2_ChangeMapMain": "map_load",
     "CB2_ReturnToField": "map_load",
     "CB2_ReturnToFieldLocal": "map_load",
     "CB2_ReturnToFieldWithOpenMenu": "map_load",
