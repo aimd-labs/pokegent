@@ -107,6 +107,15 @@ def battle_raw_details(block: BattleBlock, snapshot_seq: int) -> dict[str, Any]:
 
     Match the battle view's chooser/target selection. EnemyPartyInfo currently carries only
     counts, so foe_party_slot_hp is unavailable; do not substitute a battler's HP for party RAM.
+
+    Move identity is included because the option id only carries a slot index (``move:0``): without
+    ``moves`` (slot -> move_id) and ``last_move``/``chosen_move`` (``gLastMoves`` /
+    ``gChosenMoveByBattler``) a turn that dealt no damage cannot be attributed after the fact.
+
+    The acting battler's status words and the foe's types/Protect counter are included for the same
+    reason: move verification is commit-only, so a turn where the mon was asleep, paralysed,
+    flinched or confused, or where the foe was immune or protected, is otherwise indistinguishable
+    from a damage application bug.
     """
     chooser = block.decision_battler
     player = block.battler_at(chooser) if chooser is not None else None
@@ -115,13 +124,30 @@ def battle_raw_details(block: BattleBlock, snapshot_seq: int) -> dict[str, Any]:
     foe = block.battler_at(player.battler ^ 1) if player is not None else None
     if foe is None or foe.side != "opponent" or not foe.present:
         foe = next(iter(block.opponent_battlers), None)
-    return {
-        "foe": {
+    foe_raw = (
+        {
             key: getattr(foe, key)
-            for key in ("battler", "species", "hp", "max_hp", "level", "status1")
-        } if foe is not None else None,
+            for key in (
+                "battler", "species", "hp", "max_hp", "level", "status1", "status2",
+                "type1", "type2", "last_move", "chosen_move",
+            )
+        }
+        | {"protect_uses": foe.disable.protect_uses}
+        if foe is not None
+        else None
+    )
+    return {
+        "foe": foe_raw,
         "player_active": {
-            key: getattr(player, key) for key in ("battler", "hp", "max_hp")
+            "battler": player.battler,
+            "hp": player.hp,
+            "max_hp": player.max_hp,
+            "species": player.species,
+            "status1": player.status1,
+            "status2": player.status2,
+            "moves": [[m.slot, m.move_id, m.pp] for m in player.moves if m.move_id],
+            "last_move": player.last_move,
+            "chosen_move": player.chosen_move,
         } if player is not None else None,
         "battle_type_flags": block.type_flags,
         "kind": block.kind,
