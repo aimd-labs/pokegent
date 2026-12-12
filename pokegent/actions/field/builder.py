@@ -290,6 +290,19 @@ def _typed_gate_reason(move: str) -> str:
     return f"clear the {move} rocks first"
 
 
+def _forced_run_tiles(plan: T.Plan) -> tuple[tuple[int, int], ...]:
+    """Every tile a relaxed plan's forced runs travel over, in path order.
+
+    ``Move.forced_tiles`` carries the slide/spin corridor and ``dst`` the landing, which is where a
+    static blocker leaves the run — together they cover the tiles a blocker can stand on.
+    """
+    tiles: list[tuple[int, int]] = []
+    for move in plan.moves:
+        tiles.extend(move.forced_tiles)
+        tiles.append(move.dst)
+    return tuple(tiles)
+
+
 def _cut_approach_legal(nav: N.Navigator, search: N.Search) -> bool:
     """The braille tile's approach is reachable right now (a plan exists to stand and face).
 
@@ -3410,10 +3423,33 @@ class FieldBuilder:
                     plan = relaxed_plan
                     legality = Legality.CONDITIONAL
                     facts["blocked_by_npc"] = True
+                elif reason == "forced_blocked_by_static" and relaxed_plan is not None:
+                    # Run opens once the static object on it is gone: name it, so the verdict reads
+                    # "collect item ball N first" instead of a bare forced_movement.
+                    blocker = N.first_static_blocker(
+                        state, _forced_run_tiles(relaxed_plan)
+                    )
+                    if blocker is not None:
+                        facts["static_blocker"] = {
+                            "role": blocker.role,
+                            "local_id": blocker.local_id,
+                            "tile": (blocker.x, blocker.y),
+                        }
+                        facts["static_blocker_hint"] = (
+                            "collect or clear this object first: the forced route opens afterwards"
+                        )
             if plan is None:
                 kind = (
                     Legality.UNSUPPORTED
-                    if reason in ("needs_field_move", "needs_surf", "forced_movement")
+                    if reason
+                    in (
+                        "needs_field_move",
+                        "needs_surf",
+                        "forced_movement",
+                        "forced_blocked_by_static",
+                        "forced_needs_field_move",
+                        "forced_movement_with_relaxations",
+                    )
                     else Legality.UNAVAILABLE
                 )
                 return self._unavailable(target, facts, kind, reason)
