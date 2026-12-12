@@ -1356,6 +1356,11 @@ class ExternalDecider:
         ):
             raise ValueError("choose requires frame_id and option_id")
         with self._condition:
+            # The admitted intent is replayed before the frame is judged current, for the same
+            # reason as ``press``: an identical retry of queued input is not a new intent.
+            replay = self._admit_one_intent(body, kind="choose", option_id=body["option_id"])
+            if replay is not None:
+                return replay  # idempotent retry: the same intent, no second input
             if self._frame is None or body["frame_id"] != self._frame["frame_id"]:
                 raise LookupError("stale frame")
             if self._decision_valid is not None and not self._decision_valid():
@@ -1379,9 +1384,6 @@ class ExternalDecider:
                     )
                     self._condition.notify_all()
                 raise ValueError("option_id is not in the current frame")
-            replay = self._admit_one_intent(body, kind="choose", option_id=body["option_id"])
-            if replay is not None:
-                return replay  # idempotent retry: the same intent, no second input
             self._rejected_choice_option = None
             self._rejected_choice_repeats = 0
             self._choice = body["option_id"]
@@ -1465,12 +1467,6 @@ class ExternalDecider:
             raise ValueError(str(exc)) from None
         mode, claim = _press_evidence(body)
         with self._condition:
-            if self._frame is None or body["frame_id"] != self._frame["frame_id"]:
-                raise LookupError("stale frame")
-            if self._decision_valid is not None and not self._decision_valid():
-                self._stale_decision = True
-                self._condition.notify_all()
-                raise LookupError("stale frame: observable state changed")
             option_id = direct.option_id(direction, duration)
             request = {
                 "action": "press",
@@ -1483,11 +1479,20 @@ class ExternalDecider:
                 "evidence": mode,
                 "capture": dict(claim) if mode == "vision" else None,
             }
+            # Currency is checked on the intent that is new, not on the one already admitted:
+            # the record outlives the decision it was served for, so an identical retry still
+            # replays the ack after the runner consumed the press and RAM moved on.
             replay = self._admit_one_intent(
                 body, kind="press", option_id=option_id, request=request
             )
             if replay is not None:
                 return replay  # identical retry: no second input for the same frame
+            if self._frame is None or body["frame_id"] != self._frame["frame_id"]:
+                raise LookupError("stale frame")
+            if self._decision_valid is not None and not self._decision_valid():
+                self._stale_decision = True
+                self._condition.notify_all()
+                raise LookupError("stale frame: observable state changed")
             # The press is bound to the decision it was served for: a token that outlived its
             # capture identity, or a capture bound to another decision, is refused before input.
             identity = self._frame.get(_CAPTURE_IDENTITY_KEY)
