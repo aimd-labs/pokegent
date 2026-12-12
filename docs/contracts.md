@@ -157,6 +157,23 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
     the run SAFE_PAUSEs regardless of the sink answer, CONTINUE or STOP included (a terminal
     verdict never becomes `RunStatus.STOPPED`). Transient `STALE_CODES` (incl. `E_SCENE_BUSY`)
     and `E_POSTCONDITION_NOT_MET` keep their existing counters, keys and shapes.
+    Additive (#133): every bounded no-progress verdict carries a typed `recovery_reason` in its
+    `progress.stuck` details, escalation details and `summary.stop_details`: `map_cycle` only
+    when loop evidence shows an observed departure and a return to the same exact map within
+    the detector's claimed recurring interval (unknown identities cannot bridge the proof);
+    otherwise the observed detector kind (`decision_limit`, `option_loop`,
+    `alternating_without_progress`, `exit_cycle`). Hybrid
+    agent-window exhaustion is `recovery_window_exhausted`, the exhausted per-option attempt
+    guard is `no_effect_action`, a repeated permanent rejection names its error code
+    (`rejected_choice`, or `emulator_failure` when the code is `E_EMULATOR`),
+    `postcondition_failed` belongs to its own guard, `blocked_path` requires an observed field
+    `blocked_route`, `scene_unknown` / `prompt_unsupported` name the matching scene escalations,
+    `no_builder` names a missing builder, `no_legal_option` is the ordinary no-options verdict
+    and `scene_busy_stuck` a busy streak. An unrecognised cause is `unknown`; the reason names
+    only the observed failure class. Prerequisites and replacement goals stay with the
+    supervising agent, and no unverified fact is ever recorded. Executor-verified durable
+    progress (`result.progressed is True`) remains the one success signal that retires failure
+    evidence and ends a recovery window.
 11. No randomness, no wall clock in decisions. Event ids and decision ids are sequential. The only
     non-replayable field is `details.measured_ms` of `decision.systemone.completed`.
 12. Secrets are redacted before an event is written; one flush per event; rotation never overwrites.
@@ -473,6 +490,11 @@ records the frames the button was down, an `atomic` option stays atomic, `max_in
 raises stops the hold. `until=None` (every existing step) behaves exactly as before. The predicate must ask the game
 (`gMain.heldKeys`, `ui.main.held_keys`), never the clock; the battle family's `macros.press` is the reference use.
 
+Reference uses added later: `field.macros.face` holds a turn for up to `TURN_HOLD_MAX = 16` frames until the avatar
+reports the target `facing` (a 4-frame tap right after `ctl:walk` is dropped in the tail of the step: live-0753 had
+eight such `ctl:face:*` actions hit the verifier's frame limit with the option still offered next frame). Its predicate
+reads the observed avatar facing, not the clock, and the step stays one input.
+
 Validate changes with `ruff check .`, `python -m compileall pokegent addons`, and
 `python tests/games/gen3/test_imports.py`.
 
@@ -570,7 +592,11 @@ fresh safe completion uses the next configured queue entry or an eligible privat
 goal. Completion history and revision-floor/CAS rules above still apply. Pending/rejected queues,
 active foreign objectives and expiry cannot authorize fallback takeover. Missing/unknown facts,
 unresolved heal/restock prerequisites and no supported candidates diagnose and SAFE_PAUSE; missing
-private encounter data is a setup error. This restores no story dataset or tactical/review fields.
+private encounter data is a setup error. Retirement of an exhausted target is scoped to the
+`(route map key, species, encounter_method)` entry under the live capability signature it ranked
+under, held by this session, expires when the route, method or capability signature changes, and
+is given back when its replacement does not reach the file (rejected, superseded, or left
+uncommitted by a failure). This restores no story dataset or tactical/review fields.
 See [the complete opt-in contract](objective-file.md#9-opt-in-successor-fallback).
 
 ### Authored story fallback (bounded synthetic slice)
@@ -648,3 +674,19 @@ not a match, or the backend cannot supply it. `/screenshot`, ordinary `/frame` p
 `/briefing`, the choice SDK and
 the provider payload are unchanged; text-only clients keep the existing contract. No ROM, save,
 native backend, network or provider dependency is involved.
+
+## 22. v1.12 (additive): event completion is a typed probe
+
+`success_probes` gains `event`: a stable event id plus one saved-state `proof` leaf (`flag`,
+`var`, `var_at_least`, `badge`, `trainer_defeated` or `game_clear`). The tracker evaluates the
+event as the proof fact; an unusable or unknown frame is not success. `any_of` remains OR and the
+outer list remains AND. Validation requires an `event` predicate in the top-level conjunction, or
+in **every** `any_of` child, so no successful alternative can omit the event. A mixed group such
+as `any_of(map_arrival, event(...))` is rejected.
+
+A `reach` `objective_id` that names an event (`clear`, `scene`, `defeat`, `beat`, `rescue`,
+`done` and their inflections) must carry such a predicate. A bare flag, var, badge or trainer
+leaf is ordinary state proof, not event proof. Rationale stays prose and is not promoted to a
+completion claim, so ordinary travel can mention a future scene or defeat; a rationale that says
+"verified" still needs a saved-state fact on every success path. No input, navigation or provider
+policy is added. See [the schema and examples](objective-file.md#event-completion-is-an-explicit-predicate).
