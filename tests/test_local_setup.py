@@ -63,13 +63,15 @@ def test_cache_rejects_changed_named_index(tmp_path, monkeypatch):
     index.write_text('{"group_order":["Demo"],"groups":{"Demo":["Room"]}}')
     monkeypatch.setenv('POKEGENT_MAP_GROUPS', str(index))
     monkeypatch.setattr(rom_cache, '_generator_fingerprint', lambda: 'invented-generator')
+    monkeypatch.setattr(rom_cache, '_profile_fingerprint', lambda: 'invented-profile')
     target = tmp_path / 'cache'
     target.mkdir(mode=0o700)
     for name in rom_cache.CACHE_FILES:
         (target / name).write_text('invented')
     manifest = {
         'sha1': 'invented-rom', 'format_version': rom_cache.CACHE_FORMAT_VERSION,
-        'generator_sha256': 'invented-generator', 'artifacts': list(rom_cache.CACHE_FILES),
+        'generator_sha256': 'invented-generator', 'profile_sha256': 'invented-profile',
+        'artifacts': list(rom_cache.CACHE_FILES),
         'sha256': rom_cache._artifact_digests(target),
         'map_index_sha256': hashlib.sha256(index.read_bytes()).hexdigest(),
     }
@@ -97,6 +99,7 @@ def test_puzzle_lookup_memoizes_index_and_refuses_changed_inputs(
     monkeypatch.setenv('POKEGENT_ROM_DATA_CACHE', str(cache))
     monkeypatch.setenv('FIRERED_ROM_PATH', str(rom))
     monkeypatch.setattr(rom_cache, '_generator_fingerprint', lambda: 'invented-generator')
+    monkeypatch.setattr(rom_cache, '_profile_fingerprint', lambda: 'invented-profile')
 
     target = rom_cache.rom_cache_dir(rom)
     target.mkdir(parents=True)
@@ -107,6 +110,7 @@ def test_puzzle_lookup_memoizes_index_and_refuses_changed_inputs(
         'sha1': target.name,
         'format_version': rom_cache.CACHE_FORMAT_VERSION,
         'generator_sha256': 'invented-generator',
+        'profile_sha256': 'invented-profile',
         'artifacts': list(rom_cache.CACHE_FILES),
         'sha256': rom_cache._artifact_digests(target),
         'map_index_sha256': hashlib.sha256(original).hexdigest(),
