@@ -69,6 +69,7 @@ from pokegent.games.gen3.firered.maps.obstacles import kind_for_role
 from pokegent.games.gen3.firered.maps.world import WorldAdapter, WorldView
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.games.gen3.firered.rom.constants import FLAG_BADGE01_GET, NUM_BADGES
+from pokegent.games.gen3.firered.rom.wild import ROD_ITEMS
 from pokegent.goals.models import Objective, probe_leaves
 from pokegent.goals.tracker import evaluate_probe
 from pokegent.goals.validate import ResolvedObjective
@@ -110,6 +111,9 @@ CLAIM_COLLECT = "field.claim_collect"
 FACE = "field.face"
 WAIT_SCRIPT = "field.wait_script"
 WALK_IN_GRASS = "field.walk_in_grass"
+#: SixIsland_DottedHole_1F (the map behind the Ruin Valley braille Cut door) —
+#: pret map groups: map (1, 115), not (3, 67)
+DOTTED_HOLE_MAP = (1, 115)
 TOGGLE_BIKE = "field.toggle_bike"
 TEACH_HM = cut_door.TEACH_HM
 USE_FLASH = "field.use_flash"
@@ -188,6 +192,119 @@ def _mark_teach_options_serving_objective(
     return marked
 
 
+def _map_is_walk_sealed(options) -> bool:
+    """True only when a frame is genuinely sealed: every warp/edge exit is unreachable
+    AND no clearable field obstacle (Rock Smash / Strength / Cut) offers the way out.
+
+    Regression live-0677 One Island Kindle Road (WARP_PINGPONG): all ``warp``/``edge``
+    exits were UNAVAILABLE (no_path / needs_surf), so the map was marked sealed even
+    though the same frame offered LEGAL ``smash:*`` options (Marowak knows Rock Smash)
+    that clear the breakable rocks gating the road and ARE the real exit.  The false
+    ``sealed:true`` / ``no_reachable_exit:true`` left the child with only a person-blocked
+    cave warp and it looped instead of clearing rocks to leave.  Same class as the Dotted
+    Hole boulder gate (#634): a clearable field obstacle un-gates an exit, so the map is
+    not sealed when one is present and selectable (capability ready -> LEGAL/CONDITIONAL).
+    """
+
+    exits = [
+        option
+        for option in options
+        if option.facts.get("target", {}).get("kind") in ("warp", "edge")
+    ]
+    if not exits or not all(option.legality is Legality.UNAVAILABLE for option in exits):
+        return False
+    return not any(
+        option.chooseable
+        and option.facts.get("target", {}).get("kind") == "obstacle"
+        and option.facts.get("requirement", {}).get("kind") == "field_move"
+        for option in options
+    )
+
+
+def _gated_exit_conditional_options(options) -> list[Option]:
+    """Attach ADVISORY prerequisite facts to a clearable gated ``warp``/``edge`` exit.
+
+    Follow-up to PR #648 (a map whose only exit is gated by a CLEARABLE field obstacle - Rock
+    Smash / Strength / Cut): the map is not ``sealed`` and the legal ``smash:*`` option IS
+    surfaced, but the blocked exit itself stays an UNSUPPORTED ``needs_field_move`` diagnostic.
+    A blocked exit is not legal input today: CONDITIONAL means "input legal now, outcome
+    uncertain" (options.models.Legality), never a future prerequisite.  An unrelated breakable
+    obstacle cannot prove it clears *this* exit (sorting clearable moves cannot establish a
+    causal link to a specific door), so the exit must NOT be upgraded to a chooseable route and
+    no executor may be admitted before the obstacle is cleared.
+
+    When a selectable (LEGAL/CONDITIONAL) clearable field-move obstacle option is present, each
+    such gated ``warp``/``edge`` exit keeps its UNSUPPORTED legality but gains ADVISORY
+    target-specific facts naming the move to clear first.  The real clearing action remains the
+    immediate ``smash:*`` option; after the rocks clear, the next observe builds the normal typed
+    exit.
+    """
+
+    clearable_moves = {
+        o.facts.get("requirement", {}).get("move")
+        for o in options
+        if o.chooseable
+        and o.facts.get("target", {}).get("kind") == "obstacle"
+        and o.facts.get("target", {}).get("role") != "boulder"  # a pushable Strength boulder is a
+        # boulder_plan (solvable -> legal plan; unsolvable -> the demote contract), never a mere
+        # breakable rock: arming Strength must not upgrade a warp the plan already serves.
+        and isinstance(o.facts.get("requirement"), dict)
+        and o.facts.get("requirement", {}).get("kind") == "field_move"
+        and o.facts.get("requirement", {}).get("move")
+    }
+    if not clearable_moves:
+        return []
+    gate_reason = _typed_gate_reason(sorted(clearable_moves)[0])
+    flagged = []
+    for option in options:
+        target = option.facts.get("target", {})
+        if target.get("kind") not in ("warp", "edge"):
+            continue
+        if option.legality is not Legality.UNSUPPORTED:
+            continue
+        if option.facts.get("reason") != "needs_field_move":
+            continue
+        flagged.append(
+            option.model_copy(
+                update={
+                    "description": (
+                        (option.description or option.label)
+                        + f" Advisory: {gate_reason}."
+                    ),
+                    "facts": FrozenDict(
+                        {
+                            **dict(option.facts),
+                            "reason": "needs_field_move",
+                            "prereq_move": sorted(clearable_moves),
+                            "typed_reason": gate_reason,
+                        }
+                    ),
+                }
+            )
+        )
+    return flagged
+
+
+def _typed_gate_reason(move: str) -> str:
+    """Prose naming the field move the player must clear before the exit opens."""
+    return f"clear the {move} rocks first"
+
+
+def _cut_approach_legal(nav: N.Navigator, search: N.Search) -> bool:
+    """The braille tile's approach is reachable right now (a plan exists to stand and face).
+
+    Only claim "missing Cut" when the door tiles are actually reachable: an unreachable
+    approach is a reachability blocker, not proof Cut is missing.  Absence of a plan (or a
+    plan-construction failure) is UNKNOWN, so this returns False and no diagnostic is emitted.
+    This is the reachable-approach gate of the merged #637 carrier path.
+    """
+    option_id = f"cut_door:{cut_door.RUIN_VALLEY_MAP[0]}:{cut_door.RUIN_VALLEY_MAP[1]}"
+    try:
+        return T.plan_target(nav, search, cut_door.target(option_id)) is not None
+    except Exception:
+        return False
+
+
 def _objective_order_key(option: Option, objective: object | None) -> tuple[int, int, str]:
     """Put the planner's one immediate step first for an explicit objective."""
     return (
@@ -243,6 +360,22 @@ def _start_menu_openable(ctx: BuildContext, snapshot) -> bool:
         and verdict is not None
         and verdict.scene_id == E.FREE
         and not verdict.busy
+    )
+
+
+def _recent_fly_failures(ctx: BuildContext) -> int:
+    """Count non-progressing Fly failures in the runner's bounded failure window.
+
+    Fly is one executor family: a failure at any destination is evidence that the whole
+    family is stuck this frame.  Interrupted handoffs do not count (same rule as the
+    option ledger), so a battle or dialog cannot disable Fly.
+    """
+    return sum(
+        1
+        for failure in ctx.recent_failed
+        if failure.get("scene_id") == "field.free"
+        and str(failure.get("option_id", "")).startswith("fly:")
+        and _failure_counts_toward_demotion(failure)
     )
 
 
@@ -396,6 +529,9 @@ class FieldBuilder:
         self.item_options = ItemOptionBuilder(item_catalog) if item_catalog is not None else None
         self.navigation = navigation
         self.world = world
+        #: Battle-cut warp whose retry is pending the next field.free build (Refs #653/#654).
+        self._interrupted_attempt: tuple[str, str | None, int | None] | None = None
+        self._approach_retry: tuple[str, str | None] | None = None
 
     # -- entry -------------------------------------------------------------------------------------
 
@@ -426,6 +562,19 @@ class FieldBuilder:
         interrupted = result.interrupted_scene is not None or (
             result.status is ActionStatus.INTERRUPTED
         )
+        self.ledger.clear_interrupted_approach(option_id)
+        if (
+            interrupted
+            and isinstance(result.interrupted_scene, str)
+            and result.interrupted_scene.startswith("battle.")
+            and option.executor_ref == ENTER_WARP
+            and option.facts.get("serves_goal") is not False
+        ):
+            # The next field.free snapshot is the post-battle state.  Recording the retry there
+            # (not from this pre-action snapshot) compares against where the game put the player.
+            self._interrupted_attempt = (
+                option_id, frame.goal_id, frame.goal_revision,
+            )
         # A partial walk toward a boulder can report positional progress without moving it.
         # An eventual boulder move changes the observed geometry and retires the evidence.
         approach_only = (
@@ -436,11 +585,34 @@ class FieldBuilder:
             result.status is ActionStatus.APPLIED
             or (result.progressed is True and not approach_only)
         )
+        # A field macro generator dropped at a scene handoff writes a bounded cleanup row
+        # (notably ``no_warp`` for a battle on the final warp input).  Stage/finalize it against
+        # this exact attempt, never the shared option/map/capability key: an interruption discards
+        # its own row, while any other terminal outcome (including a timeout) commits it.  Genuine
+        # prior failures, their reason and ``total`` are never rewritten here (review of #653/#654).
+        state = snapshot.map
+        cleanup_finalized = False
+        if state is not None:
+            cleanup_finalized = self.ledger.finalize_cleanup(
+                self.ledger.key(
+                    option_id,
+                    (state.identity.group, state.identity.number),
+                    capability_signature(snapshot),
+                ),
+                frame.decision_id,
+                interrupted=interrupted,
+                clear=clear,
+            )
+        # A dropped generator's completed step is not a success of the option: its timeout or
+        # later-tap interruption must leave earlier typed failures in place (review of #653/#654).
+        clear_typed = clear and (
+            not cleanup_finalized or result.status is ActionStatus.APPLIED
+        )
         failed = result.status in (ActionStatus.TIMED_OUT, ActionStatus.UNCERTAIN)
         self.ledger.record_typed_outcome(
             scope, typed_action_key(snapshot, option),
-            result.error_code if failed and not interrupted and not clear else None,
-            clear=clear, window=window,
+            result.error_code if failed and not interrupted and not clear_typed else None,
+            clear=clear_typed, window=window,
         )
 
     def _fly_map(self, ctx: BuildContext) -> FrameDraft:
@@ -566,6 +738,14 @@ class FieldBuilder:
         scope = field_failure_scope(snap, ctx.goal_id, ctx.goal_revision)
         if scope is not None:
             self.ledger.observe_field_scope(scope)
+        request, self._interrupted_attempt = self._interrupted_attempt, None
+        if request is not None:
+            self.ledger.note_interrupted_approach(
+                request[0], snap, request[1], request[2]
+            )
+        self._approach_retry = self.ledger.take_interrupted_approach(
+            snap, ctx.goal_id, ctx.goal_revision
+        )
         if state is None or state.player is None:
             diag = self._diagnostic("map_unreadable", "The map could not be read",
                                     Legality.UNKNOWN, "map_unreadable")  # fmt: skip
@@ -590,6 +770,7 @@ class FieldBuilder:
 
         objective, resolved = self._objective(ctx)
         resolved, collect_sources = resolve_collect_navigation(snap, resolved, self.world)
+        resolved = self._avoid_failed_fly(ctx, resolved)
         nav = N.Navigator(state)
         search = nav.search()
         signature = capability_signature(snap)
@@ -759,8 +940,9 @@ class FieldBuilder:
                         resolved is not None
                         and objective.kind in {"collect", "dex"}
                         and map_key in resolved.navigation_map_keys
-                        and "land"
-                        in dict(resolved.navigation_map_methods).get(map_key, frozenset())
+                        and bool({"land", "water"} & dict(resolved.navigation_map_methods).get(
+                            map_key, frozenset(),
+                        ))
                     )
                 )
                 and (
@@ -934,10 +1116,19 @@ class FieldBuilder:
         door_option = cut_door.offer(snap, state, nav, search)
         if door_option is not None:
             options.append(door_option)
+        # consolidated #637 gate/carrier path with the P1 reachable-approach and objective gates
+        # below; see needs_cut.  no bespoke duplicate diagnostic is emitted here.
         cut_gate = cut_door.gate_closed(snap, state) and cut_door.serves_objective(
             resolved or objective
         )
         cut_step = door_option if cut_gate else None
+        # Only claim "missing Cut" when the door is provably the current blocker:
+        #  * the gate is closed AND the objective actually serves the Dotted Hole door
+        #    (a closed door elsewhere is UNKNOWN, not a proven missing capability),
+        #  * the flags were readable (gate_closed returns False on unreadable flags -> UNKNOWN).
+        # The "missing Cut" *diagnostic* additionally needs the braille approach reachable now
+        # (an unreachable approach is a reachability blocker, not proof Cut is missing); a
+        # chooseable teach lesson is an independent prep action and stays regardless.
         needs_cut = cut_gate and (
             not field_capability(snap, "cut").available or cut_door.carrier_slot(snap) is None
         )
@@ -951,7 +1142,20 @@ class FieldBuilder:
                 snap, self.tables, menu_openable=menu_openable,
                 teaching_allowed="tm" not in (*ctx.forbid, *objective.forbid),
             )
-            options.append(cut_step)
+            if cut_step.chooseable or _cut_approach_legal(nav, search):
+                options.append(cut_step)
+        elif cut_gate and not needs_cut:
+            # The gate is a closed reachable forward goal and Cut is genuinely available, but
+            # cut_door.offer() gave no full route to the door tile (a ``route search truncated
+            # to keep the frontier reserve`` frame withholds the deep goal-warp). Still hand the
+            # child a concrete forward step toward Dotted Hole: a short bounded walk that cannot
+            # frame-limit like a far one-shot warp (live-0681). walk_toward's own fail-closed
+            # guards keep this additive and never redundant with carrier_offer above. Scoped to
+            # the Dotted Hole approach so a random closed Cut gate elsewhere is not misled.
+            if resolved is not None and resolved.target.map_key == DOTTED_HOLE_MAP:
+                door_walk = cut_door.walk_toward(snap, state, nav, search)
+                if door_walk is not None:
+                    options.append(door_walk)
         # Icefall Cave 1F thin ice has no ROM warp row: the map-specific fall option
         # cracks the tile twice (or steps once onto a live cracked tile) to drop to B1F.
         options += thin_ice.offer(snap, state, nav, search)
@@ -1055,7 +1259,7 @@ class FieldBuilder:
         options = []
         for option in built:
             code = self.ledger.repeated_failure(typed_action_key(snap, option))
-            if code is not None:
+            if code is not None and not self._is_interrupted_approach_retry(option.id):
                 hint = f"The action failed twice for the same target and approach ({code.value})."
                 blocked.append(_unavailable_action(
                     option, "repeated_failure", hint, history_hint=hint, error_code=code.value
@@ -1098,6 +1302,7 @@ class FieldBuilder:
                 resolved=resolved,
                 snapshot=snap,
                 pokemon_gift_sources=pokemon_gift_sources,
+                tables=self.tables,
             )
             enriched = self._world_route_opportunity(enriched)
             options = enriched
@@ -1119,6 +1324,7 @@ class FieldBuilder:
         # objective just completed, or every shore tile is blocked) must still be able to get
         # off the Bicycle: Surf options return nothing while biking (live Four Island deadlock).
         options = bike.ensure_dismount_fallback(options, snap, state)
+        options = self._pin_interrupted_approach(options)
         if navigation_result is not None and navigation_result.unknown_reason is not None:
             options.append(
                 self._diagnostic(
@@ -1129,6 +1335,16 @@ class FieldBuilder:
                 )
             )
         options += blocked
+        # Consolidated #649 (PR #648 follow-up): a clearable field-move-gated exit (Rock Smash /
+        # Strength / Cut clearing the road out) is a real route exit, not just a blocked diagnostic.
+        # The UNSUPPORTED ``needs_field_move`` warp/edge stays NON-chooseable (a blocked exit is not
+        # legal input today) but gains ADVISORY facts naming the move to clear first; the child
+        # takes the legal ``smash:*`` clearing action, re-observes, and gets the normal typed
+        # exit. Ids are preserved; only advisory facts are added - no executor before clearing.
+        gated_exits = _gated_exit_conditional_options(options)
+        if gated_exits:
+            upgraded_ids = {o.id for o in gated_exits}
+            options = [o for o in options if o.id not in upgraded_ids] + gated_exits
         if cut_gate:
             # The navigation graph can see the warp row before the door's script opens it.
             options = [
@@ -1187,16 +1403,16 @@ class FieldBuilder:
             ]
         if resolved is not None and resolved.navigation_reason is not None:
             context["blocked_route"] = resolved.navigation_reason
+        if self._approach_retry is not None and self._approach_retry[1] is not None:
+            context["interrupted_approach"] = {
+                "option_id": self._approach_retry[0],
+                "reason": self._approach_retry[1],
+            }
         if p.biking:
             context["mode"] = "biking: mounted; walking macros verify each tile"
         elif p.surfing:
             context["mode"] = "surfing: on the water, land is reached by stepping ashore"
-        exits = [
-            option
-            for option in options
-            if option.facts.get("target", {}).get("kind") in ("warp", "edge")
-        ]
-        if exits and all(option.legality is Legality.UNAVAILABLE for option in exits):
+        if _map_is_walk_sealed(options):
             context["sealed"] = True
             context["no_reachable_exit"] = True
         if objective is not None:
@@ -1615,7 +1831,7 @@ class FieldBuilder:
 
     @staticmethod
     def _probe_text(probe) -> str:
-        if probe.kind in ("any_of", "var_at_least"):
+        if probe.kind in ("any_of", "event", "var_at_least"):
             return probe.label()
         if probe.kind == "var":
             return f"var 0x{probe.var:X} == {probe.value}"
@@ -1698,6 +1914,71 @@ class FieldBuilder:
         ]
         return out if any(o.chooseable for o in out) else options
 
+    def _is_interrupted_approach_retry(self, option_id: str) -> bool:
+        retry = self._approach_retry
+        return retry is not None and retry[0] == option_id and retry[1] is None
+
+    def _pin_interrupted_approach(self, options: list[Option]) -> list[Option]:
+        """Offer the battle-cut objective warp as the next step while its state is unchanged.
+
+        A battle is a handoff, not evidence that the warp's route is gone.  The planner may now
+        prefer a boulder stage from the tile the battle left the player on; the previously proven
+        objective warp stays legal and is re-offered ahead of that stage.  A state change has
+        already consumed the permission and surfaced its reason in the frame context.
+        """
+        retry = self._approach_retry
+        if retry is None or retry[1] is not None:
+            return options
+        option_id = retry[0]
+        target = next((option for option in options if option.id == option_id), None)
+        if target is None or target.executor_ref != ENTER_WARP:
+            return options
+        if target.legality is Legality.UNSUPPORTED:
+            return options
+        if target.legality is Legality.UNKNOWN:
+            # No proven path today (e.g. closed/verification-pending door): the retry pin must
+            # not mint LEGAL for a warp the planner cannot prove reachable. (#654 P1)
+            return options
+        restorable = {"route_focus", "local_objective_focus", "alternating_without_progress"}
+        if (
+            target.legality is Legality.UNAVAILABLE
+            and target.facts.get("selection_reason") not in restorable
+        ):
+            return options
+        out: list[Option] = []
+        for option in options:
+            facts = dict(option.facts)
+            if option.id == option_id:
+                for key in (
+                    "reason", "selection_reason", "selection_suppressed", "history_hint",
+                    "objective_relation",
+                ):
+                    facts.pop(key, None)
+                facts.update(
+                    route_step=True,
+                    next_route_step=True,
+                    on_route=True,
+                    serves_goal=True,
+                    route_relation="next route step",
+                    battle_interrupted_retry=True,
+                )
+                legality = (
+                    Legality.CONDITIONAL
+                    if option.legality is Legality.CONDITIONAL
+                    else Legality.LEGAL
+                )
+                out.append(
+                    option.model_copy(update={"legality": legality, "facts": facts})
+                )
+            elif facts.get("route_step") or facts.get("next_route_step"):
+                facts.update(route_step=False, next_route_step=False)
+                if "route_relation" in facts:
+                    facts["route_relation"] = "on route"
+                out.append(option.model_copy(update={"facts": facts}))
+            else:
+                out.append(option)
+        return out
+
     @staticmethod
     def _selection_suppressed(
         option: Option, reason: str, *, preserve_legal: bool = False
@@ -1768,8 +2049,19 @@ class FieldBuilder:
         resolved: ResolvedObjective | None = None,
         snapshot=None,
         pokemon_gift_sources=(),
+        tables=None,
     ) -> list[Option]:
         """Project ROM identities and live availability onto today's proven field actions."""
+        method = objective.target.encounter_method if objective is not None else None
+        identity = getattr(getattr(snapshot, "map", None), "identity", None)
+        local = (
+            resolved is None or resolved.target.map_key is None or identity is None
+            or resolved.target.map_key == (identity.group, identity.number)
+        )
+        wanted = objective.target.species if objective is not None else None
+        if objective is not None and objective.kind == "dex" and (wanted or 0) > 151:
+            lookup = getattr(tables, "species_for_dex", None)
+            wanted = (lookup(wanted) or 0) if callable(lookup) else 0
         out: list[Option] = []
         shop_step_assigned = False
         for option in options:
@@ -1862,7 +2154,8 @@ class FieldBuilder:
                     if objective is not None and objective.kind == "collect":
                         facts["serves_goal"] = objective.target.item == item.item_id
             elif target.get("kind") == "grass":
-                encounters = [row for row in view.dex.encounters if row.method == "land"]
+                surface_method = "water" if facts.get("surface") == "water" else "land"
+                encounters = [row for row in view.dex.encounters if row.method == surface_method]
                 facts["encounter_species"] = [row.species for row in encounters]
                 facts["unseen_species"] = [row.name for row in encounters if row.seen is False]
                 facts["encounters"] = [
@@ -1884,8 +2177,8 @@ class FieldBuilder:
                     or (objective.kind == "collect" and objective.target.species is not None)
                 ):
                     facts["serves_goal"] = (
-                        objective.target.species is None
-                        or objective.target.species in facts["encounter_species"]
+                        local and method in (None, surface_method)
+                        and (wanted is None or wanted in facts["encounter_species"])
                     )
             elif option.executor_ref == "field.fish":
                 # The rod cast is a field-action option with no target tile, so the generic
@@ -1895,10 +2188,12 @@ class FieldBuilder:
                 # them.  Without this the legal rod offer reads only as a generic "Use Good
                 # Rod" (no species, no serves_goal, no outcome), so the agent never connects
                 # fishing to an unseen fish-only goal and the player stalls on it.
+                item_id = facts.get("item_id", option.executor_args.get("item_id"))
+                rod = next((name for name, item in ROD_ITEMS.items() if item == item_id), None)
                 fishing_encounters = [
-                    row for row in view.dex.encounters if row.method == "fishing"
+                    row for row in view.dex.encounters if row.method == (rod or "fishing")
                 ]
-                facts["encounter_method"] = "fishing"
+                facts["encounter_method"] = rod or "fishing"
                 facts["encounter_species"] = [
                     row.species for row in fishing_encounters
                 ]
@@ -1924,8 +2219,8 @@ class FieldBuilder:
                     or (objective.kind == "collect" and objective.target.species is not None)
                 ):
                     serves = (
-                        objective.target.species is None
-                        or objective.target.species in facts["encounter_species"]
+                        local and method in (None, rod)
+                        and (wanted is None or wanted in facts["encounter_species"])
                     )
                     facts["serves_goal"] = serves
                     if serves:
@@ -1949,8 +2244,7 @@ class FieldBuilder:
                     if unseen:
                         additions.append(f"Sightings here: fishing only \u2014 {unseen}.")
             elif target.get("kind") in ("surf", "landing"):
-                method = "water" if target.get("kind") == "surf" else "water"
-                encounters = [row for row in view.dex.encounters if row.method == method]
+                encounters = [row for row in view.dex.encounters if row.method == "water"]
                 facts["encounters"] = [
                     {
                         "species": row.species,
@@ -1965,6 +2259,10 @@ class FieldBuilder:
                     }
                     for row in encounters
                 ]
+            elif (target.get("kind") == "pc" and local and option.chooseable
+                  and objective is not None and objective.set_by == "fallback:dex"
+                  and any(probe.kind == "party_species" for probe in objective.success_probes)):
+                facts["serves_goal"] = True
             elif target.get("kind") == "npc" and "local_id" in target:
                 npc = view.npc(int(target["local_id"]))
                 if npc is not None:
@@ -2362,6 +2660,27 @@ class FieldBuilder:
 
     # -- objective ---------------------------------------------------------------------------------
 
+    def _avoid_failed_fly(
+        self, ctx: BuildContext, resolved: ResolvedObjective | None
+    ) -> ResolvedObjective | None:
+        """Plan without Fly after repeated executor failures.
+
+        The graph's Fly shortcut is cheaper than the walk/Surf corridor, so a broken Fly
+        executor keeps winning the route even after every attempt failed (issue #586: a
+        Cinnabar run dead-ended because the only planned off-island step was Fly).  Once the
+        bounded recent-failure window reaches the ledger limit, exclude Fly from this
+        frame's objective so the planner proves the on-foot corridor instead.  The exclusion
+        is local to the frame: when the failure window clears, Fly is available again.
+        """
+        if resolved is None or _recent_fly_failures(ctx) < self.ledger.limit:
+            return resolved
+        if "fly" in resolved.objective.forbid:
+            return resolved
+        objective = resolved.objective.model_copy(
+            update={"forbid": (*resolved.objective.forbid, "fly")}
+        )
+        return replace(resolved, objective=objective)
+
     def _objective(self, ctx: BuildContext) -> tuple[Objective | None, ResolvedObjective | None]:
         if self.objectives is None or ctx.goal_id is None:
             return None, None
@@ -2721,14 +3040,22 @@ class FieldBuilder:
         cost = None
         tail = 0
         route_selected = False
-        if semantic is not None and semantic.kind == "fly":
+        fly_forbidden = bool(
+            (resolved is not None and "fly" in resolved.objective.forbid)
+            or _recent_fly_failures(ctx) >= self.ledger.limit
+        )
+        if semantic is not None and semantic.kind == "fly" and not fly_forbidden:
             dest_key = semantic.target_dict().get("dest")
             dest = fly.DESTINATIONS_BY_KEY.get(tuple(dest_key)) if dest_key is not None else None
             if dest is not None and navigation_plan is not None:
                 cost = navigation_plan.cost
                 tail = cost - semantic.cost if cost is not None else 0
             route_selected = dest is not None
-        elif resolved is not None and resolved.target.map_key is not None:
+        elif (
+            not fly_forbidden
+            and resolved is not None
+            and resolved.target.map_key is not None
+        ):
             # An explicit Fly destination is itself an executable objective, even when the
             # shortest graph plan currently prefers walking or has no verified route tail.
             requested = fly.DESTINATIONS_BY_KEY.get(resolved.target.map_key)
@@ -2746,6 +3073,7 @@ class FieldBuilder:
         # pass the same launch-cell proof used by the executor.
         if (
             dest is not None
+            and not fly_forbidden
             and (current_map_key is None or dest.map_key != current_map_key)
             and (not hasattr(state, "identity") or fly.can_launch(state))
         ):
@@ -2780,12 +3108,18 @@ class FieldBuilder:
                     expected_postcondition=f"Arrive at {T.pretty_map_name(dest.name)}.",
                 )
             )
-        if not route_selected and hasattr(state, "identity") and fly.can_launch(state):
+        if (
+            not route_selected
+            and not fly_forbidden
+            and hasattr(state, "identity")
+            and fly.can_launch(state)
+        ):
             # No planner edge or explicit objective selected Fly, but the scene is otherwise
-            # ready.  Expose a small, stable set of visited destinations as general travel
-            # choices.  They are never marked as serving the objective because no route proves
-            # that; the executor still proves the live cursor before input, and an indoor or
-            # unverified map still refuses above.
+            # ready. Expose every visited destination as a general travel choice. They are
+            # never marked as serving the objective because no route proves that; the executor
+            # still proves the live cursor before input, and an indoor or unverified map still
+            # refuses above. A provably unvisited known destination gets a typed diagnostic so
+            # its absence is explainable instead of looking like a missing option (issue #664).
             for destination in fly.offered_destinations(snap, state):
                 out.append(
                     Option(
@@ -2823,6 +3157,15 @@ class FieldBuilder:
                         ),
                     )
                 )
+            for destination, reason in fly.unavailable_destinations(snap, state):
+                out.append(
+                    self._diagnostic(
+                        f"fly:{destination.name}",
+                        f"Fly to {T.pretty_map_name(destination.name)}",
+                        Legality.UNAVAILABLE,
+                        reason,
+                    )
+                )
         return out
 
     # -- one target -> one option ------------------------------------------------------------------
@@ -2835,13 +3178,16 @@ class FieldBuilder:
             return False
         return resolved.objective.kind == "team-prep"
 
-    @classmethod
-    def _authorized_item_options(cls, options: list[Option], objective: Objective) -> list[Option]:
+    def _authorized_item_options(self, options: list[Option], objective: Objective) -> list[Option]:
         """Expose every legal field item, with goal-serving items ranked first.
 
         Goal relevance is a ranking signal, not a policy gate. Game-rule diagnostics and the
         explicit objective ``forbid`` policy remain the only reasons an item is unavailable.
         """
+        dex_targets = {
+            probe.species for probe in probe_leaves(objective.success_probes)
+            if objective.set_by == "fallback:dex" and probe.kind == "dex_owned"
+        }
         serving: list[Option] = []
         other: list[Option] = []
         for option in options:
@@ -2855,6 +3201,13 @@ class FieldBuilder:
             }:
                 facts["serves_goal"] = True
                 option = option.model_copy(update={"facts": facts})
+            evolved = facts.get("target_species")
+            if dex_targets and facts.get("evolution") and isinstance(evolved, int):
+                if evolved > 151 and self.tables is not None:
+                    evolved = self.tables.national_dex(evolved)
+                if evolved in dex_targets:
+                    facts["serves_goal"] = True
+                    option = option.model_copy(update={"facts": facts})
             if option.facts.get("serves_goal") is True:
                 serving.append(option)
             else:
@@ -3013,7 +3366,18 @@ class FieldBuilder:
         # Special-family field interactions do not share the field macro's ledger.  The runner's
         # bounded recent-failure window is the common demotion source for those options and for
         # field macros whose generator was stopped before its finally block recorded a ledger row.
-        repeated_failure = self.ledger.hidden(key) or recent_failures >= self.ledger.limit
+        retry = self._is_interrupted_approach_retry(target.option_id)
+        repeated_failure = (
+            self.ledger.hidden(key) or recent_failures >= self.ledger.limit
+        ) and not retry
+        if retry:
+            facts["battle_interrupted_retry"] = True
+        elif (
+            self._approach_retry is not None
+            and self._approach_retry[0] == target.option_id
+            and self._approach_retry[1] is not None
+        ):
+            facts["battle_interrupted_blocked"] = self._approach_retry[1]
         if attempt is not None and attempt.total:
             facts["history_hint"] = (
                 f"history: tried this target {attempt.total} time(s) without a verified completion"
@@ -3144,7 +3508,9 @@ class FieldBuilder:
                 resolved is not None
                 and resolved.objective.kind in {"collect", "dex"}
                 and map_key in resolved.navigation_map_keys
-                and "land" in dict(resolved.navigation_map_methods).get(map_key, frozenset())
+                and bool({"land", "water"} & dict(resolved.navigation_map_methods).get(
+                    map_key, frozenset(),
+                ))
             )
             or (resolved is None and objective is not None and objective.kind == "train")
         )
@@ -3263,6 +3629,14 @@ class FieldBuilder:
                 dest_warp=info["dest_warp"],
                 dynamic=info["dest"] is None,
             )
+            # Carry the door tile so a consumer can prove a *target-specific* geometry fact
+            # (e.g. the boulder exit plan's relaxed-route control) instead of guessing from
+            # proximity to "any door".  Without the exact tile the gate predicate stays
+            # unprovable and the exit is left legal (absence is unknown, not proof).
+            at = target.at
+            if at is not None:
+                t["x"] = at[0]
+                t["y"] = at[1]
             facts["destination"] = info["dest_name"]
             facts["trigger"] = info["trigger"]
         elif target.kind == "edge":
