@@ -72,10 +72,61 @@ def test_cache_rejects_changed_named_index(tmp_path, monkeypatch):
         'generator_sha256': 'invented-generator', 'artifacts': list(rom_cache.CACHE_FILES),
         'sha256': rom_cache._artifact_digests(target),
         'map_index_sha256': hashlib.sha256(index.read_bytes()).hexdigest(),
+        'profiles_sha256': rom_cache._profiles_digest(),
     }
     (target / 'manifest.json').write_text(json.dumps(manifest))
     assert rom_cache._valid_cache(target, 'invented-rom')
     index.write_text('{"group_order":["Demo"],"groups":{"Demo":["OtherRoom"]}}')
+    assert not rom_cache._valid_cache(target, 'invented-rom')
+
+
+def test_cache_reuses_unchanged_profile_and_rejects_a_corrected_one(tmp_path, monkeypatch):
+    index = tmp_path / 'index.json'
+    index.write_text('{"group_order":["Demo"],"groups":{"Demo":["Room"]}}')
+    profiles = tmp_path / 'rom_profiles.yaml'
+    profiles.write_text('schema_version: 1\nprofiles: {}\n')
+    monkeypatch.setenv('POKEGENT_MAP_GROUPS', str(index))
+    monkeypatch.setenv('POKEGENT_ROM_PROFILES', str(profiles))
+    monkeypatch.setattr(rom_cache, '_generator_fingerprint', lambda: 'invented-generator')
+    rom_cache._profiles_digest_for.cache_clear()
+    target = tmp_path / 'cache'
+    target.mkdir(mode=0o700)
+    for name in rom_cache.CACHE_FILES:
+        (target / name).write_text('invented')
+    manifest = {
+        'sha1': 'invented-rom', 'format_version': rom_cache.CACHE_FORMAT_VERSION,
+        'generator_sha256': 'invented-generator', 'artifacts': list(rom_cache.CACHE_FILES),
+        'sha256': rom_cache._artifact_digests(target),
+        'map_index_sha256': hashlib.sha256(index.read_bytes()).hexdigest(),
+        'profiles_sha256': hashlib.sha256(profiles.read_bytes()).hexdigest(),
+    }
+    (target / 'manifest.json').write_text(json.dumps(manifest))
+    assert rom_cache._valid_cache(target, 'invented-rom')
+    profiles.write_text('schema_version: 1\nprofiles: {corrected: true}\n')
+    rom_cache._profiles_digest_for.cache_clear()
+    assert not rom_cache._valid_cache(target, 'invented-rom')
+
+
+def test_cache_rejects_a_manifest_predating_the_profile_guard(tmp_path, monkeypatch):
+    index = tmp_path / 'index.json'
+    index.write_text('{"group_order":["Demo"],"groups":{"Demo":["Room"]}}')
+    profiles = tmp_path / 'rom_profiles.yaml'
+    profiles.write_text('schema_version: 1\nprofiles: {}\n')
+    monkeypatch.setenv('POKEGENT_MAP_GROUPS', str(index))
+    monkeypatch.setenv('POKEGENT_ROM_PROFILES', str(profiles))
+    monkeypatch.setattr(rom_cache, '_generator_fingerprint', lambda: 'invented-generator')
+    rom_cache._profiles_digest_for.cache_clear()
+    target = tmp_path / 'cache'
+    target.mkdir(mode=0o700)
+    for name in rom_cache.CACHE_FILES:
+        (target / name).write_text('invented')
+    manifest = {
+        'sha1': 'invented-rom', 'format_version': rom_cache.CACHE_FORMAT_VERSION,
+        'generator_sha256': 'invented-generator', 'artifacts': list(rom_cache.CACHE_FILES),
+        'sha256': rom_cache._artifact_digests(target),
+        'map_index_sha256': hashlib.sha256(index.read_bytes()).hexdigest(),
+    }
+    (target / 'manifest.json').write_text(json.dumps(manifest))
     assert not rom_cache._valid_cache(target, 'invented-rom')
 
 
@@ -110,6 +161,7 @@ def test_puzzle_lookup_memoizes_index_and_refuses_changed_inputs(
         'artifacts': list(rom_cache.CACHE_FILES),
         'sha256': rom_cache._artifact_digests(target),
         'map_index_sha256': hashlib.sha256(original).hexdigest(),
+        'profiles_sha256': rom_cache._profiles_digest(),
     }
     (target / 'manifest.json').write_text(json.dumps(manifest))
     rom_cache._map_index_digest_for.cache_clear()

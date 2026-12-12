@@ -284,10 +284,10 @@ profiles:
         source: "scan: referenced 58-entry u16 TM01..TM50/HM01..HM08 move-id table; pointers at 0x08125A8C and 0x08125AAC; decomp: gTMHMMoves"
         verified_by: ["rom_scan: host ROM, 2026-10-10: TM38 -> FIRE BLAST (126), HM02 -> FLY (19), all 58 ids name valid ROM moves"]
       gEvolutionTable:
-        address: 0x0825973C
+        address: 0x08259754
         size: 16480
-        source: "scan: gEvolutionTable[412][5] struct Evolution records; Clefairy record is EVO_ITEM/MOON_STONE/CLEFABLE; decomp: src/data/pokemon/evolution.h"
-        verified_by: ["rom_scan: host ROM, 2026-10-10: Clefairy evolves with Moon Stone into Clefable; Eevee has Fire/Thunder/Water Stone records"]
+        source: "scan: gEvolutionTable[412][5] struct Evolution records; Clefairy record is EVO_ITEM/MOON_STONE/CLEFABLE; decomp: src/data/pokemon/evolution.h; corrected from 0x0825973C (issue #687): that base read every row 3 slots (0x18 bytes) early"
+        verified_by: ["rom_scan: host ROM, 2026-10-10: Clefairy evolves with Moon Stone into Clefable; Eevee has Fire/Thunder/Water Stone records", "rom_scan: host ROM, 2026-12-11 (issue #687): validity sweep over all 412 rows finds 0 invalid records at 0x08259754 (3 at the old base); Eevee has 5 records, Vaporeon/Hitmontop/species 0 have none"]
       sInGameTrades:
         address: 0x0826CF8C
         size: 540

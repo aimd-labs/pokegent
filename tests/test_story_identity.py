@@ -32,7 +32,8 @@ def identities(setup_inputs, monkeypatch):
     index_hash = rom_cache._map_index_digest()
     manifest = dict(sha1=sha1, format_version=rom_cache.CACHE_FORMAT_VERSION,
                     generator_sha256='invented-generator', artifacts=list(rom_cache.CACHE_FILES),
-                    sha256=rom_cache._artifact_digests(target), map_index_sha256=index_hash)
+                    sha256=rom_cache._artifact_digests(target), map_index_sha256=index_hash,
+                    profiles_sha256=rom_cache._profiles_digest())
     (target / 'manifest.json').write_text(json.dumps(manifest))
     data = artifact()
     data['provenance'].update(rom_sha256=hashlib.sha256(rom.read_bytes()).hexdigest(),
