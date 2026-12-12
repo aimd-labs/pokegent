@@ -9,6 +9,7 @@ from typing import Any
 
 from pokegent.actions._exec.models import ActionStatus
 from pokegent.events import EventSink, EventType
+from pokegent.frozen import freeze
 from pokegent.options.models import (
     OBJECTIVE_RELATION_NOT_SERVING,
     AgentHandoffTimeout,
@@ -151,6 +152,21 @@ def _irreversible(option: Option) -> bool:
     evidence in ``facts`` (fossil choices, item use with a lasting effect) set it there.
     """
     return option.irreversible is True or option.facts.get("irreversible") is True
+
+
+def _planner_frame(frame: DecisionFrame) -> DecisionFrame:
+    """The frame System One sees: the planner's options, without core controls (#673).
+
+    Core controls are for the agent. Hiding them keeps the System One prompt and behaviour
+    unchanged; a frame that offers nothing else escalates to the agent instead.
+    """
+    if not any(option.facts.get("core_control") is True for option in frame.options):
+        return frame
+    context = {key: value for key, value in frame.context.items() if key != "controls"}
+    return frame.model_copy(update={
+        "options": tuple(o for o in frame.options if o.facts.get("core_control") is not True),
+        "context": freeze(context),
+    })  # fmt: skip
 
 
 def _route_step_choice(result: ChoiceResult, step: Option) -> ChoiceResult:
@@ -321,9 +337,11 @@ class HybridDecider:
         started = time.monotonic()
         system_result: ChoiceResult | None = None
         system_error: Exception | None = None
+        planner_frame = _planner_frame(frame)
+        no_planner_option = not planner_frame.chooseable()
         try:
-            if not force_agent:
-                system_result = self.system1.decide(frame)
+            if not force_agent and not no_planner_option:
+                system_result = self.system1.decide(planner_frame)
         except ProviderConfigurationError:
             raise
         except Exception as exc:  # provider and breaker failures both escalate
@@ -404,6 +422,8 @@ class HybridDecider:
                 if veto_reason is not None
                 else "low_confidence"
                 if confidence is not None
+                else "no_planner_option"
+                if no_planner_option
                 else "system1_unavailable"
             ),
         }
@@ -419,7 +439,7 @@ class HybridDecider:
             metadata["escalation_reason"] = (
                 "circuit_open" if circuit_open else "system1_unavailable"
             )
-        if escalate and not force_agent and self._events is not None:
+        if escalate and not force_agent and not no_planner_option and self._events is not None:
             self._events.emit(
                 EventType.DECISION_SYSTEMONE_COMPLETED,
                 scene_id=frame.scene_id,
@@ -512,7 +532,7 @@ class HybridDecider:
             "error_class": None,
         }
         try:
-            claim = self.system1.decide(frame)
+            claim = self.system1.decide(_planner_frame(frame))
         except ProviderConfigurationError:
             raise
         except Exception as exc:
