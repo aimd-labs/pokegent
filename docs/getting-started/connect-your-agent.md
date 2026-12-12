@@ -75,8 +75,12 @@ so it cannot answer a confirmation prompt.
 The walk stops early when a step does not move or when a dialog, battle or map change
 starts; control then returns to the agent. The next frame's `feedback` names the
 `movement_outcome`: `moved`, `blocked`, `dialog_started`, `battle_started`,
-`map_changed`, `interrupted` (another scene took over on the same map), `rejected` or
-`unverified`. `events.jsonl` logs each press in three stages:
+`map_changed`, `interrupted` (another scene took over on the same map), `transition`
+(a map load whose destination is not readable yet), `failed` (a typed executor or
+endpoint failure, not a wall), `rejected` or `unverified`. A press and a `choose` share
+one frame token: the first accepted intent owns it, an identical retry replays its
+acknowledgement, and a different one is refused before any input. `events.jsonl` logs
+each press in three stages:
 `action.direct.requested`, `action.direct.resolved` (accepted, or rejected with its
 reason) and `action.direct.outcome` (the verified result).
 

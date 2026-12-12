@@ -6,6 +6,8 @@ RAM verifier. Synthetic RAM only: no ROM, no save, no network.
 
 import json
 from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import pytest
 from test_core_field_controls import FREE, _Field, _planner_blind, _start
@@ -322,12 +324,19 @@ def test_a_free_mode_press_is_queued_as_the_shared_walk_id(no_sockets):
     reply = external.choose(
         {"frame_id": body["frame_id"], "press": {"direction": "left", "duration": 2}}
     )
-    assert reply == {"accepted": True, "frame_id": body["frame_id"],
-                     "option_id": "ctl:walk:W:2", "action": "press", "status": "queued"}
+    assert reply == {
+        "accepted": True, "frame_id": body["frame_id"], "option_id": "ctl:walk:W:2",
+        "action": "press", "status": "queued", "evidence": "text_only",
+        "decision_id": external._frame["_capture_identity"]["decision_id"],
+    }  # fmt: skip
     thread.join(2)
     assert outcome["result"].option_id == "ctl:walk:W:2"
-    assert external.take_direct_request() == {"action": "press", "direction": "W",
-                                              "duration": 2}  # fmt: skip
+    request = external.take_direct_request()
+    assert request is not None
+    assert {k: request[k] for k in ("action", "direction", "duration", "evidence")} == {
+        "action": "press", "direction": "W", "duration": 2, "evidence": "text_only"
+    }  # fmt: skip
+    assert request["decision_id"] == reply["decision_id"]
     assert external.take_direct_request() is None  # consumed once
 
 
@@ -489,7 +498,9 @@ def test_the_trace_attributes_each_press_to_model_validator_or_executor(tmp_path
     assert run["press_rejections"] == {"direct press refused: not a free field movement scene": 1}
     assert run["effective_presses_not_offered"] == 1  # d1; d3 was blocked
     assert [p.get("outcome", p.get("resolved")) for p in run["presses"]] == [
-        "map_changed", "rejected", "blocked",
+        "map_changed",
+        "rejected",
+        "blocked",
     ]
 
 
@@ -500,3 +511,237 @@ def test_the_trace_refuses_bad_input_without_echoing_it(tmp_path, capsys):
     err = capsys.readouterr().err
     assert "not JSON" in err and "secret-token" not in err
     assert direct_action_trace.main([f"a={bad}", f"a={bad}"]) == 2
+
+
+# -- one accepted intent per served frame ------------------------------------------------------
+
+
+def test_a_second_intent_for_the_same_frame_is_refused(no_sockets):
+    """The frame token admits exactly one action: no second overwrite, no second input."""
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+
+    with pytest.raises(ValueError, match="already accepted"):
+        external.choose({"frame_id": body["frame_id"], "option_id": body["options"][0]["id"]})
+    with pytest.raises(ValueError, match="already accepted"):
+        external.choose({"frame_id": body["frame_id"], "press": {"direction": "right"}})
+
+    assert external._choice == "ctl:walk:W:1"  # the first intent still stands
+    thread.join(2)
+    assert _outcome["result"].option_id == "ctl:walk:W:1"
+
+
+def test_an_identical_intent_replay_keeps_the_first_admission(no_sockets):
+    """A retried identical request is idempotent, not a second admission."""
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    request = {"frame_id": body["frame_id"], "press": {"direction": "left", "duration": 2}}
+    first = external.choose(request)
+
+    assert external.choose(request) == first
+    assert external._choice == "ctl:walk:W:2"
+    thread.join(2)
+
+
+def test_choosing_the_same_option_twice_stays_idempotent(no_sockets):
+    external = server.ExternalDecider()
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    request = {"frame_id": body["frame_id"], "option_id": body["options"][0]["id"]}
+
+    first = external.choose(request)
+    assert external.choose(request) == first
+    with pytest.raises(ValueError, match="already accepted"):
+        external.choose({"frame_id": body["frame_id"], "option_id": body["options"][-1]["id"]})
+    assert external._choice == first["option_id"]
+    thread.join(2)
+
+
+def test_a_conflicting_intent_over_http_is_a_409_naming_the_accepted_one(monkeypatch):
+    """A conflict is reported as such: 409 plus the intent that already owns the frame."""
+    from http.server import ThreadingHTTPServer
+
+    monkeypatch.setattr(
+        "pokegent.server.ThreadingHTTPServer",
+        lambda address, handler: ThreadingHTTPServer((address[0], 0), handler),
+    )
+    external = server.ExternalDecider(free_actions=True)
+    try:
+        thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+        body = external.frame_response(wait_timeout=0.0)[1]
+
+        def post(payload):
+            request = Request(
+                f"http://127.0.0.1:{external.port}/choose",
+                data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urlopen(request, timeout=2) as reply:
+                return reply.status, json.loads(reply.read())
+
+        status, acknowledged = post(
+            {"frame_id": body["frame_id"], "press": {"direction": "left"}}
+        )
+        assert status == 202 and acknowledged["option_id"] == "ctl:walk:W:1"
+        with pytest.raises(HTTPError) as refused:
+            post({"frame_id": body["frame_id"], "option_id": body["options"][0]["id"]})
+        assert refused.value.code == 409
+        detail = json.loads(refused.value.read())
+        assert detail["error"] == "decision already accepted"
+        assert detail["accepted_intent"] == {
+            "frame_id": body["frame_id"],
+            "action": "press",
+            "option_id": "ctl:walk:W:1",
+        }
+        assert external._choice == "ctl:walk:W:1"  # the first intent still owns the frame
+        thread.join(2)
+        assert _outcome["result"].option_id == "ctl:walk:W:1"
+    finally:
+        external.close()
+
+
+# -- the press is bound to the decision it was served for --------------------------------------
+
+
+def test_a_press_refuses_a_stale_capture_identity(no_sockets):
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    identity = dict(external._frame[server._CAPTURE_IDENTITY_KEY], snapshot_seq=0)
+    external._frame[server._CAPTURE_IDENTITY_KEY] = identity
+
+    with pytest.raises(ValueError, match="capture identity"):
+        external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+    assert external._choice is None
+    thread.join(2)
+
+
+def test_a_press_refuses_evidence_bound_to_another_decision(no_sockets):
+    from test_capture_evidence import Source, identity, pair
+
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    assert external._frame is not None
+    served = identity()
+    external._frame[server._CAPTURE_IDENTITY_KEY] = served
+    external._capture_identity = served
+    foreign = pair(int(served["snapshot_seq"]) + 1, int(served["restore_epoch"]))
+    external._frame[server._CAPTURE_EVIDENCE_KEY] = server.bind_evidence(
+        server.capture_pair(Source(foreign)),
+        decision_id=served["decision_id"],
+        run_id=served["run_id"],
+        snapshot_seq=foreign.snapshot.frame,
+        restore_epoch=served["restore_epoch"],
+        state_fingerprint=served["state_fingerprint"],
+    )
+
+    with pytest.raises(ValueError, match="capture"):
+        external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+    assert external._choice is None
+    thread.join(2)
+
+
+def test_a_press_records_whether_a_capture_was_bound(no_sockets):
+    """Text-only is an explicit policy: no evidence bound, the press still admits the input."""
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    reply = external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+
+    assert reply["evidence"] == "text_only"
+    request = external.take_direct_request()
+    assert request is not None
+    assert request["evidence"] == "text_only"
+    assert request["decision_id"] == reply["decision_id"]
+    thread.join(2)
+
+
+def test_a_press_accepts_evidence_that_matches_the_served_decision(no_sockets):
+    from test_capture_evidence import Source, identity, pair
+
+    external = server.ExternalDecider(free_actions=True)
+    thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
+    body = external.frame_response(wait_timeout=0.0)[1]
+    assert external._frame is not None
+    served = identity()
+    external._frame[server._CAPTURE_IDENTITY_KEY] = served
+    external._capture_identity = served
+    bound = pair(int(served["snapshot_seq"]), int(served["restore_epoch"]))
+    external._frame[server._CAPTURE_EVIDENCE_KEY] = server.bind_evidence(
+        server.capture_pair(Source(bound)),
+        decision_id=served["decision_id"],
+        run_id=served["run_id"],
+        snapshot_seq=bound.snapshot.frame,
+        restore_epoch=served["restore_epoch"],
+        state_fingerprint=served["state_fingerprint"],
+    )
+
+    reply = external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
+    assert reply == {
+        "accepted": True, "frame_id": body["frame_id"], "option_id": "ctl:walk:W:1",
+        "action": "press", "status": "queued", "evidence": "bound",
+        "decision_id": served["decision_id"],
+    }  # fmt: skip
+    thread.join(2)
+
+
+# -- the outcome is the evidence, not the intention --------------------------------------------
+
+
+def _obs(scene_id, *, group=3, number=64, x=20, y=30):
+    identity = SimpleNamespace(group=group, number=number)
+    player = SimpleNamespace(x=x, y=y)
+    snapshot = SimpleNamespace(map=SimpleNamespace(identity=identity, player=player))
+    return SimpleNamespace(snapshot=snapshot, scene=SimpleNamespace(scene_id=scene_id))
+
+
+def _outcome_result(status, *, verified, failure_reason=None, reason=""):
+    return SimpleNamespace(
+        status=ActionStatus(status), verified_outcome=verified,
+        failure_reason=failure_reason, reason=reason,
+    )  # fmt: skip
+
+
+def test_a_coordinate_change_alone_is_not_a_verified_move():
+    before, after = _obs(FREE.scene_id), _obs(FREE.scene_id, x=19)
+    unverified = _outcome_result("uncertain", verified=False)
+    assert direct.classify(before, after, unverified) == direct.UNVERIFIED
+    verified = _outcome_result("applied", verified=True)
+    assert direct.classify(before, after, verified) == direct.MOVED
+
+
+def test_no_displacement_separates_a_wall_from_an_executor_failure():
+    before = after = _obs(FREE.scene_id)
+    assert (
+        direct.classify(
+            before, after, _outcome_result("uncertain", verified=False, failure_reason="blocked")
+        )
+        == direct.BLOCKED
+    )
+    assert direct.classify(
+        before, after,
+        _outcome_result("timed_out", verified=False, failure_reason="endpoint_unavailable"),
+    ) == direct.FAILED  # fmt: skip
+    assert direct.classify(before, after, _outcome_result("uncertain", verified=False)) == (
+        direct.UNVERIFIED
+    )
+
+
+def test_a_transition_scene_is_only_a_map_change_with_a_readable_destination():
+    before = _obs(FREE.scene_id)
+    assert (
+        direct.classify(
+            before, _obs("field.map_transition"), _outcome_result("timed_out", verified=False)
+        )
+        == direct.TRANSITION
+    )
+    moved_map = _obs("field.map_transition", group=3, number=67, x=5, y=5)
+    assert (
+        direct.classify(before, moved_map, _outcome_result("applied", verified=True))
+        == direct.MAP_CHANGED
+    )
+    assert "transition" in direct.OUTCOMES and "failed" in direct.OUTCOMES

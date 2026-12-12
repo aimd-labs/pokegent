@@ -39,11 +39,18 @@ MAP_CHANGED = "map_changed"
 REJECTED = "rejected"
 #: Another game scene (script, menu) took over on the same map; control returns to the agent.
 INTERRUPTED = "interrupted"
+#: A map load is in progress and the destination is not readable yet: not a map change.
+TRANSITION = "transition"
+#: No displacement and a typed executor/adapter failure (timeout, dead endpoint): not a wall.
+FAILED = "failed"
 #: RAM could not establish the result (unreadable position): never reported as success.
 UNVERIFIED = "unverified"
 OUTCOMES = (
-    MOVED, BLOCKED, DIALOG_STARTED, BATTLE_STARTED, MAP_CHANGED, INTERRUPTED, REJECTED, UNVERIFIED,
-)
+    MOVED, BLOCKED, DIALOG_STARTED, BATTLE_STARTED, MAP_CHANGED, INTERRUPTED, TRANSITION, FAILED,
+    REJECTED, UNVERIFIED,
+)  # fmt: skip
+#: ``ActionResult.failure_reason`` values that mean the avatar really stood against a wall.
+_WALL_REASONS = frozenset({"blocked"})
 
 
 class PressRequestError(ValueError):
@@ -168,7 +175,10 @@ def classify(before: Any, after: Any, result: Any) -> str:
 
     ``before`` is the revalidated observation the input was based on, ``after`` the last
     observation of the run (either may be ``None``). Only RAM decides: no outcome is inferred
-    from the request itself.
+    from the request itself, and a change is reported as ``moved``/``map_changed`` only when the
+    walk verifier also confirmed it. Everything else stays typed: a mid-transition screen is
+    ``transition``, a typed non-wall executor failure is ``failed``, and missing or unconfirmed
+    evidence is ``unverified`` -- never silently a success and never silently a wall.
     """
     status = getattr(getattr(result, "status", None), "value", None)
     if status == "rejected":
@@ -180,14 +190,24 @@ def classify(before: Any, after: Any, result: Any) -> str:
         return BATTLE_STARTED
     if scene_id.startswith("dialog."):
         return DIALOG_STARTED
+    verified = getattr(result, "verified_outcome", None) is True
+    failure = getattr(result, "failure_reason", None)
     start = _where(before.snapshot) if before is not None else None
     end = _where(after.snapshot)
+    transitioning = scene_id == "field.map_transition"
+    if start is not None and end is not None and end[:2] != start[:2]:
+        return MAP_CHANGED if (transitioning or verified) else UNVERIFIED
+    if transitioning:
+        return TRANSITION  # a load in progress: the destination is not readable yet
     if start is None or end is None:
-        return MAP_CHANGED if scene_id == "field.map_transition" else UNVERIFIED
-    if end[:2] != start[:2] or scene_id == "field.map_transition":
-        return MAP_CHANGED
+        return UNVERIFIED
     if scene_id not in C._MOVEMENT_SCENES:
         return INTERRUPTED  # a script, menu or other scene took over on the same map
     if end != start:
-        return MOVED
-    return BLOCKED
+        return MOVED if verified else UNVERIFIED
+    if failure in _WALL_REASONS:
+        # The walk verifier's own no-displacement verdict (typed, postcondition not met).
+        return BLOCKED
+    if failure or status == "timed_out" or getattr(result, "error_code", None) == "E_EMULATOR":
+        return FAILED  # a typed executor/adapter failure that is not a wall
+    return UNVERIFIED

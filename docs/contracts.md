@@ -704,12 +704,28 @@ the shared walk id `ctl:walk:<D>:<n>`; no new option-id grammar or second input 
    (`controls.controllable`: a `field.free`/`field.darkness` scene, readable avatar, no forced or
    ongoing movement, no script, lock or menu). A rebuilt diagnostic with that id still refuses.
    Any refusal is `E_NOT_CHOOSEABLE` with reason `direct press refused: ...` and no input.
-3. **Outcome.** `ActionResult.movement_outcome` (new optional field) is set for a press only and
-   decided from RAM after the run: `moved`, `blocked`, `dialog_started`, `battle_started`,
-   `map_changed`, `interrupted`, `rejected` or `unverified`. A blocked walk keeps the walk's
-   typed failure (`E_POSTCONDITION_NOT_MET`, `failure_reason=blocked`); it is never a success
-   and the walk is not retried. The bridge feedback carries the same `movement_outcome`.
-4. **Events (new types).** `action.direct.requested` (agent request, `offered` says whether the
+3. **One intent per served frame.** The frame token admits exactly one action. The first
+   accepted `choose`/`press` owns it until the runner consumes the choice: a second, different
+   intent for that frame is refused with `E_NOT_CHOOSEABLE` before any state changes and before
+   any input, so a late request cannot overwrite the correlated outcome. An identical request is
+   an idempotent replay and returns the original acknowledgement without a second admission.
+4. **The press is bound to the decision it was served for.** Admission also requires the frame's
+   capture identity to equal the live one for that decision (`decision_id`, `snapshot_seq`,
+   `restore_epoch`, fingerprint, objective), so a token that outlived its snapshot, a reset
+   epoch, or a capture bound to another decision is refused before input. The acknowledgement
+   and the resolved request carry `evidence: "bound" | "text_only"` plus `decision_id`, so the
+   agent can tell a vision-checked press from a text-only one; `text_only` is an accepted policy,
+   not a silent downgrade.
+5. **Outcome.** `ActionResult.movement_outcome` (new optional field) is set for a press only and
+   decided from RAM after the run, never from the request: `moved` and `map_changed` require the
+   walk verifier to confirm the displacement; `blocked` is the walk verifier's own typed
+   no-displacement verdict (`failure_reason=blocked`) and keeps `E_POSTCONDITION_NOT_MET`;
+   `transition` is a map load in progress whose destination is not readable yet; `failed` is a
+   typed executor/adapter failure (timeout, unreadable endpoint) that is not a wall;
+   `unverified` is a coordinate change or missing evidence RAM could not confirm. `dialog_started`,
+   `battle_started`, `interrupted` and `rejected` are as before. It is never a success on
+   ambiguity and the walk is not retried. The bridge feedback carries the same outcome.
+6. **Events (new types).** `action.direct.requested` (agent request, `offered` says whether the
    generator had the id), `action.direct.resolved` (`accepted`, or `rejected` with reason and
    error code) and `action.direct.outcome` (the verified result). They separate model, validator
    and executor when a run stalls.
