@@ -33,7 +33,9 @@ from pokegent.options.registry import BuildContext
 from pokegent.state.scenes import SceneResult
 
 OBJECTIVE_ID = "reach_dottedhole_sapphire"
-DOTTED_HOLE = (3, 67)
+# ROM truth: SixIsland_DottedHole_1F is map group 1 number 115 (Ruin Valley itself is 3:61).
+# The builder compares the resolved target's map_key against cut_door.DOTTED_HOLE_MAP.
+DOTTED_HOLE = (1, 115)
 
 
 def _resolved() -> ResolvedObjective:
