@@ -443,7 +443,20 @@ class ShopBuilder:
                 f"{item_name} is not stocked at the current mart on map "
                 f"{snapshot.player.map_group}/{snapshot.player.map_num}"
             )
+        # A resolved mart list never repeats an item, but one repeated id would make the whole
+        # frame illegal ("option ids must be unique per frame") and SAFE_PAUSE the run, so keep
+        # the first row of each item and leave the ROM row indices untouched.
+        rows: list[tuple[int, Any]] = []
+        seen_item_ids: set[int] = set()
         for index, offer in enumerate(inventory):
+            if offer.item_id in seen_item_ids:
+                continue
+            seen_item_ids.add(offer.item_id)
+            rows.append((index, offer))
+        # Nothing affordable is a held-up player, not a broken menu: the frame must say which
+        # fact blocked it instead of only offering "choose one item" with no buy option in reach.
+        affordable_rows = 0
+        for index, offer in rows:
             item = self.tables.item(offer.item_id)
             facts = D.item_facts(
                 item,
@@ -452,6 +465,8 @@ class ShopBuilder:
                 need=offer.need,
             )
             facts.update(_bag_slot_facts(snapshot, item.pocket))
+            if facts["money_sufficient"]:
+                affordable_rows += 1
             if objective_item is not None:
                 facts["shop_serves_goal"] = item.item_id == objective_item
             unavailable_reason: str | None = None
@@ -501,6 +516,20 @@ class ShopBuilder:
             )
         )
         selected = E.classify(snapshot).evidence if E.classify(snapshot) else {}
+        summary = "Choose one item from the verified mart inventory."
+        if rows and affordable_rows == 0:
+            priced = [
+                item
+                for item in (self._item(offer.item_id) for _, offer in rows)
+                if item is not None
+            ]
+            if priced:
+                cheapest = min(priced, key=lambda item: item.price)
+                summary = (
+                    f"No mart item here is affordable: the cheapest is {cheapest.name} at "
+                    f"{cheapest.price} and you have {snapshot.player.money}. "
+                    "Only the BACK option can be chosen."
+                )
         return FrameDraft(
             options=tuple(options),
             state_fingerprint=fingerprint(
@@ -511,8 +540,9 @@ class ShopBuilder:
                 bag=_bag_fingerprint(snapshot),
             ),
             context={
-                "summary": "Choose one item from the verified mart inventory.",
+                "summary": summary,
                 "money": snapshot.player.money,
+                "affordable_rows": affordable_rows,
                 **selected,
                 **(
                     {"objective_unmet_reason": objective_unmet_reason}
