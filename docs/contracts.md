@@ -648,3 +648,19 @@ not a match, or the backend cannot supply it. `/screenshot`, ordinary `/frame` p
 `/briefing`, the choice SDK and
 the provider payload are unchanged; text-only clients keep the existing contract. No ROM, save,
 native backend, network or provider dependency is involved.
+
+## 22. v1.12 (additive): event completion is a typed probe
+
+`success_probes` gains `event`: a stable event id plus one saved-state `proof` leaf (`flag`,
+`var`, `var_at_least`, `badge`, `trainer_defeated` or `game_clear`). The tracker evaluates the
+event as the proof fact; an unusable or unknown frame is not success. `any_of` remains OR and the
+outer list remains AND. Validation requires an `event` predicate in the top-level conjunction, or
+in **every** `any_of` child, so no successful alternative can omit the event. A mixed group such
+as `any_of(map_arrival, event(...))` is rejected.
+
+A `reach` `objective_id` that names an event (`clear`, `scene`, `defeat`, `beat`, `rescue`,
+`done` and their inflections) must carry such a predicate. A bare flag, var, badge or trainer
+leaf is ordinary state proof, not event proof. Rationale stays prose and is not promoted to a
+completion claim, so ordinary travel can mention a future scene or defeat; a rationale that says
+"verified" still needs a saved-state fact on every success path. No input, navigation or provider
+policy is added. See [the schema and examples](objective-file.md#event-completion-is-an-explicit-predicate).
