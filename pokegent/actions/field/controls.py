@@ -65,7 +65,7 @@ def withheld_reason(snapshot: Any, scene: Any) -> str | None:
     on it withheld the controls on almost every frame after a field action. Script locks and
     forced movement are covered by ``_free_field_observation``.
     """
-    from pokegent.actions.field.macros import _free_field_observation
+    from pokegent.actions.field.macros import _field_blocker
     from pokegent.pipeline import Observation
 
     state = getattr(snapshot, "map", None)
@@ -81,10 +81,10 @@ def withheld_reason(snapshot: Any, scene: Any) -> str | None:
     if player.moving:
         return "player moving"
     try:
-        free = _free_field_observation(Observation(snapshot, scene))
+        blocker = _field_blocker(Observation(snapshot, scene))
     except Exception as exc:  # unreadable UI evidence withholds the controls (fail closed)
         return f"field state unreadable ({type(exc).__name__})"
-    return None if free else "field not free (script, lock, menu or forced movement)"
+    return None if blocker is None else f"field not free: {blocker}"
 
 
 def controllable(snapshot: Any, scene: Any) -> bool:

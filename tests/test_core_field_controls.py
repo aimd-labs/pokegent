@@ -125,6 +125,46 @@ def test_controls_are_withheld_without_a_controllable_avatar(change, monkeypatch
     assert isinstance(draft.context["controls"]["withheld"], str)
 
 
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("script", "field not free: script running"),
+        ("locked", "field not free: script holds input"),
+        ("forced", "field not free: forced movement"),
+        ("menu", "field not free: start menu open"),
+        ("callback", "field not free: callback CB2_FadeIn"),
+    ],
+)
+def test_a_withheld_control_set_names_the_layer_that_blocks_it(change, reason, monkeypatch):
+    """Live 12.12. Sevault Canyon: after a battle the frame said only "field not free (script,
+    lock, menu or forced movement)", so the player had to guess which layer held the field. The
+    reason must name the RAM layer that fails, without changing when the controls are withheld.
+    """
+    _planner_blind(monkeypatch)
+    snap = _start()
+    ui = snap.ui
+    assert ui is not None
+    if change == "script":
+        script = ui.script.model_copy(update={"running": True, "status_name": "running"})
+        ui = ui.model_copy(update={"script": script})
+    elif change == "locked":
+        script = ui.script.model_copy(update={"controls_locked": True})
+        ui = ui.model_copy(update={"script": script})
+    elif change == "forced":
+        ui = ui.model_copy(update={"field": ui.field.model_copy(update={"forced_movement": True})})
+    elif change == "menu":
+        start = _ui(start=START_MENU, menu_type="start_menu").menu.start_menu
+        ui = ui.model_copy(update={"menu": ui.menu.model_copy(update={"start_menu": start})})
+    else:
+        assert ui.main.callback2 is not None
+        callback = ui.main.callback2.model_copy(update={"name": "CB2_FadeIn"})
+        ui = ui.model_copy(update={"main": ui.main.model_copy(update={"callback2": callback})})
+    snap = snap.model_copy(update={"ui": ui})
+    draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=FREE))
+    assert not any(o.id.startswith("ctl:") for o in draft.options)
+    assert draft.context["controls"] == {"withheld": reason}
+
+
 def _with_player(snap, **update):
     player = snap.map.player.model_copy(update=update)
     return snap.model_copy(update={"map": snap.map.model_copy(update={"player": player})})
