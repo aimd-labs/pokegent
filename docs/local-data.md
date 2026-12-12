@@ -80,7 +80,7 @@ unused by the extractors. Directories, mode bits, timestamps and gzip encoding d
 digest; no Unicode normalization is applied. The pinned tree has 9,857 regular files and digest
 `df2f96d640e48ccf62db35d14519f4efd798773f0e9352965b168a845bea526e`.
 
-The cache manifest is format 4: it includes the exact selected map-index content digest and the
+The cache manifest is format 5: it includes the exact selected map-index content digest and the
 digest of the profile document the decoder read its addresses from, as well as ROM/generator and
 artifact identity. A changed named index, an edited profile (addresses are input, not shipped code)
 or an old cache manifest triggers rebuild.

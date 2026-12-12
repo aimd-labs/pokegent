@@ -42,7 +42,7 @@ def _write_cache(directory: Path) -> None:
         "sha1": _ROM_SHA1,
         "generator_sha256": rc._generator_fingerprint(),
         "map_index_sha256": rc._map_index_digest(),
-        "profile_sha256": rc._profile_fingerprint(),
+        "profile_document_sha256": rc._profile_document_sha256(),
         "artifacts": list(rc.CACHE_FILES),
         "sha256": rc._artifact_digests(directory),
     }
@@ -50,14 +50,14 @@ def _write_cache(directory: Path) -> None:
 
 
 def test_profile_digest_tracks_the_profile_document(profile_copy: Path) -> None:
-    before = rc._profile_fingerprint()
+    before = rc._profile_document_sha256()
     profile_copy.write_text(
         profile_copy.read_text(encoding="utf-8").replace(
             "address: 0x08259754", "address: 0x0825973C"
         ),
         encoding="utf-8",
     )
-    assert rc._profile_fingerprint() != before
+    assert rc._profile_document_sha256() != before
 
 
 def test_a_cache_from_the_previous_profile_is_rejected(profile_copy: Path, tmp_path: Path) -> None:
@@ -82,6 +82,6 @@ def test_a_manifest_without_a_profile_digest_is_rejected(
     _write_cache(cache)
     manifest_path = cache / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    manifest.pop("profile_sha256")
+    manifest.pop("profile_document_sha256")
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     assert rc._valid_cache(cache, _ROM_SHA1) is False

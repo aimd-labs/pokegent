@@ -26,7 +26,7 @@ from pokegent.games.gen3.firered.rom.rom_data import (
 )
 
 CACHE_ENV = "POKEGENT_ROM_DATA_CACHE"
-CACHE_FORMAT_VERSION = 4
+CACHE_FORMAT_VERSION = 5
 CACHE_FILES = (
     "regions.json",
     "regions.PROVENANCE.txt",
@@ -163,7 +163,7 @@ def existing_cache_path(rom: str | os.PathLike[str] | None = None) -> Path | Non
         index_digest = (
             _map_index_digest_for(index_identity) if index_identity is not None else None
         )
-        profile_digest = _profile_fingerprint()
+        profile_digest = _profile_document_sha256()
     except OSError:
         return None
     key = (
@@ -205,7 +205,7 @@ def _generator_fingerprint() -> str:
     return digest.hexdigest()
 
 
-def _profile_fingerprint() -> str:
+def _profile_document_sha256() -> str:
     """Hash the profile document the decoder reads its addresses from (#687).
 
     ``references/rom_profiles.yaml`` is decoder input, not shipped code: a corrected address (the
@@ -213,6 +213,12 @@ def _profile_fingerprint() -> str:
     a single ``.py`` file, so a cache built before the edit must not survive the upgrade. Read on
     every call — the document is small, and any cache here would hide exactly the change it exists
     to detect; ``POKEGENT_ROM_PROFILES`` is honoured through ``default_profiles_path``.
+
+    The document bytes, not a parsed model: this marker only has to answer "is this the same input
+    the cache was built from", and a comment or a re-indent costs a rebuild but never a wrong table.
+    Deliberately not the name ``static_graph_identity`` uses (``profile_sha256``, the canonical
+    digest of the parsed profile object) — same idea, different object, so a shared name would
+    invite a shared value.
     """
     return hashlib.sha256(default_profiles_path().read_bytes()).hexdigest()
 
@@ -226,7 +232,7 @@ def _valid_cache(directory: Path, sha1: str) -> bool:
             return False
         if manifest.get("generator_sha256") != _generator_fingerprint():
             return False
-        if manifest.get("profile_sha256") != _profile_fingerprint():
+        if manifest.get("profile_document_sha256") != _profile_document_sha256():
             return False
         if ('map_index_sha256' not in manifest
                 or manifest['map_index_sha256'] != _map_index_digest()):
@@ -477,7 +483,7 @@ def _build_unlocked(
         manifest = {
             "format_version": CACHE_FORMAT_VERSION,
             "generator_sha256": _generator_fingerprint(),
-            "profile_sha256": _profile_fingerprint(),
+            "profile_document_sha256": _profile_document_sha256(),
             "map_index_sha256": _map_index_digest(),
             "sha1": sha1,
             "profile": profile.profile_id,

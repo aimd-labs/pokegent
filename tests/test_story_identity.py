@@ -24,7 +24,7 @@ def identities(setup_inputs, monkeypatch):
     monkeypatch.setattr(identity, 'TREE_SHA256', profile.tree_sha256)
     monkeypatch.setattr(identity, 'load_profiles', lambda: profile.profiles)
     monkeypatch.setattr(rom_cache, '_generator_fingerprint', lambda: 'invented-generator')
-    monkeypatch.setattr(rom_cache, '_profile_fingerprint', lambda: 'invented-profile')
+    monkeypatch.setattr(rom_cache, '_profile_document_sha256', lambda: 'invented-profile-document')
     sha1 = hashlib.sha1(rom.read_bytes()).hexdigest()
     target = cache / sha1
     target.mkdir()
@@ -32,7 +32,8 @@ def identities(setup_inputs, monkeypatch):
         (target / name).write_text('invented cache data')
     index_hash = rom_cache._map_index_digest()
     manifest = dict(sha1=sha1, format_version=rom_cache.CACHE_FORMAT_VERSION,
-                    generator_sha256='invented-generator', profile_sha256='invented-profile',
+                    generator_sha256='invented-generator',
+                    profile_document_sha256='invented-profile-document',
                     artifacts=list(rom_cache.CACHE_FILES),
                     sha256=rom_cache._artifact_digests(target), map_index_sha256=index_hash)
     (target / 'manifest.json').write_text(json.dumps(manifest))
