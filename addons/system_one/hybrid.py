@@ -9,7 +9,6 @@ from typing import Any
 
 from pokegent.actions._exec.models import ActionStatus
 from pokegent.events import EventSink, EventType
-from pokegent.frozen import freeze
 from pokegent.options.models import (
     OBJECTIVE_RELATION_NOT_SERVING,
     AgentHandoffTimeout,
@@ -155,18 +154,16 @@ def _irreversible(option: Option) -> bool:
 
 
 def _planner_frame(frame: DecisionFrame) -> DecisionFrame:
-    """The frame System One sees: the planner's options, without core controls (#673).
+    """The frame System One decides on: planner options alongside the core controls.
 
-    Core controls are for the agent. Hiding them keeps the System One prompt and behaviour
-    unchanged; a frame that offers nothing else escalates to the agent instead.
+    Core controls (#673) are the always-available walking/press/field-move verbs and
+    they persist in the served frame even when the served navigation resolved a route.
+    The Icefall Cave 1F regression: after one ``ctl:walk`` the resolved exit-warp nav
+    stripped ``ctl:*`` and ``context.controls`` from every later frame, stranding the
+    player. A frame that offers only controls still escalates to the agent in
+    :meth:`HybridDecider.decide`, so hiding nothing here never rusts System One.
     """
-    if not any(option.facts.get("core_control") is True for option in frame.options):
-        return frame
-    context = {key: value for key, value in frame.context.items() if key != "controls"}
-    return frame.model_copy(update={
-        "options": tuple(o for o in frame.options if o.facts.get("core_control") is not True),
-        "context": freeze(context),
-    })  # fmt: skip
+    return frame
 
 
 def _route_step_choice(result: ChoiceResult, step: Option) -> ChoiceResult:
@@ -338,7 +335,12 @@ class HybridDecider:
         system_result: ChoiceResult | None = None
         system_error: Exception | None = None
         planner_frame = _planner_frame(frame)
-        no_planner_option = not planner_frame.chooseable()
+        # A controls-only frame must still escalate: the always-available walking verbs
+        # are not a decision the model owes us, so chooseable planner options are judged
+        # excluding the core controls (#673).
+        no_planner_option = not any(
+            o.facts.get("core_control") is not True for o in planner_frame.chooseable()
+        )
         try:
             if not force_agent and not no_planner_option:
                 system_result = self.system1.decide(planner_frame)
