@@ -335,7 +335,9 @@ def executor_specs(macros: Any) -> list[ExecutorSpec]:
         ExecutorSpec(
             WALK, ExecutionKind.MACRO, walk,
             args={"direction": Arg(str, choices=DIRECTIONS),
-                  "steps": Arg(int, choices=WALK_STEPS)},
+                  # Offered walks use WALK_STEPS; a free-mode press may ask for any count
+                  # within the same bound (#690).
+                  "steps": Arg(int, min=1, max=MAX_WALK_STEPS)},
             allowed_scenes=walk_allowed,
             max_inputs=MAX_WALK_STEPS + 1, max_frames=MAX_WALK_STEPS * 90 + 60,
             settle_frames=300, settle_wall_s=20.0,

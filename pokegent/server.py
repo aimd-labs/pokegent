@@ -46,6 +46,23 @@ _CAPTURE_IDENTITY_KEY = "_capture_identity"
 #: A consumer may attach an already bound image to this pending frame.
 _CAPTURE_EVIDENCE_KEY = "_capture_evidence"
 _DEFAULT_WAIT = object()
+#: Served with every frame in free mode (#690): the agent may answer with ``press`` instead of
+#: an ``option_id``. Legality is decided from fresh game state when the input would be sent.
+_FREE_ACTIONS = {
+    "press": {
+        "body": {"frame_id": "<frame id>", "press": {"direction": "left", "duration": 1}},
+        "directions": ["up", "down", "left", "right"],
+        "duration_tiles": [1, 8],
+        "outcomes": [
+            "moved", "blocked", "dialog_started", "battle_started", "map_changed",
+            "interrupted", "rejected", "unverified",
+        ],
+        "note": (
+            "Walks in the free overworld only. It stops early when blocked or when a dialog, "
+            "battle or map change starts, and the next frame reports what happened."
+        ),
+    },
+}  # fmt: skip
 
 
 def _capture_identity(frame: DecisionFrame) -> dict[str, Any]:
@@ -231,7 +248,13 @@ class ExternalDecider:
         frame_wait_timeout: float = 30.0,
         *,
         autoplay: str = "off",
+        free_actions: bool = False,
     ) -> None:
+        if not isinstance(free_actions, bool):
+            raise ValueError("free_actions must be a boolean")
+        #: Free mode (#690): the agent may also answer ``press(direction, duration)``.
+        self.free_actions = free_actions
+        self._direct_request: dict[str, Any] | None = None
         if not 19700 <= port <= 19799:
             raise ValueError("external port must be within 19700-19799")
         if timeout <= 0:
@@ -597,6 +620,8 @@ class ExternalDecider:
                 # the served frame and never of the provider payload.
                 _CAPTURE_IDENTITY_KEY: dict(self._capture_identity),
             }
+            if self.free_actions:
+                served_frame["free_actions"] = _FREE_ACTIONS
             if frame.all_options:
                 all_frame = frame.model_copy(
                     update={
@@ -651,6 +676,7 @@ class ExternalDecider:
             self._interrupt_requested.clear()
             self._macro_running = False
             self._choice = None
+            self._direct_request = None
             self._stale_decision = False
             self._outcome = None
             self._status = "waiting_for_choice"
@@ -1107,6 +1133,8 @@ class ExternalDecider:
             logging.getLogger(__name__).debug("agent request observer failed", exc_info=True)
 
     def choose(self, body: Any) -> dict[str, Any]:
+        if isinstance(body, dict) and "press" in body:
+            return self._choose_press(body)
         if (
             not isinstance(body, dict)
             or not isinstance(body.get("frame_id"), str)
@@ -1125,6 +1153,7 @@ class ExternalDecider:
             if body["option_id"] not in allowed:
                 raise ValueError("option_id is not in the current frame")
             self._choice = body["option_id"]
+            self._direct_request = None
             self._condition.notify_all()
             return {
                 "accepted": True,
@@ -1132,6 +1161,51 @@ class ExternalDecider:
                 "option_id": body["option_id"],
                 "status": "queued",
             }
+
+    def _choose_press(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Queue a free-mode ``press(direction, duration)`` without a candidate id (#690).
+
+        Only the request shape is checked here. Whether the input is legal now is decided by
+        the runner's executor against fresh RAM, and its outcome comes back as feedback.
+        """
+        from pokegent.actions.field import direct
+
+        if not self.free_actions:
+            raise ValueError("press requires free mode (external.free_actions: true)")
+        if not isinstance(body.get("frame_id"), str) or "option_id" in body:
+            raise ValueError("press requires frame_id and no option_id")
+        extra = sorted(set(body) - {"frame_id", "press"})
+        if extra:
+            raise ValueError(f"press has unknown fields: {extra}")
+        try:
+            direction, duration = direct.parse_press(body["press"])
+        except direct.PressRequestError as exc:
+            raise ValueError(str(exc)) from None
+        with self._condition:
+            if self._frame is None or body["frame_id"] != self._frame["frame_id"]:
+                raise LookupError("stale frame")
+            if self._decision_valid is not None and not self._decision_valid():
+                self._stale_decision = True
+                self._condition.notify_all()
+                raise LookupError("stale frame: observable state changed")
+            option_id = direct.option_id(direction, duration)
+            self._choice = option_id
+            self._direct_request = {"action": "press", "direction": direction,
+                                    "duration": duration}  # fmt: skip
+            self._condition.notify_all()
+            return {
+                "accepted": True,
+                "frame_id": body["frame_id"],
+                "option_id": option_id,
+                "action": "press",
+                "status": "queued",
+            }
+
+    def take_direct_request(self) -> dict[str, Any] | None:
+        """The free-mode request paired with the latest accepted choice, consumed once."""
+        with self._condition:
+            request, self._direct_request = self._direct_request, None
+            return request
 
     def record_action_result(
         self, _frame: DecisionFrame, result: Any, *, decided_by: str | None = None
@@ -1153,6 +1227,11 @@ class ExternalDecider:
                     "applied": status == "applied",
                     "verified": result.verified_outcome,
                     "reason": result.reason,
+                    **(
+                        {"movement_outcome": result.movement_outcome}
+                        if getattr(result, "movement_outcome", None)
+                        else {}
+                    ),
                     "agent_choice": self._agent_choice_pending,
                     "decided_by": decided_by
                     or (pending or {}).get("decided_by")

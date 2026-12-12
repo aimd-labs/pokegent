@@ -241,6 +241,8 @@ class Executor:
         self._credits_waited = 0
         self.frames_advanced = 0  # total frames this executor ran (inputs + waits + settles)
         self.last_emulator_frame: int | None = None
+        #: The final observation of the most recent run (read-only evidence, no extra input).
+        self.last_observation: Observation | None = None
         if perceiver is not None:
             self.bind_perceiver(perceiver)
 
@@ -479,6 +481,9 @@ class Executor:
         before_hash = fresh.snapshot.state_hash if readable(fresh.snapshot, fresh.scene) else None
         self.last_emulator_frame = fresh.snapshot.emulator_frame
         base["before_hash"] = before_hash
+        from pokegent.actions.field import direct
+
+        is_direct = direct.is_direct(option)
         rejection = self._revalidate(frame, option_id, fresh)
         if rejection is not None:
             code, reason = rejection
@@ -487,7 +492,10 @@ class Executor:
                     and evidence_endgame.null_save_reset(fresh.snapshot)):
                 # No input: the runner's bounded credits recovery owns the next perception.
                 code, reason = ErrorCode.E_SCENE_CHANGED, "post-credits reset started"
-            return ActionResult.rejected(code, reason, **base)
+            rejected = ActionResult.rejected(code, reason, **base)
+            if is_direct:
+                rejected = rejected.model_copy(update={"movement_outcome": direct.REJECTED})
+            return rejected
 
         ctx = StepContext(
             option=option,
@@ -500,7 +508,14 @@ class Executor:
         if lifecycle and self._macro_started is not None:
             self._macro_started()
         try:
-            return self._run(spec, verifier, ctx, base)
+            self.last_observation = None
+            ran = self._run(spec, verifier, ctx, base)
+            if is_direct:
+                outcome = direct.classify(
+                    Observation(fresh.snapshot, fresh.scene), self.last_observation, ran
+                )
+                ran = ran.model_copy(update={"movement_outcome": outcome})
+            return ran
         finally:
             if lifecycle and self._macro_finished is not None:
                 self._macro_finished()
@@ -531,6 +546,18 @@ class Executor:
         if fresh.frame.state_fingerprint != frame.state_fingerprint:
             return ErrorCode.E_FINGERPRINT_CHANGED, "decision-relevant state changed"
         now = fresh.frame.get(option_id)
+        from pokegent.actions.field import direct
+
+        if direct.is_direct(frame.get(option_id)):
+            # A free-mode press has no builder candidate to compare against (#690): fresh RAM
+            # decides, with the same controllability evidence as the offered walk controls. A
+            # builder verdict that the same id is not chooseable still wins.
+            reason = direct.refusal(fresh.snapshot, fresh.scene)
+            if reason is not None:
+                return ErrorCode.E_NOT_CHOOSEABLE, f"direct press refused: {reason}"
+            if now is not None and not now.chooseable:
+                return ErrorCode.E_NOT_CHOOSEABLE, f"option is {now.legality.value} now"
+            return None
         if now is None or option_id not in fresh.frame.all_chooseable_ids():
             if now is not None and now.legality in (
                 Legality.UNAVAILABLE,
@@ -582,6 +609,7 @@ class Executor:
         is_grass = isinstance(target_facts, Mapping) and target_facts.get("kind") == "grass"
 
         def result(**kw: Any) -> ActionResult:
+            self.last_observation = last_obs
             if last_obs is not None:
                 self.last_emulator_frame = last_obs.snapshot.emulator_frame
             after = (

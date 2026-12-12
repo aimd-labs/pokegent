@@ -100,6 +100,12 @@ class EventType(str, Enum):
     BATTLE_LOST = "battle.lost"
     BATTLE_FLED = "battle.fled"
     BATTLE_CAUGHT = "battle.caught"
+    #: Free-mode direct action (#690), logged in three stages so a stall can be attributed to
+    #: the model (requested), the validator (resolved: accepted/rejected with reason) or the
+    #: executor (outcome: the RAM-verified movement result).
+    DIRECT_ACTION_REQUESTED = "action.direct.requested"
+    DIRECT_ACTION_RESOLVED = "action.direct.resolved"
+    DIRECT_ACTION_OUTCOME = "action.direct.outcome"
 
 
 def battle_raw_details(block: BattleBlock, snapshot_seq: int) -> dict[str, Any]:
