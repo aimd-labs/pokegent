@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 
 from pokegent.capture_evidence import MATCH, UNAVAILABLE, Evidence, bind_evidence, capture_pair
 from pokegent.dashboard.stream.frames import FrameHub
+from pokegent.options.compact import legend_for, served_compact
 from pokegent.options.diagnostics import served_diagnostics
 from pokegent.options.models import (
     OBJECTIVE_RELATION_NOT_SERVING,
@@ -23,6 +24,7 @@ from pokegent.options.models import (
     ChoiceResult,
     DeciderTimeout,
     DecisionFrame,
+    RejectedChoiceLimit,
     StaleDecision,
     assert_payload_clean,
     sanitize_internal_text,
@@ -41,11 +43,145 @@ FILTERED_REASONS = frozenset(
 NO_EFFECT_HIDDEN_PREFIX = "hidden: repeated with no effect "
 BLOCKED_DIALOG_PREFIX = "blocked by the same dialog "
 _SERVED_DIAGNOSTICS_KEY = "_served_diagnostics"
+#: Private opt-in projection of the served options (`detail=compact`); never part of the default.
+_SERVED_COMPACT_KEY = "_served_compact"
+#: `/frame?detail=` values. `full` is the default and keeps the payload byte-identical.
+DETAIL_FULL = "full"
+DETAIL_COMPACT = "compact"
+DETAIL_VALUES = (DETAIL_FULL, DETAIL_COMPACT)
+#: `/frame?when=` values. `any` is the default and keeps today's behaviour: the newest frame,
+#: whatever scene it carries. `steady` holds a poll through the scenes that are on purpose
+#: undecidable, so a consumer that waits for input is not handed a mid-warp/mid-script frame.
+WHEN_ANY = "any"
+WHEN_STEADY = "steady"
+WHEN_VALUES = (WHEN_ANY, WHEN_STEADY)
+#: Scenes the reader reports while the game is between maps or inside a script: the world is not
+#: ours to act in, so `when=steady` keeps waiting instead of returning them (see field/evidence).
+STEADY_HOLD_SCENES = frozenset(
+    {
+        "field.map_transition",
+        "field.scripted_movement",
+        "field.trainer_vision",
+        "field.moving",
+        "field.turning",
+    }
+)
 #: Private, never-served identity used to bind optional image evidence to one decision (#619).
 _CAPTURE_IDENTITY_KEY = "_capture_identity"
 #: A consumer may attach an already bound image to this pending frame.
 _CAPTURE_EVIDENCE_KEY = "_capture_evidence"
 _DEFAULT_WAIT = object()
+#: Identical not-in-frame submissions allowed before the bridge stops serving retries. Each is
+#: rejected without input; the bound only prevents an external decider from churning one stale
+#: id forever (issues #629, #664).
+REPEATED_REJECTED_CHOICE_LIMIT = 3
+
+
+class IntentRefused(ValueError):
+    """One served frame already admitted a different intent (#690 review).
+
+    Refused before any state change or input. The HTTP layer reports it as 409 with the intent
+    that already owns the frame, so the agent can tell a conflict from a malformed request and
+    reconcile against the decision of record instead of guessing.
+    """
+
+    code = "E_NOT_CHOOSEABLE"
+
+    def __init__(self, message: str, intent: Mapping[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.intent = dict(intent or {})
+
+
+def _intent_refused_response(exc: IntentRefused) -> tuple[int, dict[str, Any]]:
+    """A second intent on a served frame is a conflict, not a shape error.
+
+    ``409`` plus the intent that already owns the frame lets the agent reconcile with the
+    decision of record instead of treating the refusal as a malformed request.
+    """
+    return 409, {
+        "error": "decision already accepted",
+        "detail": str(exc),
+        "code": exc.code,
+        "accepted": False,
+        "accepted_intent": exc.intent,
+    }
+
+
+#: Served with every frame in free mode (#690): the agent may answer with ``press`` instead of
+#: an ``option_id``. Legality is decided from fresh game state when the input would be sent.
+_FREE_ACTIONS = {
+    "press": {
+        "body": {
+            "frame_id": "<frame id>",
+            "press": {"direction": "left", "duration": 1},
+            "evidence": "text",
+        },
+        "directions": ["up", "down", "left", "right"],
+        "duration_tiles": [1, 8],
+        "evidence_modes": {
+            "text": "no capture; RAM legality only, no view of the served frame",
+            "vision": "the capture identity the press was read from; refused if it "
+            "is not the served decision's or carries no usable capture",
+        },
+        "outcomes": [
+            "moved", "blocked", "dialog_started", "battle_started", "map_changed",
+            "interrupted", "transition", "failed", "rejected", "unverified",
+        ],  # fmt: skip
+        "note": (
+            "Walks in the free overworld only. It stops early when blocked or when a dialog, "
+            "battle or map change starts, and the next frame reports what happened. The evidence "
+            "mode is explicit: text proves RAM legality only, vision additionally proves the "
+            "press was read from the served frame."
+        ),
+    },
+}  # fmt: skip
+
+#: What each accepted evidence mode actually proves, echoed in the press ack (#690 review).
+_PRESS_PROVES = {
+    "bound": "the served frame for this decision, re-checked against the live capture",
+    "text_only": "server RAM legality only; no view of the served frame is part of this decision",
+}  # fmt: skip
+
+_PRESS_EVIDENCE_MODES = frozenset({"vision", "text"})
+_CAPTURE_CLAIM_FIELDS = ("decision_id", "snapshot_seq", "restore_epoch")
+
+
+def _press_evidence(body: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The evidence mode a press asked for, with the capture identity it claims it acted on.
+
+    The mode is explicit so the server never downgrades a vision press to a text one behind the
+    agent's back: ``vision`` has to name the observation it read, ``text`` has to carry none.
+    Raises ``ValueError`` before anything is queued.
+    """
+    mode = body.get("evidence")
+    if not isinstance(mode, str) or mode not in _PRESS_EVIDENCE_MODES:
+        raise ValueError("press requires an explicit evidence field: vision or text")
+    capture = body.get("capture")
+    if mode == "text":
+        if "capture" in body:
+            raise ValueError("press refused: text evidence must not carry a capture")
+        return mode, {}
+    if not isinstance(capture, Mapping):
+        raise ValueError(
+            "press refused: vision evidence requires the capture identity the press was read from"
+        )
+    extra = sorted(set(capture) - set(_CAPTURE_CLAIM_FIELDS))
+    if extra:
+        raise ValueError(f"press capture has unknown fields: {extra}")
+    claim = {name: capture.get(name) for name in _CAPTURE_CLAIM_FIELDS}
+    if not isinstance(claim["decision_id"], str) or not claim["decision_id"]:
+        raise ValueError("press refused: capture needs decision_id, snapshot_seq, restore_epoch")
+    missing = [name for name in _CAPTURE_CLAIM_FIELDS if name not in capture]
+    if missing:
+        raise ValueError("press refused: capture needs decision_id, snapshot_seq, restore_epoch")
+    for name in ("snapshot_seq", "restore_epoch"):
+        value = claim[name]
+        # ``null`` is the frame saying it served no boundary at all; that is a served-capture
+        # problem, refused below with a message that blames the frame, not the client. A JSON
+        # number that is not an integer (a float, a string, a bool) is the client lying.
+        if value is not None and type(value) is not int:
+            raise ValueError(f"press refused: capture {name} must be an integer")
+    return mode, claim
 
 
 def _capture_identity(frame: DecisionFrame) -> dict[str, Any]:
@@ -116,7 +252,6 @@ MAX_OBJECTIVE_BODY = 16 * 1024
 BODY_READ_TIMEOUT = 5.0
 
 
-
 HANDOFF_SCHEMA = "handoff/1"
 HANDOFF_OPTION_SCOPE = "selectable_union"
 
@@ -183,6 +318,31 @@ def _json_bytes(value: Any) -> bytes:
     return (json.dumps(value, sort_keys=True) + "\n").encode("utf-8")
 
 
+def _serve_compact(result: dict[str, Any], compact: Mapping[str, Any]) -> None:
+    """Replace a served frame's criterion prose with its compact rows, in place.
+
+    Option ids are copied verbatim so ``/choose`` keeps reading the same identity, and the
+    ``filtered_reason`` of an extended row is carried over from the full row it replaces. The
+    legend is rebuilt from the rows this response actually serves.
+    """
+    rows = [dict(item) for item in compact.get("options", ())]
+    reasons = {
+        str(item.get("id")): item.get("filtered_reason")
+        for item in result.get("all_options") or ()
+        if isinstance(item, Mapping)
+    }
+    result["options"] = rows
+    all_rows: list[dict[str, Any]] = []
+    if "all_options" in result:
+        all_rows = [
+            {**dict(item), "filtered_reason": reasons.get(str(item.get("id")))}
+            for item in compact.get("all_options", ())
+        ]
+        result["all_options"] = all_rows
+    result["legend"] = legend_for([*rows, *all_rows])
+    result["detail"] = DETAIL_COMPACT
+
+
 _DROP_FIELD = object()
 
 
@@ -231,7 +391,13 @@ class ExternalDecider:
         frame_wait_timeout: float = 30.0,
         *,
         autoplay: str = "off",
+        free_actions: bool = False,
     ) -> None:
+        if not isinstance(free_actions, bool):
+            raise ValueError("free_actions must be a boolean")
+        #: Free mode (#690): the agent may also answer ``press(direction, duration)``.
+        self.free_actions = free_actions
+        self._direct_request: dict[str, Any] | None = None
         if not 19700 <= port <= 19799:
             raise ValueError("external port must be within 19700-19799")
         if timeout <= 0:
@@ -246,6 +412,8 @@ class ExternalDecider:
         self._condition = threading.Condition()
         self._frame: dict[str, Any] | None = None
         self._choice: str | None = None
+        #: The one intent this served frame already admitted (#690 review).
+        self._accepted_intent: dict[str, Any] | None = None
         self._decided_frame: DecisionFrame | None = None
         self._outcome: dict[str, Any] | None = None
         self._feedback: list[dict[str, Any]] | None = None
@@ -273,6 +441,9 @@ class ExternalDecider:
         self._pending_frame_refresh: Any = None
         self._decision_valid: Any = None
         self._stale_decision = False
+        self._choice_rejection: RejectedChoiceLimit | None = None
+        self._rejected_choice_option: str | None = None
+        self._rejected_choice_repeats = 0
         self._agent_request_observer: Any = None
         self._planning_lock = threading.RLock()
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -411,10 +582,13 @@ class ExternalDecider:
                     identity = pending.get(_CAPTURE_IDENTITY_KEY) or {}
                     if asked is not None and asked != identity.get("decision_id"):
                         # The decision moved on (a new snapshot or objective): its image is stale.
-                        self._send(409, {
-                            "error": "decision_superseded",
-                            "pending_decision_id": identity.get("decision_id"),
-                        })
+                        self._send(
+                            409,
+                            {
+                                "error": "decision_superseded",
+                                "pending_decision_id": identity.get("decision_id"),
+                            },
+                        )
                         return
                     try:
                         code, body, content_type = owner.capture_response(
@@ -432,6 +606,8 @@ class ExternalDecider:
                 if parsed.path == "/frame":
                     query = parse_qs(parsed.query)
                     raw_wait = query.get("wait", [None])[0]
+                    raw_detail = query.get("detail", [DETAIL_FULL])[0]
+                    raw_when = query.get("when", [WHEN_ANY])[0]
                     try:
                         wait = None if raw_wait is None else float(raw_wait)
                     except (TypeError, ValueError):
@@ -440,11 +616,19 @@ class ExternalDecider:
                     if wait is not None and not 0 <= wait <= 30:
                         self._send(400, {"error": "wait must be a number between 0 and 30"})
                         return
+                    if raw_detail not in DETAIL_VALUES:
+                        self._send(400, {"error": "detail must be 'full' or 'compact'"})
+                        return
+                    if raw_when not in WHEN_VALUES:
+                        self._send(400, {"error": "when must be 'any' or 'steady'"})
+                        return
                     self._send(
                         *owner.frame_response(
                             all_options=query.get("all") == ["1"],
                             diagnostics=query.get("diagnostics") == ["1"],
+                            detail=raw_detail,
                             wait_timeout=wait,
+                            when=raw_when,
                         )
                     )
                     return
@@ -522,6 +706,9 @@ class ExternalDecider:
                     length = int(self.headers.get("Content-Length", "0"))
                     body = json.loads(self.rfile.read(length))
                     result = owner.choose(body)
+                except IntentRefused as exc:
+                    self._send(*_intent_refused_response(exc))
+                    return
                 except ValueError as exc:
                     self._send(400, {"error": str(exc)})
                     return
@@ -593,10 +780,13 @@ class ExternalDecider:
                 "options": options,
                 "feedback": self._feedback,
                 _SERVED_DIAGNOSTICS_KEY: served_diagnostics(frame),
+                _SERVED_COMPACT_KEY: served_compact(frame),
                 # Private identity for the optional bound-capture endpoint (#619): never part of
                 # the served frame and never of the provider payload.
                 _CAPTURE_IDENTITY_KEY: dict(self._capture_identity),
             }
+            if self.free_actions:
+                served_frame["free_actions"] = _FREE_ACTIONS
             if frame.all_options:
                 all_frame = frame.model_copy(
                     update={
@@ -651,7 +841,12 @@ class ExternalDecider:
             self._interrupt_requested.clear()
             self._macro_running = False
             self._choice = None
+            self._direct_request = None
+            self._accepted_intent = None
             self._stale_decision = False
+            self._choice_rejection = None
+            self._rejected_choice_option = None
+            self._rejected_choice_repeats = 0
             self._outcome = None
             self._status = "waiting_for_choice"
             self._interruptible_wait = interruptible_wait
@@ -664,6 +859,14 @@ class ExternalDecider:
                 finally:
                     self._condition.acquire()
             while self._choice is None:
+                if self._choice_rejection is not None:
+                    rejection = self._choice_rejection
+                    self._choice_rejection = None
+                    self._frame = None
+                    self._status = "running"
+                    self._interruptible_wait = False
+                    self._condition.notify_all()
+                    raise rejection
                 if self._stale_decision or (
                     self._decision_valid is not None and not self._decision_valid()
                 ):
@@ -761,6 +964,7 @@ class ExternalDecider:
                             for option_id, criterion in updated_payload["criteria"].items()
                         ]
                         self._frame[_SERVED_DIAGNOSTICS_KEY] = served_diagnostics(frame)
+                        self._frame[_SERVED_COMPACT_KEY] = served_compact(frame)
                         if updated_all_options is None:
                             self._frame.pop("all_options", None)
                         else:
@@ -815,9 +1019,14 @@ class ExternalDecider:
         with self._condition:
             if self._choice is not None:
                 outcome = {
-                    "option_id": self._choice, "status": "stale", "outcome": "stale",
-                    "applied": False, "verified": False, "agent_choice": True,
-                    "decided_by": "agent", "reason": "state changed before input",
+                    "option_id": self._choice,
+                    "status": "stale",
+                    "outcome": "stale",
+                    "applied": False,
+                    "verified": False,
+                    "agent_choice": True,
+                    "decided_by": "agent",
+                    "reason": "state changed before input",
                 }
                 self._outcome = outcome
                 self._actions_since_decision.append(outcome)
@@ -864,7 +1073,11 @@ class ExternalDecider:
                 self._objective_store.current() if self._objective_store is not None else None
             )
             briefing = build_briefing(
-                snapshot, tables=tables, world=world, objective=objective, events=events,
+                snapshot,
+                tables=tables,
+                world=world,
+                objective=objective,
+                events=events,
                 trim=False,
                 story_facts=frame.context.get("story_facts") if frame is not None else None,
             )
@@ -957,10 +1170,14 @@ class ExternalDecider:
 
     def _capture_superseded(self) -> tuple[int, dict[str, Any], str]:
         current = self._capture_identity if self._frame is not None else None
-        return 409, {
-            "error": "decision_superseded",
-            "pending_decision_id": current.get("decision_id") if current else None,
-        }, "application/json"
+        return (
+            409,
+            {
+                "error": "decision_superseded",
+                "pending_decision_id": current.get("decision_id") if current else None,
+            },
+            "application/json",
+        )
 
     def capture_response(
         self,
@@ -1026,26 +1243,49 @@ class ExternalDecider:
         *,
         all_options: bool = False,
         diagnostics: bool = False,
+        detail: str = DETAIL_FULL,
         wait_timeout: float | None = None,
+        when: str = WHEN_ANY,
     ) -> tuple[int, dict[str, Any]]:
-        """Return the current frame, long-polling across perception transitions."""
+        """Return the current frame, long-polling across perception transitions.
+
+        ``detail="compact"`` replaces the per-option criterion prose with
+        ``{id, label, cost_steps, flags}`` plus one legend line per flag used; option ids are
+        unchanged, so `/choose` reads exactly the same ids. The default stays byte-identical.
+
+        ``when="steady"`` keeps the poll open while the served scene is one the reader reports
+        for "not our turn" (map load, scripted movement, the avatar mid-step): the reply is then
+        the same empty-poller body a timeout already returns, never a frame with no options.
+        """
         with self._condition:
             timeout = self.frame_wait_timeout if wait_timeout is None else wait_timeout
             deadline = time.monotonic() + timeout
-            while self._frame is None and self._status not in {"safe_pause", "stopped"}:
+
+            def settled() -> bool:
+                frame = self._frame
+                if frame is None:
+                    return False
+                if when != WHEN_STEADY:
+                    return True
+                return str(frame.get("scene") or "") not in STEADY_HOLD_SCENES
+
+            while not settled() and self._status not in {"safe_pause", "stopped"}:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
                 self._condition.wait(remaining)
-            if self._frame is not None:
+            if self._frame is not None and settled():
                 result = dict(self._frame)
                 diagnostic_rows = result.pop(_SERVED_DIAGNOSTICS_KEY, None)
+                compact_rows = result.pop(_SERVED_COMPACT_KEY, None)
                 if not all_options:
                     result.pop("all_options", None)
                 else:
                     result.setdefault("all_options", [])
                 if diagnostics:
                     result["diagnostics"] = diagnostic_rows or {"total": 0, "items": []}
+                if detail == DETAIL_COMPACT:
+                    _serve_compact(result, compact_rows or {})
                 status_result = (200, result)
             else:
                 status = self._status
@@ -1107,6 +1347,8 @@ class ExternalDecider:
             logging.getLogger(__name__).debug("agent request observer failed", exc_info=True)
 
     def choose(self, body: Any) -> dict[str, Any]:
+        if isinstance(body, dict) and "press" in body:
+            return self._choose_press(body)
         if (
             not isinstance(body, dict)
             or not isinstance(body.get("frame_id"), str)
@@ -1114,6 +1356,11 @@ class ExternalDecider:
         ):
             raise ValueError("choose requires frame_id and option_id")
         with self._condition:
+            # The admitted intent is replayed before the frame is judged current, for the same
+            # reason as ``press``: an identical retry of queued input is not a new intent.
+            replay = self._admit_one_intent(body, kind="choose", option_id=body["option_id"])
+            if replay is not None:
+                return replay  # idempotent retry: the same intent, no second input
             if self._frame is None or body["frame_id"] != self._frame["frame_id"]:
                 raise LookupError("stale frame")
             if self._decision_valid is not None and not self._decision_valid():
@@ -1123,15 +1370,184 @@ class ExternalDecider:
             allowed = {option["id"] for option in self._frame["options"]}
             allowed.update(option["id"] for option in self._frame.get("all_options", ()))
             if body["option_id"] not in allowed:
+                if body["option_id"] == self._rejected_choice_option:
+                    self._rejected_choice_repeats += 1
+                else:
+                    self._rejected_choice_option = body["option_id"]
+                    self._rejected_choice_repeats = 1
+                if self._rejected_choice_repeats >= REPEATED_REJECTED_CHOICE_LIMIT:
+                    # Wake the waiting decision with a typed failure. The HTTP response stays a
+                    # fail-closed rejection (no input), but the runner no longer blocks forever
+                    # on an unchanged stale id.
+                    self._choice_rejection = RejectedChoiceLimit(
+                        body["option_id"], self._rejected_choice_repeats
+                    )
+                    self._condition.notify_all()
                 raise ValueError("option_id is not in the current frame")
+            self._rejected_choice_option = None
+            self._rejected_choice_repeats = 0
             self._choice = body["option_id"]
-            self._condition.notify_all()
-            return {
+            self._direct_request = None
+            ack = {
                 "accepted": True,
                 "frame_id": body["frame_id"],
                 "option_id": body["option_id"],
                 "status": "queued",
             }
+            self._record_intent(
+                body["frame_id"], kind="choose", option_id=body["option_id"], ack=ack
+            )
+            self._condition.notify_all()
+            return ack
+
+    def _admit_one_intent(
+        self, body: Mapping[str, Any], *, kind: str, option_id: str, request: Any = None
+    ) -> dict[str, Any] | None:
+        """One accepted intent per served frame (#690 review).
+
+        The frame token is single-consumption: the first accepted action owns it until the
+        runner consumes the choice, so a competing ``choose``/``press`` cannot overwrite it and
+        the correlated outcome stays attributable. An identical retry replays the same
+        acknowledgement without a second admission; anything else is refused before any state
+        changes. Caller holds ``self._condition``.
+        """
+        accepted = getattr(self, "_accepted_intent", None)
+        if accepted is None or accepted["frame_id"] != body["frame_id"]:
+            return None
+        if (
+            accepted["kind"] == kind
+            and accepted["option_id"] == option_id
+            and accepted["request"] == request
+        ):
+            return dict(accepted["ack"])
+        raise IntentRefused(
+            "an action was already accepted for this frame; one intent per frame is admitted",
+            {
+                "frame_id": accepted["frame_id"],
+                "action": accepted["kind"],
+                "option_id": accepted["option_id"],
+            },
+        )
+
+    def _record_intent(
+        self,
+        frame_id: str,
+        *,
+        kind: str,
+        option_id: str,
+        ack: Mapping[str, Any],
+        request: Any = None,
+    ) -> None:
+        self._accepted_intent = {
+            "frame_id": frame_id,
+            "kind": kind,
+            "option_id": option_id,
+            "request": request,
+            "ack": dict(ack),
+        }
+
+    def _choose_press(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Queue a free-mode ``press(direction, duration)`` without a candidate id (#690).
+
+        Only the request shape is checked here. Whether the input is legal now is decided by
+        the runner's executor against fresh RAM, and its outcome comes back as feedback.
+        """
+        from pokegent.actions.field import direct
+
+        if not self.free_actions:
+            raise ValueError("press requires free mode (external.free_actions: true)")
+        if not isinstance(body.get("frame_id"), str) or "option_id" in body:
+            raise ValueError("press requires frame_id and no option_id")
+        extra = sorted(set(body) - {"frame_id", "press", "evidence", "capture"})
+        if extra:
+            raise ValueError(f"press has unknown fields: {extra}")
+        try:
+            direction, duration = direct.parse_press(body["press"])
+        except direct.PressRequestError as exc:
+            raise ValueError(str(exc)) from None
+        mode, claim = _press_evidence(body)
+        with self._condition:
+            option_id = direct.option_id(direction, duration)
+            request = {
+                "action": "press",
+                "direction": direction,
+                "duration": duration,
+                # The evidence is part of the identity, not decoration: a text press and a
+                # vision press of the same walk are different intents, and the claim they read
+                # from is what vision asserts. A retry that changes either is a conflict, never
+                # a replay of the acknowledgement the other intent earned.
+                "evidence": mode,
+                "capture": dict(claim) if mode == "vision" else None,
+            }
+            # Currency is checked on the intent that is new, not on the one already admitted:
+            # the record outlives the decision it was served for, so an identical retry still
+            # replays the ack after the runner consumed the press and RAM moved on.
+            replay = self._admit_one_intent(
+                body, kind="press", option_id=option_id, request=request
+            )
+            if replay is not None:
+                return replay  # identical retry: no second input for the same frame
+            if self._frame is None or body["frame_id"] != self._frame["frame_id"]:
+                raise LookupError("stale frame")
+            if self._decision_valid is not None and not self._decision_valid():
+                self._stale_decision = True
+                self._condition.notify_all()
+                raise LookupError("stale frame: observable state changed")
+            # The press is bound to the decision it was served for: a token that outlived its
+            # capture identity, or a capture bound to another decision, is refused before input.
+            identity = self._frame.get(_CAPTURE_IDENTITY_KEY)
+            if not isinstance(identity, Mapping) or identity != self._capture_identity:
+                raise ValueError("press refused: the served frame carries a stale capture identity")
+            evidence = self._frame.get(_CAPTURE_EVIDENCE_KEY)
+            if evidence is not None and not (
+                _evidence_matches_identity(evidence, identity) and evidence.usable()
+            ):
+                raise ValueError("press refused: the bound capture does not match this decision")
+            if mode == "vision":
+                served = {name: identity.get(name) for name in _CAPTURE_CLAIM_FIELDS}
+                if claim != served:
+                    raise ValueError(
+                        "press refused: the capture does not match the served decision"
+                    )
+                if evidence is None:
+                    raise ValueError(
+                        "press refused: vision evidence requested but this decision serves "
+                        "no usable capture"
+                    )
+                binding = "bound"
+            else:
+                binding = "text_only"
+            self._choice = option_id
+            self._direct_request = {
+                **request,
+                "evidence": binding,
+                "decision_id": identity.get("decision_id"),
+                "snapshot_seq": identity.get("snapshot_seq"),
+                "restore_epoch": identity.get("restore_epoch"),
+            }
+            ack = {
+                "accepted": True,
+                "frame_id": body["frame_id"],
+                "option_id": option_id,
+                "action": "press",
+                "status": "queued",
+                "evidence": binding,
+                "decision_id": self._direct_request["decision_id"],
+                "snapshot_seq": self._direct_request["snapshot_seq"],
+                "restore_epoch": self._direct_request["restore_epoch"],
+                "proves": _PRESS_PROVES[binding],
+            }
+            self._record_intent(
+                body["frame_id"], kind="press", option_id=option_id, ack=ack, request=request
+            )
+            self._condition.notify_all()
+            return ack
+
+    def take_direct_request(self) -> dict[str, Any] | None:
+        """The free-mode request paired with the latest accepted choice, consumed once."""
+        with self._condition:
+            request, self._direct_request = self._direct_request, None
+            return request
 
     def record_action_result(
         self, _frame: DecisionFrame, result: Any, *, decided_by: str | None = None
@@ -1153,6 +1569,11 @@ class ExternalDecider:
                     "applied": status == "applied",
                     "verified": result.verified_outcome,
                     "reason": result.reason,
+                    **(
+                        {"movement_outcome": result.movement_outcome}
+                        if getattr(result, "movement_outcome", None)
+                        else {}
+                    ),
                     "agent_choice": self._agent_choice_pending,
                     "decided_by": decided_by
                     or (pending or {}).get("decided_by")

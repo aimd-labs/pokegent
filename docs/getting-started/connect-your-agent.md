@@ -54,6 +54,44 @@ with `--frame-id`, the CLI prints the `/choose` acceptance response, which confi
 the choice is queued but does not verify a game action. Without `--frame-id`, it
 still refetches the current frame, binds to it, and prints the subsequent fetched frame.
 
+### Free mode: press a direction without an option id
+
+With `external.free_actions: true` (agent decider only), the agent may also answer a
+frame with a bounded D-pad walk instead of an `options[].id`:
+
+```json
+{"frame_id": "<inspected-frame-token>", "press": {"direction": "left", "duration": 2},
+ "evidence": "text"}
+```
+
+`evidence` is required and explicit: `text` proves RAM legality only, while `vision`
+additionally proves the press was read from the served frame and must carry the
+`capture: {decision_id, snapshot_seq, restore_epoch}` it acted on. `direction` is `up`,
+`down`, `left` or `right`; `duration` is a tile count from 1 to 8
+(default 1). Each frame in free mode carries a `free_actions` block describing this. The
+request runs through the same walk executor and RAM verifier as an offered
+`ctl:walk:<D>:<n>` control, so a missing candidate is no reason to refuse it. The
+executor refuses it without input when fresh RAM shows a concretely illegal state:
+any scene other than the free overworld (dialog, yes/no prompt, menu, battle), a running
+script, a lock, forced movement or unreadable evidence. `press` reaches only the D-pad,
+so it cannot answer a confirmation prompt.
+
+The walk stops early when a step does not move or when a dialog, battle or map change
+starts; control then returns to the agent. The next frame's `feedback` names the
+`movement_outcome`: `moved`, `blocked`, `dialog_started`, `battle_started`,
+`map_changed`, `interrupted` (another scene took over on the same map), `transition`
+(a map load whose destination is not readable yet), `failed` (a typed executor or
+endpoint failure, not a wall), `rejected` or `unverified`. A press and a `choose` share
+one frame token: the first accepted intent owns it, an identical retry replays its
+acknowledgement, and a different one is refused before any input. "Identical" covers the
+whole press, the evidence mode and the capture claim: re-asking as `vision` after a
+`text` press, or with a capture you re-read, is a different intent and is refused
+(`409`, `error: "decision already accepted"`) rather than replaying the first answer.
+`events.jsonl` logs
+each press in three stages:
+`action.direct.requested`, `action.direct.resolved` (accepted, or rejected with its
+reason) and `action.direct.outcome` (the verified result).
+
 Offered actions come from RAM-backed legality checks. Before input, the executor
 rechecks the scene, state fingerprint and action against fresh RAM, then verifies
 the outcome. Unsafe or unknown legality fails closed. Some unknown scenes in hybrid

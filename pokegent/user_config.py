@@ -12,7 +12,7 @@ import yaml
 
 from pokegent.env import get_system1_env
 
-_EXTERNAL_KEYS = frozenset({"port", "walk_step_limit"})
+_EXTERNAL_KEYS = frozenset({"port", "walk_step_limit", "free_actions"})
 _CONSUMED_KEYS = {
     # Canonical names are forwarded to SystemOneConfig; these user-config aliases are
     # translated by to_legacy_config below.
@@ -252,6 +252,11 @@ def load_user_config(
         raise ValueError("external.walk_step_limit must be an integer")
     if walk_step_limit < 1:
         raise ValueError("external.walk_step_limit must be >= 1")
+    free_actions = result["external"].get("free_actions", False)
+    if not isinstance(free_actions, bool):
+        raise ValueError("external.free_actions must be a boolean")
+    if free_actions and result["decider"] not in {"agent", "external"}:
+        raise ValueError("external.free_actions requires decider: agent")
     hybrid = result["hybrid"]
     threshold = hybrid["escalate_below_confidence"]
     if isinstance(threshold, Mapping):
@@ -325,4 +330,6 @@ def to_legacy_config(config: Mapping[str, Any]) -> dict[str, Any]:
         out["autoplay"] = config["autoplay"]
     if config.get("external"):
         out["external"] = {"walk_step_limit": int(config["external"].get("walk_step_limit", 8))}
+        if config["external"].get("free_actions") is True:
+            out["external"]["free_actions"] = True
     return out

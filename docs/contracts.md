@@ -157,6 +157,23 @@ unchanged. See [decision idle safety](realtime-idle.md) for identity, FireRed ca
     the run SAFE_PAUSEs regardless of the sink answer, CONTINUE or STOP included (a terminal
     verdict never becomes `RunStatus.STOPPED`). Transient `STALE_CODES` (incl. `E_SCENE_BUSY`)
     and `E_POSTCONDITION_NOT_MET` keep their existing counters, keys and shapes.
+    Additive (#133): every bounded no-progress verdict carries a typed `recovery_reason` in its
+    `progress.stuck` details, escalation details and `summary.stop_details`: `map_cycle` only
+    when loop evidence shows an observed departure and a return to the same exact map within
+    the detector's claimed recurring interval (unknown identities cannot bridge the proof);
+    otherwise the observed detector kind (`decision_limit`, `option_loop`,
+    `alternating_without_progress`, `exit_cycle`). Hybrid
+    agent-window exhaustion is `recovery_window_exhausted`, the exhausted per-option attempt
+    guard is `no_effect_action`, a repeated permanent rejection names its error code
+    (`rejected_choice`, or `emulator_failure` when the code is `E_EMULATOR`),
+    `postcondition_failed` belongs to its own guard, `blocked_path` requires an observed field
+    `blocked_route`, `scene_unknown` / `prompt_unsupported` name the matching scene escalations,
+    `no_builder` names a missing builder, `no_legal_option` is the ordinary no-options verdict
+    and `scene_busy_stuck` a busy streak. An unrecognised cause is `unknown`; the reason names
+    only the observed failure class. Prerequisites and replacement goals stay with the
+    supervising agent, and no unverified fact is ever recorded. Executor-verified durable
+    progress (`result.progressed is True`) remains the one success signal that retires failure
+    evidence and ends a recovery window.
 11. No randomness, no wall clock in decisions. Event ids and decision ids are sequential. The only
     non-replayable field is `details.measured_ms` of `decision.systemone.completed`.
 12. Secrets are redacted before an event is written; one flush per event; rotation never overwrites.
@@ -570,7 +587,11 @@ fresh safe completion uses the next configured queue entry or an eligible privat
 goal. Completion history and revision-floor/CAS rules above still apply. Pending/rejected queues,
 active foreign objectives and expiry cannot authorize fallback takeover. Missing/unknown facts,
 unresolved heal/restock prerequisites and no supported candidates diagnose and SAFE_PAUSE; missing
-private encounter data is a setup error. This restores no story dataset or tactical/review fields.
+private encounter data is a setup error. Retirement of an exhausted target is scoped to the
+`(route map key, species, encounter_method)` entry under the live capability signature it ranked
+under, held by this session, expires when the route, method or capability signature changes, and
+is given back when its replacement does not reach the file (rejected, superseded, or left
+uncommitted by a failure). This restores no story dataset or tactical/review fields.
 See [the complete opt-in contract](objective-file.md#9-opt-in-successor-fallback).
 
 ### Authored story fallback (bounded synthetic slice)
@@ -648,3 +669,86 @@ not a match, or the backend cannot supply it. `/screenshot`, ordinary `/frame` p
 `/briefing`, the choice SDK and
 the provider payload are unchanged; text-only clients keep the existing contract. No ROM, save,
 native backend, network or provider dependency is involved.
+
+## 22. v1.12 (additive): event completion is a typed probe
+
+`success_probes` gains `event`: a stable event id plus one saved-state `proof` leaf (`flag`,
+`var`, `var_at_least`, `badge`, `trainer_defeated` or `game_clear`). The tracker evaluates the
+event as the proof fact; an unusable or unknown frame is not success. `any_of` remains OR and the
+outer list remains AND. Validation requires an `event` predicate in the top-level conjunction, or
+in **every** `any_of` child, so no successful alternative can omit the event. A mixed group such
+as `any_of(map_arrival, event(...))` is rejected.
+
+A `reach` `objective_id` that names an event (`clear`, `scene`, `defeat`, `beat`, `rescue`,
+`done` and their inflections) must carry such a predicate. A bare flag, var, badge or trainer
+leaf is ordinary state proof, not event proof. Rationale stays prose and is not promoted to a
+completion claim, so ordinary travel can mention a future scene or defeat; a rationale that says
+"verified" still needs a saved-state fact on every success path. No input, navigation or provider
+policy is added. See [the schema and examples](objective-file.md#event-completion-is-an-explicit-predicate).
+## 23. v1.13 (additive): free-mode direct press (#690)
+
+Opt-in with `external.free_actions: true`, `decider: agent` only; System One and hybrid are
+refused, so their selector paths are unchanged. The agent may answer `POST /choose` with
+`{"frame_id", "press": {"direction", "duration"}, "evidence": "text"}` (or `"vision"` with a
+`capture`) instead of an `option_id`. The bridge checks the shape (up/down/left/right, 1–8 tiles,
+known fields only) and the frame token, then queues the shared walk id `ctl:walk:<D>:<n>`; no new
+option-id grammar or second input lane exists.
+
+1. **Resolution.** The runner places the press on the decided frame as the walk control, marked
+   `facts.direct_action = "press"`, with the walk executor (`field.core_walk`), its arguments
+   and its verifier (`field.core_moved`). An offered walk with the same id is replaced by the
+   marked copy, never duplicated; a diagnostic with that id keeps the builder's verdict and the
+   choice is refused as not in the frame.
+2. **Revalidation (rule 3 for a press).** Everything before the option comparison is unchanged
+   (usable snapshot, `snapshot_seq`, scene, busy, fingerprint). Instead of requiring the id in
+   the rebuilt frame, fresh RAM must show the same controllable avatar the offered controls need
+   (`controls.controllable`: a `field.free`/`field.darkness` scene, readable avatar, no forced or
+   ongoing movement, no script, lock or menu). A rebuilt diagnostic with that id still refuses.
+   Any refusal is `E_NOT_CHOOSEABLE` with reason `direct press refused: ...` and no input.
+3. **One intent per served frame.** The frame token admits exactly one action. The first
+   accepted `choose`/`press` owns it until the runner consumes the choice: a second, different
+   intent for that frame is refused with `E_NOT_CHOOSEABLE` before any state changes and before
+   any input, so a late request cannot overwrite the correlated outcome. The refusal is a conflict
+   in the wire protocol, not a shape error: `409` with `error: "decision already accepted"`, the
+   typed `code` and `accepted_intent: {frame_id, action, option_id}` naming the intent that owns
+   the frame, so the agent reconciles against the decision of record instead of retrying blind.
+   An identical request is an idempotent replay and returns the original acknowledgement without a
+   second admission, and it replays before the frame is judged current: the record outlives the
+   decision it was served for, so a retry that arrives after the runner consumed the input and RAM
+   moved on replays the original acknowledgement instead of being told a press that already went in
+   failed. Identity is the whole press — `direction`, `duration`, the evidence mode and
+   (for `vision`) the capture claim — so a retry that switches mode or re-reads a different
+   capture is a different intent and gets the same conflict, never the first intent's
+   acknowledgement.
+4. **The press names the evidence it was read from.** The mode is explicit and never inferred:
+   `evidence: "vision"` requires `capture: {decision_id, snapshot_seq, restore_epoch}`, the
+   identity of the observation the agent acted on, and `"text"` must carry no capture; both are
+   refused as shape errors before input, as is a claim whose `snapshot_seq` or `restore_epoch` is
+   present but not an integer. Admission also requires the frame's capture identity to
+   equal the live one for that decision (`decision_id`, `snapshot_seq`, `restore_epoch`,
+   fingerprint, objective) and, for `vision`, the claimed triple to equal the served one and the
+   bound capture to be present and usable, so a token that outlived its snapshot, a reset epoch, a
+   stale screenshot or a capture bound to another decision is refused before input. The
+   acknowledgement and the resolved request carry `evidence: "bound" | "text_only"`,
+   `decision_id`, `snapshot_seq`, `restore_epoch` and `proves`, one line naming what the mode
+   establishes: `bound` = the served frame for this decision, re-checked against the live
+   capture; `text_only` = server RAM legality only, with no view of the frame. `text_only` is an
+   explicit choice, never a silent downgrade.
+5. **Outcome.** `ActionResult.movement_outcome` (new optional field) is set for a press only and
+   decided from RAM after the run, never from the request: `moved` and `map_changed` require the
+   walk verifier to confirm the displacement; `blocked` is the walk verifier's own typed
+   no-displacement verdict (`failure_reason=blocked`) and keeps `E_POSTCONDITION_NOT_MET`;
+   `transition` is a map load in progress whose destination is not readable yet — and the same
+   applies when a different map is already readable but the verifier did not confirm the
+   displacement, since a map read is not an arrival; `failed` is a
+   typed executor/adapter failure (timeout, unreadable endpoint) that is not a wall;
+   `unverified` is a coordinate change or missing evidence RAM could not confirm. `dialog_started`,
+   `battle_started`, `interrupted` and `rejected` are as before. It is never a success on
+   ambiguity and the walk is not retried. The bridge feedback carries the same outcome.
+6. **Events (new types).** `action.direct.requested` (agent request, `offered` says whether the
+   generator had the id), `action.direct.resolved` (`accepted`, or `rejected` with reason and
+   error code) and `action.direct.outcome` (the verified result). They separate model, validator
+   and executor when a run stalls.
+
+Only the D-pad is reachable: no confirmation, battle or menu input can be sent through a press,
+and every prompt policy and irreversible-confirmation check applies as before.
