@@ -415,6 +415,29 @@ def moved_failure(ctx) -> str | None:
     return None
 
 
+def walk_refused(ctx) -> bool:
+    """The walk stopped on the tile it started from and nothing is animating: no input is pending.
+
+    A movement step is caused by the press that was already sent; once the avatar is still and
+    the game is not moving it, the tile cannot change on its own.  The five live ``ctl:walk:*``
+    refusals (live-0758/0759/0761) spent the whole 120-frame verifier window on a step the map
+    had already declined.  This only *ends the wait* -- the walk is still reported as a failed
+    postcondition, so the counter and the reason are unchanged.
+    """
+    state = getattr(ctx.after, "map", None)
+    player = getattr(state, "player", None)
+    if state is None or player is None or ctx.scene.scene_id not in _MOVEMENT_SCENES:
+        return False
+    if player.moving or player.forced:
+        return False
+    before_frame = getattr(ctx.before, "emulator_frame", None)
+    after_frame = getattr(ctx.after, "emulator_frame", None)
+    if before_frame is not None and after_frame is not None and after_frame <= before_frame:
+        return False  # the press has had no frame to run yet: absence of movement proves nothing
+    before, after = _key(ctx.before), _key(ctx.after)
+    return before is not None and before == after
+
+
 def pressed(ctx) -> bool:
     before, after = ctx.before.emulator_frame, ctx.after.emulator_frame
     return bool(ctx.after.usable and before is not None and after is not None and after > before)
@@ -436,7 +459,7 @@ def field_move_failure(ctx) -> str | None:
 def verifier_specs() -> list[VerifierSpec]:
     return [
         VerifierSpec(PC_MOVED, moved, max_frames=120, max_wall_s=10.0,
-                     failure_reason=moved_failure),  # fmt: skip
+                     failure_reason=moved_failure, give_up=walk_refused),  # fmt: skip
         VerifierSpec(PC_PRESSED, pressed, max_frames=4, max_wall_s=2.0),
         VerifierSpec(PC_FIELD_MOVE, field_move_done, max_frames=240, max_wall_s=20.0,
                      failure_reason=field_move_failure),  # fmt: skip

@@ -152,6 +152,9 @@ class VerifierSpec:
     max_wall_s: float = 5.0
     check_every: int = 2
     failure_reason: Callable[[VerifyContext], str | None] | None = None
+    #: End the wait early, unverified, when the outcome is already decided against. ``None`` (the
+    #: rule) waits out the window: only declare this when the predicate can never become true.
+    give_up: Callable[[VerifyContext], bool] | None = None
 
     def __post_init__(self) -> None:
         if not REF_RE.match(self.ref):
