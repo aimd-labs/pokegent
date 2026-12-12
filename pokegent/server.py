@@ -92,6 +92,21 @@ class IntentRefused(ValueError):
         self.intent = dict(intent or {})
 
 
+def _intent_refused_response(exc: IntentRefused) -> tuple[int, dict[str, Any]]:
+    """A second intent on a served frame is a conflict, not a shape error.
+
+    ``409`` plus the intent that already owns the frame lets the agent reconcile with the
+    decision of record instead of treating the refusal as a malformed request.
+    """
+    return 409, {
+        "error": "decision already accepted",
+        "detail": str(exc),
+        "code": exc.code,
+        "accepted": False,
+        "accepted_intent": exc.intent,
+    }
+
+
 #: Served with every frame in free mode (#690): the agent may answer with ``press`` instead of
 #: an ``option_id``. Legality is decided from fresh game state when the input would be sent.
 _FREE_ACTIONS = {
@@ -634,17 +649,7 @@ class ExternalDecider:
                     body = json.loads(self.rfile.read(length))
                     result = owner.choose(body)
                 except IntentRefused as exc:
-                    # A conflict with the intent that already owns this frame, not a bad shape.
-                    self._send(
-                        409,
-                        {
-                            "error": "decision already accepted",
-                            "detail": str(exc),
-                            "code": exc.code,
-                            "accepted": False,
-                            "accepted_intent": exc.intent,
-                        },
-                    )
+                    self._send(*_intent_refused_response(exc))
                     return
                 except ValueError as exc:
                     self._send(400, {"error": str(exc)})

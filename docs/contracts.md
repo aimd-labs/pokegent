@@ -707,8 +707,12 @@ the shared walk id `ctl:walk:<D>:<n>`; no new option-id grammar or second input 
 3. **One intent per served frame.** The frame token admits exactly one action. The first
    accepted `choose`/`press` owns it until the runner consumes the choice: a second, different
    intent for that frame is refused with `E_NOT_CHOOSEABLE` before any state changes and before
-   any input, so a late request cannot overwrite the correlated outcome. An identical request is
-   an idempotent replay and returns the original acknowledgement without a second admission.
+   any input, so a late request cannot overwrite the correlated outcome. The refusal is a conflict
+   in the wire protocol, not a shape error: `409` with `error: "decision already accepted"`, the
+   typed `code` and `accepted_intent: {frame_id, action, option_id}` naming the intent that owns
+   the frame, so the agent reconciles against the decision of record instead of retrying blind.
+   An identical request is an idempotent replay and returns the original acknowledgement without a
+   second admission.
 4. **The press is bound to the decision it was served for.** Admission also requires the frame's
    capture identity to equal the live one for that decision (`decision_id`, `snapshot_seq`,
    `restore_epoch`, fingerprint, objective), so a token that outlived its snapshot, a reset

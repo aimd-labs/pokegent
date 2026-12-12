@@ -6,8 +6,6 @@ RAM verifier. Synthetic RAM only: no ROM, no save, no network.
 
 import json
 from types import SimpleNamespace
-from urllib.error import HTTPError
-from urllib.request import Request, urlopen
 
 import pytest
 from test_core_field_controls import FREE, _Field, _planner_blind, _start
@@ -523,9 +521,12 @@ def test_a_second_intent_for_the_same_frame_is_refused(no_sockets):
     body = external.frame_response(wait_timeout=0.0)[1]
     external.choose({"frame_id": body["frame_id"], "press": {"direction": "left"}})
 
-    with pytest.raises(ValueError, match="already accepted"):
+    with pytest.raises(server.IntentRefused, match="already accepted") as refused:
         external.choose({"frame_id": body["frame_id"], "option_id": body["options"][0]["id"]})
-    with pytest.raises(ValueError, match="already accepted"):
+    assert refused.value.intent == {
+        "frame_id": body["frame_id"], "action": "press", "option_id": "ctl:walk:W:1",
+    }  # fmt: skip
+    with pytest.raises(server.IntentRefused, match="already accepted"):
         external.choose({"frame_id": body["frame_id"], "press": {"direction": "right"}})
 
     assert external._choice == "ctl:walk:W:1"  # the first intent still stands
@@ -560,47 +561,19 @@ def test_choosing_the_same_option_twice_stays_idempotent(no_sockets):
     thread.join(2)
 
 
-def test_a_conflicting_intent_over_http_is_a_409_naming_the_accepted_one(monkeypatch):
-    """A conflict is reported as such: 409 plus the intent that already owns the frame."""
-    from http.server import ThreadingHTTPServer
-
-    monkeypatch.setattr(
-        "pokegent.server.ThreadingHTTPServer",
-        lambda address, handler: ThreadingHTTPServer((address[0], 0), handler),
+def test_a_conflicting_intent_is_reported_as_a_conflict_on_the_wire(no_sockets):
+    """The refusal is translated to 409 carrying the intent that owns the frame."""
+    refused = server.IntentRefused(
+        "an action was already accepted for this frame",
+        {"frame_id": "external-7", "action": "press", "option_id": "ctl:walk:W:1"},
     )
-    external = server.ExternalDecider(free_actions=True)
-    try:
-        thread, _outcome = _start_offer(external, _frame(), wait_timeout=5.0)
-        body = external.frame_response(wait_timeout=0.0)[1]
-
-        def post(payload):
-            request = Request(
-                f"http://127.0.0.1:{external.port}/choose",
-                data=json.dumps(payload).encode(),
-                headers={"Content-Type": "application/json"},
-            )
-            with urlopen(request, timeout=2) as reply:
-                return reply.status, json.loads(reply.read())
-
-        status, acknowledged = post(
-            {"frame_id": body["frame_id"], "press": {"direction": "left"}}
-        )
-        assert status == 202 and acknowledged["option_id"] == "ctl:walk:W:1"
-        with pytest.raises(HTTPError) as refused:
-            post({"frame_id": body["frame_id"], "option_id": body["options"][0]["id"]})
-        assert refused.value.code == 409
-        detail = json.loads(refused.value.read())
-        assert detail["error"] == "decision already accepted"
-        assert detail["accepted_intent"] == {
-            "frame_id": body["frame_id"],
-            "action": "press",
-            "option_id": "ctl:walk:W:1",
-        }
-        assert external._choice == "ctl:walk:W:1"  # the first intent still owns the frame
-        thread.join(2)
-        assert _outcome["result"].option_id == "ctl:walk:W:1"
-    finally:
-        external.close()
+    code, payload = server._intent_refused_response(refused)
+    assert code == 409
+    assert payload["error"] == "decision already accepted"
+    assert payload["accepted"] is False
+    assert payload["accepted_intent"] == {
+        "frame_id": "external-7", "action": "press", "option_id": "ctl:walk:W:1",
+    }  # fmt: skip
 
 
 # -- the press is bound to the decision it was served for --------------------------------------
