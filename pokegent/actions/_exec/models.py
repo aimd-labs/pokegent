@@ -78,6 +78,9 @@ class ActionResult(BaseModel):
     error_code: ErrorCode | None = None
     reason: str = ""
     failure_reason: str | None = None  # additive typed adapter/executor reason
+    #: Free-mode direct press only (#690): moved, blocked, dialog_started, battle_started,
+    #: map_changed, interrupted, rejected or unverified, decided from RAM after the run.
+    movement_outcome: str | None = None
 
     @model_validator(mode="after")
     def _consistent(self) -> ActionResult:

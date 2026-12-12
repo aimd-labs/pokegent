@@ -2023,6 +2023,7 @@ class Runner:
                 pause_details={"reasons": list(self._lost_decider_reasons(last_error, code))},
             )
 
+        frame = self._adopt_direct_request(frame, result)
         problem = check_choice(frame, result, allow_all=result.provider_id in {"agent", "external"})
         if problem is not None:
             last_decision = getattr(self.decider, "last_decision", None)
@@ -2147,6 +2148,70 @@ class Runner:
                 details={"attempts": outage_attempt},
             )
         return frame, result.option_id
+
+    def _adopt_direct_request(self, frame: DecisionFrame, result: ChoiceResult) -> DecisionFrame:
+        """Free mode (#690): carry an agent's ``press`` on the frame as the shared walk control.
+
+        Stage one of the direct-action log. The press is not checked against the candidate
+        list; the executor revalidates it against fresh RAM before any input (stage two) and
+        reports the verified movement outcome (stage three).
+        """
+        from pokegent.actions.field import direct
+
+        take = getattr(self.decider, "take_direct_request", None)
+        request = take() if callable(take) else None
+        if request is None or getattr(self.decider, "free_actions", False) is not True:
+            return frame
+        parsed = direct.parse_option_id(result.option_id)
+        if parsed is None or result.provider_id not in {"agent", "external"}:
+            return frame
+        offered = result.option_id in frame.all_chooseable_ids()
+        self._emit(
+            EventType.DIRECT_ACTION_REQUESTED,
+            scene_id=frame.scene_id,
+            request_id=frame.decision_id,
+            provider=result.provider_id,
+            outcome="requested",
+            details={**request, "option_id": result.option_id, "offered": offered},
+        )
+        return direct.with_press(frame, *parsed)
+
+    def _log_direct_result(self, frame: DecisionFrame, option_id: str, result: Any) -> None:
+        """Stages two and three of the direct-action log for an executed press."""
+        from pokegent.actions.field import direct
+
+        if not direct.is_direct(frame.get(option_id)):
+            return
+        status = getattr(getattr(result, "status", None), "value", None)
+        outcome = getattr(result, "movement_outcome", None) or (
+            direct.REJECTED if status == "rejected" else direct.UNVERIFIED
+        )
+        base = {"scene_id": frame.scene_id, "request_id": frame.decision_id}
+        error = getattr(result, "error_code", None)
+        self._emit(
+            EventType.DIRECT_ACTION_RESOLVED,
+            outcome="rejected" if status == "rejected" else "accepted",
+            details={
+                "option_id": option_id,
+                "reason": getattr(result, "reason", "") if status == "rejected" else "",
+                "error_code": error.value if error is not None and status == "rejected" else None,
+            },
+            **base,
+        )
+        if status == "rejected":
+            return
+        self._emit(
+            EventType.DIRECT_ACTION_OUTCOME,
+            outcome=outcome,
+            details={
+                "option_id": option_id,
+                "status": status,
+                "verified": getattr(result, "verified_outcome", None),
+                "interrupted_scene": getattr(result, "interrupted_scene", None),
+                "failure_reason": getattr(result, "failure_reason", None),
+            },
+            **base,
+        )
 
     def _emit_shadow_observation(
         self,
@@ -2429,6 +2494,7 @@ class Runner:
             )
         if self.executor.last_emulator_frame is not None:
             self._frame_no = self.executor.last_emulator_frame
+        self._log_direct_result(frame, option_id, result)
         if warp_key is not None:
             if self._interrupted_by_battle(result) and result.inputs_applied:
                 self._warp_battle_interrupts[warp_key] = warp_repeats + 1

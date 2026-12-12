@@ -319,7 +319,7 @@ _SECTIONS = {
     "emulator": {"realtime_idle_while_deciding"},
     "schema_version": None,
     "autoplay": None,
-    "external": {"walk_step_limit"},
+    "external": {"walk_step_limit", "free_actions"},
     "run": {
         "max_steps",
         "deadline_s",
@@ -1202,6 +1202,15 @@ def build_decider(
         return FirstLegalDecider(), [], None
     if kind == "forced":
         return ForcedDecider(), [], None
+    external_raw = config_raw.get("external") or {}
+    free_actions = (
+        external_raw.get("free_actions", False) if isinstance(external_raw, Mapping) else False
+    )
+    if not isinstance(free_actions, bool):
+        raise AppError("external.free_actions must be a boolean")
+    if free_actions and kind != "agent":
+        # Free mode is the plain agent bridge only; System One and hybrid stay unchanged (#690).
+        raise AppError("external.free_actions requires --decider agent")
     if kind == "agent":
         from pokegent.server import ExternalDecider
 
@@ -1210,6 +1219,7 @@ def build_decider(
                 external_port,
                 external_timeout,
                 autoplay=autoplay or "off",
+                free_actions=free_actions,
             )
         except (OSError, ValueError) as exc:
             raise AppError(f"agent decider: {exc}") from None

@@ -685,3 +685,34 @@ leaf is ordinary state proof, not event proof. Rationale stays prose and is not 
 completion claim, so ordinary travel can mention a future scene or defeat; a rationale that says
 "verified" still needs a saved-state fact on every success path. No input, navigation or provider
 policy is added. See [the schema and examples](objective-file.md#event-completion-is-an-explicit-predicate).
+## 23. v1.13 (additive): free-mode direct press (#690)
+
+Opt-in with `external.free_actions: true`, `decider: agent` only; System One and hybrid are
+refused, so their selector paths are unchanged. The agent may answer `POST /choose` with
+`{"frame_id", "press": {"direction", "duration"}}` instead of an `option_id`. The bridge checks
+only the shape (up/down/left/right, 1–8 tiles, no other fields) and the frame token, then queues
+the shared walk id `ctl:walk:<D>:<n>`; no new option-id grammar or second input lane exists.
+
+1. **Resolution.** The runner places the press on the decided frame as the walk control, marked
+   `facts.direct_action = "press"`, with the walk executor (`field.core_walk`), its arguments
+   and its verifier (`field.core_moved`). An offered walk with the same id is replaced by the
+   marked copy, never duplicated; a diagnostic with that id keeps the builder's verdict and the
+   choice is refused as not in the frame.
+2. **Revalidation (rule 3 for a press).** Everything before the option comparison is unchanged
+   (usable snapshot, `snapshot_seq`, scene, busy, fingerprint). Instead of requiring the id in
+   the rebuilt frame, fresh RAM must show the same controllable avatar the offered controls need
+   (`controls.controllable`: a `field.free`/`field.darkness` scene, readable avatar, no forced or
+   ongoing movement, no script, lock or menu). A rebuilt diagnostic with that id still refuses.
+   Any refusal is `E_NOT_CHOOSEABLE` with reason `direct press refused: ...` and no input.
+3. **Outcome.** `ActionResult.movement_outcome` (new optional field) is set for a press only and
+   decided from RAM after the run: `moved`, `blocked`, `dialog_started`, `battle_started`,
+   `map_changed`, `interrupted`, `rejected` or `unverified`. A blocked walk keeps the walk's
+   typed failure (`E_POSTCONDITION_NOT_MET`, `failure_reason=blocked`); it is never a success
+   and the walk is not retried. The bridge feedback carries the same `movement_outcome`.
+4. **Events (new types).** `action.direct.requested` (agent request, `offered` says whether the
+   generator had the id), `action.direct.resolved` (`accepted`, or `rejected` with reason and
+   error code) and `action.direct.outcome` (the verified result). They separate model, validator
+   and executor when a run stalls.
+
+Only the D-pad is reachable: no confirmation, battle or menu input can be sent through a press,
+and every prompt policy and irreversible-confirmation check applies as before.
