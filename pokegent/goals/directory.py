@@ -12,11 +12,13 @@ import struct
 import unicodedata
 from types import SimpleNamespace
 
+from pokegent.games.gen3.firered.events import resolve_event
 from pokegent.games.gen3.firered.maps import map_names
 from pokegent.games.gen3.firered.maps.map_data import MapReader, RomMapCache
 from pokegent.games.gen3.firered.maps.world import WorldAdapter
 from pokegent.games.gen3.firered.reader.memory_port import SnapshotMemoryReader
 from pokegent.games.gen3.firered.rom.rom_tables import GameTables
+from pokegent.goals.models import EventProof
 from pokegent.goals.shop_stock import ShopStockFacts, StockCoverage, stock_from_sources
 from pokegent.goals.validate import MapFacts
 
@@ -130,6 +132,10 @@ class RomMapDirectory:
             tables=self._tables,
             map_key=(group, number),
         )
+
+    def resolve_event(self, event: str) -> tuple[EventProof, ...] | None:
+        """The game adapter's verified saved-state predicates for one event id."""
+        return resolve_event(event)
 
     def leader_for_badge(self, badge: int) -> tuple[tuple[int, int], int] | None:
         """Find the NPC whose ROM script sets this badge's flag."""
