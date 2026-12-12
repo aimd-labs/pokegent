@@ -665,6 +665,24 @@ class StaleDecision(DeciderError):
     code = ErrorCode.E_STALE_DECISION
 
 
+class RejectedChoiceLimit(DeciderError):
+    """An external decider repeated one option id that was never in the served frame.
+
+    The HTTP boundary rejects each submission without applying input. After the bounded number
+    of identical rejections it raises this instead of waiting forever for a different choice,
+    so the runner can stop with the real failure code rather than retrying stale ids.
+    """
+
+    code = ErrorCode.E_CHOICE_NOT_IN_FRAME
+
+    def __init__(self, option_id: str, repeats: int) -> None:
+        super().__init__(
+            f"repeated rejected choice {option_id}: {self.code.value} ({repeats} identical)"
+        )
+        self.option_id = option_id
+        self.repeats = repeats
+
+
 @runtime_checkable
 class Decider(Protocol):
     """Picks one option id from a frame. Synchronous; an async provider adapts to this."""

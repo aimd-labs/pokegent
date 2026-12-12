@@ -57,21 +57,39 @@ def is_control(option: Option) -> bool:
     return option.facts.get("core_control") is True
 
 
-def controllable(snapshot: Any, scene: Any) -> bool:
-    """Fresh RAM shows a free, controllable avatar in a movement scene (no script, no menu)."""
+def withheld_reason(snapshot: Any, scene: Any) -> str | None:
+    """Why fresh RAM does not show a free, controllable avatar; ``None`` when it does.
+
+    ``PLAYER_AVATAR_FLAG_CONTROLLABLE`` is deliberately not consulted: it is 0 on most idle
+    overworld frames and only set around forced-movement logic (see ``map_schema``), so gating
+    on it withheld the controls on almost every frame after a field action. Script locks and
+    forced movement are covered by ``_free_field_observation``.
+    """
     from pokegent.actions.field.macros import _free_field_observation
     from pokegent.pipeline import Observation
 
     state = getattr(snapshot, "map", None)
     player = getattr(state, "player", None)
-    if scene.scene_id not in _MOVEMENT_SCENES or scene.busy or player is None:
-        return False
-    if player.forced or player.moving or player.controllable_flag is False:
-        return False
+    if scene.scene_id not in _MOVEMENT_SCENES:
+        return "not a movement scene"
+    if scene.busy:
+        return "scene busy"
+    if player is None:
+        return "player unreadable"
+    if player.forced:
+        return "forced movement"
+    if player.moving:
+        return "player moving"
     try:
-        return bool(_free_field_observation(Observation(snapshot, scene)))
-    except Exception:  # unreadable UI evidence withholds the controls (fail closed)
-        return False
+        free = _free_field_observation(Observation(snapshot, scene))
+    except Exception as exc:  # unreadable UI evidence withholds the controls (fail closed)
+        return f"field state unreadable ({type(exc).__name__})"
+    return None if free else "field not free (script, lock, menu or forced movement)"
+
+
+def controllable(snapshot: Any, scene: Any) -> bool:
+    """Fresh RAM shows a free, controllable avatar in a movement scene (no script, no menu)."""
+    return withheld_reason(snapshot, scene) is None
 
 
 def carrier_slot(snapshot: Any, move_id: int) -> int | None:
@@ -226,10 +244,21 @@ def _prose(value: object) -> str:
 
 
 def with_controls(draft: FrameDraft, ctx: BuildContext) -> FrameDraft:
-    """Append the core controls (and their observation) to a field draft."""
+    """Append the core controls (and their observation) to a field draft.
+
+    A withheld control set is never silent: the draft context then carries
+    ``controls = {"withheld": <reason>}`` (``options.built`` publishes it as ``controls_withheld``).
+    """
     controls = control_options(ctx.snapshot, ctx.scene)
     if not controls:
-        return draft
+        reason = withheld_reason(ctx.snapshot, ctx.scene) or "no control applies"
+        return FrameDraft(
+            options=draft.options,
+            state_fingerprint=draft.state_fingerprint,
+            context={**draft.context, "controls": {"withheld": reason}},
+            deadline_ms=draft.deadline_ms,
+            all_options=draft.all_options,
+        )
     taken = {option.id for option in draft.options}
     context = dict(draft.context)
     try:
