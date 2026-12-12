@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shutil
-import struct
 import sys
 import tempfile
 import time
@@ -23,7 +22,7 @@ from pathlib import Path
 from pokegent.games.gen3.firered.rom.rom_data import ROM_PATH_ENV, require_supported
 
 CACHE_ENV = "POKEGENT_ROM_DATA_CACHE"
-CACHE_FORMAT_VERSION = 3
+CACHE_FORMAT_VERSION = 4
 CACHE_FILES = (
     "regions.json",
     "regions.PROVENANCE.txt",
@@ -365,52 +364,26 @@ def _pret_macro_name(name: str) -> str:
 
 
 def _wild_encounters_json(image: bytes, profile) -> list[dict]:
-    """Decode the land rows consumed by the opt-in dex fallback.
-
-    The previous pre-fork dump exposed other methods, but its loader only materialised land rows.
-    Keeping that projection preserves gameplay while removing the checked-in extraction.
-    """
+    """Decode the private wild encounter table for the dex fallback."""
     from pokegent.games.gen3.firered.maps.map_names import map_name
+    from pokegent.games.gen3.firered.rom.species_dex import COUNT
+    from pokegent.games.gen3.firered.rom.wild import read_wild_slots
 
-    base = profile.rom_table("gWildMonHeaders")
-    at = base.address - 0x0800_0000
-    weights = (20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1)
-    by_map: dict[tuple[int, int], list[dict]] = {}
-    for _ in range(base.size // 20):
-        group, number, _pad, land, _water, _rock, _fishing = struct.unpack_from(
-            "<BBHIIII", image, at
-        )
-        at += 20
-        if (group, number) == (0xFF, 0xFF):
-            break
-        label = map_name(group, number)
-        if not land or label is None:
+    encounters = []
+    for key, slots in read_wild_slots(image, profile).items():
+        label = map_name(*key)
+        if label is None:
             continue
-        info = land - 0x0800_0000
-        slots_pointer = struct.unpack_from("<I", image, info + 4)[0]
-        slots = slots_pointer - 0x0800_0000
-        rows: list[dict] = []
-        for index, probability in enumerate(weights):
-            lo, hi, species = struct.unpack_from("<BBH", image, slots + index * 4)
-            # The removed pre-fork loader resolved only its Kanto SPECIES_* list.  Preserve that
-            # exact gameplay projection: post-game non-Kanto slots were never dex candidates.
-            if not 1 <= species <= 151:
-                continue
-            rows.append(
-                {
-                    "map": _pret_macro_name(label).removeprefix("MAP_"),
-                    "method": "land",
-                    "species": species,
-                    "probability": probability / 100.0,
-                    "min_level": lo,
-                    "max_level": hi,
-                }
-            )
-        # FireRed's table contains version/event alternates for a few map ids. The pre-fork JSON
-        # object and the runtime world decoder both keep the final header for each map.
-        by_map[(group, number)] = rows
-    ordered = sorted((rows for rows in by_map.values() if rows), key=lambda rows: rows[0]["map"])
-    return [row for rows in ordered for row in rows]
+        name = _pret_macro_name(label).removeprefix("MAP_")
+        encounters.extend(
+            {
+                "map": name, "method": method, "species": species, "probability": probability,
+                "min_level": low, "max_level": high, "encounter_rate": rate,
+            }
+            for method, species, probability, low, high, rate in slots
+            if 1 <= species <= COUNT
+        )
+    return sorted(encounters, key=lambda row: row["map"])
 
 
 def _build_unlocked(
