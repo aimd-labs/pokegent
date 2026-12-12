@@ -16,7 +16,7 @@ from test_probe_primitives import snapshot
 from pokegent.actions._exec.executor import Executor
 from pokegent.actions._exec.models import ActionStatus, Tap
 from pokegent.actions._exec.registry import ExecutorRegistry, StepContext, VerifierRegistry
-from pokegent.actions.field import fieldmenu, macros, verify
+from pokegent.actions.field import cut_door, fieldmenu, macros, verify
 from pokegent.actions.field.attempts import (
     TYPED_FAILURE_LIMIT,
     AttemptLedger,
@@ -117,8 +117,8 @@ def _state(
         x=24,
         y=24,
         elevation=0,
-        dest_group=3,
-        dest_number=67,
+        dest_group=1,
+        dest_number=115,
         dest_name="SixIsland_DottedHole_1F",
         dest_warp_id=0,
         dynamic=False,
@@ -321,9 +321,101 @@ def test_absent_without_the_cascade_badge():
     assert _cut_door(_snapshot(badges=())) == []
 
 
-def test_absent_when_the_braille_tile_is_not_reachable():
+def _blocking_obstacle() -> MapObject:
+    """A Cut-TREE-seat occupying the braille tile (an obstacle role, not a standing NPC).
+
+    A real obstruction (role ``cut_tree``) on the stand is NOT the static-Scientist
+    occupancy conflict, so it must keep the route (and the option) firmly closed.
+    """
+    return _blocker().model_copy(update={"role": "cut_tree", "graphics_id": 97})
+
+
+def test_absent_when_the_static_npc_on_the_tile_is_unverifiable():
+    """Fail closed on the stand when the occupying static body cannot be verified stale.
+
+    ``_blocker()`` is the pret map-data static Scientist at (24,25), but its hide state is
+    UNVERIFIABLE (``hidden_flag_set=None``, ``blocks_tile=True`` → ``blocks_navigation`` True).
+    Per the corrected design the tile must stay blocked unless the occupant is *verified*
+    stale/hidden (flag set, or non-colliding) — never loosen the route on an unknown.  The
+    offerable, stale-verified case is covered by ``test_not_offered_without_relaxation...``.
+    """
     blocked = _state(objects=(_blocker(),))
-    assert _cut_door(_snapshot(state=blocked)) == []
+    doors = _cut_door(_snapshot(state=blocked))
+    assert len(doors) == 0
+
+
+def test_absent_when_a_non_npc_obstacle_seals_the_braille_tile():
+    """Fail closed: the static-scientist exception never loosens a real obstruction.
+
+    A Cut-tree / smash-rock seat (obstacle role) on the braille tile is not the static
+    Scientist occupancy conflict, so the option must stay absent.  This guards that the
+    fix only resolves the one map-data NPC conflict and does not loosen reachability.
+    """
+    sealed = _state(objects=(_blocking_obstacle(),))
+    assert _cut_door(_snapshot(state=sealed)) == []
+
+
+def _corridor_path_state() -> MapState:
+    """A one-tile corridor reaching the braille stand, sealed by an unrelated static NPC.
+
+    A horizontal floor corridor on row y=25 from x=20..25 with collision walls above/below,
+    so the ONLY route to the stand (24,25) passes through (23,25).  An unrelated static NPC
+    (a passer-by, NOT the door Scientist) occupies that single corridor tile.
+    """
+    width = 40
+    ring = 7
+    n = width + 14
+    floor = 1 | (3 << 12)          # 0x3001  walk floor, elev 3
+    wall = 1 | (1 << 10) | (3 << 12)  # 0x3401  collision wall
+    blocks = [wall] * (n * n)
+    for gx in range(20, 26):       # corridor tiles on row 25, incl. stand (24,25)
+        blocks[(25 + ring) * n + (gx + ring)] = floor
+    passer = _blocker().model_copy(update={"x": 23, "y": 25, "local_id": 2})
+    st = _state(map_key=RUIN_VALLEY, name="SixIsland_RuinValley", objects=(passer,))
+    return st.model_copy(update={
+        "grid": MapGrid(
+            columns=n, rows=n, blocks=tuple(blocks),
+            attributes=((floor, MB["MB_NORMAL"]), (wall, MB["MB_NORMAL"])),
+        ),
+        "player": st.player.model_copy(update={
+            "save_x": 20, "save_y": 25, "avatar_x": 20, "avatar_y": 25,
+            "prev_x": 20, "prev_y": 25, "x": 20, "y": 25, "position_consistent": True,
+            "facing": "E", "elevation": 3, "controllable_flag": True, "moving": False,
+        }),
+        "objects": (passer,),
+    })
+
+
+def test_absent_when_an_unrelated_static_npc_in_a_one_tile_corridor_seals_the_stand():
+    """The static-scientist waiver must open ONLY the door's own stand tile.
+
+    An unrelated static NPC standing on the single corridor tile leading to the stand must
+    keep the route (and the option) firmly closed.  A route-wide ``statics=False`` fallback
+    would silently route through this unrelated passer-by, which is a legality-contract
+    violation (the NAVIGATION must never treat just any standing body as open).
+    """
+    sealed = _corridor_path_state()
+    assert _cut_door(_snapshot(state=sealed)) == []
+
+
+def test_not_offered_without_relaxation_when_the_stale_scientist_is_the_only_blocker():
+    """Default ``statics=True`` planning reaches the stand with no constraint downgrade.
+
+    A VERIFIED-STALE Scientist (its ROM hide flag set -> ``blocks_navigation`` False) is not
+    a navigation blocker at all, so the default navigator already reaches (24,25).  The cut
+    must NOT rely on a broad ``statics=False`` relaxation to be offerable here.
+    """
+    stale = _state(
+        objects=(_blocker().model_copy(update={"hidden_flag_set": True}),),
+    )
+    from pokegent.actions.field import nav as _N
+    from pokegent.actions.field import targets as _T
+    nav = _N.Navigator(stale)
+    plan = _T.plan_target(nav, nav.search(), cut_door.target(OPTION_ID))
+    assert plan is not None
+    doors = _cut_door(_snapshot(state=stale))
+    assert len(doors) == 1
+    assert doors[0].chooseable
 
 
 def test_executor_and_verifier_are_registered():
@@ -349,7 +441,7 @@ _DOTTED_HOLE_GOAL = ResolvedObjective(
         objective_id="reach_sixisland_dottedhole_1f", revision=1, kind="reach",
         target=Target(map="SixIsland_DottedHole_1F"),
     ),
-    target=ResolvedTarget(group=3, number=67, map_name="SixIsland_DottedHole_1F"),
+    target=ResolvedTarget(group=1, number=115, map_name="SixIsland_DottedHole_1F"),
     probes=(),
 )
 
