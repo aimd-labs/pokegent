@@ -60,10 +60,14 @@ With `external.free_actions: true` (agent decider only), the agent may also answ
 frame with a bounded D-pad walk instead of an `options[].id`:
 
 ```json
-{"frame_id": "<inspected-frame-token>", "press": {"direction": "left", "duration": 2}}
+{"frame_id": "<inspected-frame-token>", "press": {"direction": "left", "duration": 2},
+ "evidence": "text"}
 ```
 
-`direction` is `up`, `down`, `left` or `right`; `duration` is a tile count from 1 to 8
+`evidence` is required and explicit: `text` proves RAM legality only, while `vision`
+additionally proves the press was read from the served frame and must carry the
+`capture: {decision_id, snapshot_seq, restore_epoch}` it acted on. `direction` is `up`,
+`down`, `left` or `right`; `duration` is a tile count from 1 to 8
 (default 1). Each frame in free mode carries a `free_actions` block describing this. The
 request runs through the same walk executor and RAM verifier as an offered
 `ctl:walk:<D>:<n>` control, so a missing candidate is no reason to refuse it. The

@@ -196,7 +196,12 @@ def classify(before: Any, after: Any, result: Any) -> str:
     end = _where(after.snapshot)
     transitioning = scene_id == "field.map_transition"
     if start is not None and end is not None and end[:2] != start[:2]:
-        return MAP_CHANGED if (transitioning or verified) else UNVERIFIED
+        if verified:
+            return MAP_CHANGED
+        # A readable destination is not an arrival: the fade can still be up and the walk verifier
+        # can have failed mid-transition, so a different map on its own proves travel, not a
+        # confirmed destination (contracts section 23.5).
+        return TRANSITION if transitioning else UNVERIFIED
     if transitioning:
         return TRANSITION  # a load in progress: the destination is not readable yet
     if start is None or end is None:
