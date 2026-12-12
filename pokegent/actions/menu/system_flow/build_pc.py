@@ -325,9 +325,32 @@ def _storage_main(
             selected=verdict.evidence.get("selected"),
             storage=getattr(storage, "occupied", None),
         ),
-        context={"summary": "Choose a Pokémon-storage operation.", "repetition_scope": "pc"},
+        context={
+            "summary": _storage_summary(party_count),
+            "repetition_scope": "pc",
+            "party": {
+                "count": party_count,
+                "capacity": PARTY_SIZE,
+                "full": party_count >= PARTY_SIZE,
+            },
+        },
         deadline_ms=10000,
     )
+
+
+def _storage_summary(party_count: int) -> str:
+    """Name the party gate in the served state: a full party drops WITHDRAW from ``criteria``.
+
+    Diagnostics carry the same reason but never reach System One, so a provider that only sees
+    four rows cannot tell a gated withdraw from a missing feature.
+    """
+    summary = "Choose a Pokémon-storage operation."
+    if party_count >= PARTY_SIZE:
+        summary += (
+            f" The party is full ({party_count}/{PARTY_SIZE}), so Withdraw is unavailable:"
+            " deposit a Pokémon into a box first, then withdraw."
+        )
+    return summary
 
 
 def _player_pc(snapshot: Any, phase: str, options: SystemFlowOptions) -> FrameDraft:

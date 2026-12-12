@@ -30,7 +30,7 @@ from __future__ import annotations
 from collections.abc import Callable, Generator
 from typing import Any
 
-from pokegent.actions._exec.models import Advance, ExecutionKind, Tap
+from pokegent.actions._exec.models import Advance, ExecutionKind, Tap, WaitUntil
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext
 from pokegent.actions.battle import refs as R
 from pokegent.actions.battle import state as S
@@ -52,6 +52,14 @@ PARTY_OPEN_WAIT = 80
 #: A on SHIFT / SEND OUT: callbacks at +11, party swap (invalid frame) at about +37, battle at +44
 PARTY_CONFIRM_WAIT = 64
 BAG_OPEN_WAIT = 30
+#: The A press hands the frame from ``battle.action`` to ``battle.animation``/reshow and then to
+#: ``battle.bag``, where the menu reads ``settling`` until CB2_BagMenuRun has faded it in. The
+#: executor ends its post-press busy wait on that scene hand-over, so the macro's first
+#: ``battle.bag`` frame is not the verdict (live-0758 aborted on it twice, "the bag did not open
+#: (battle.bag/settling)", and no ball could be thrown). The fade measured ~35 frames; the bound is
+#: generous, and the wall bound stops a stalled emulator from hanging the run.
+BAG_LIST_WAIT = 120
+BAG_LIST_WALL_S = 10.0
 
 #: Post-step busy wait after a press that commits a turn or advances a text (``settle_frames`` /
 #: ``settle_wall_s`` of the specs below). Measured (the runtime contracts section
@@ -541,6 +549,13 @@ def send_out(ctx: StepContext) -> Macro:
 # -- bag: USE_BATTLE_ITEM / THROW_BALL -------------------------------------------------------------
 
 
+def _bag_faded_in(obs: Observation) -> bool:
+    """True once the frame is no longer the bag's own fade-in (``settling`` / the battle reshow)."""
+    if is_scene(obs, "battle.bag"):
+        return phase_of(obs) != "settling"
+    return not is_scene(obs, "battle.animation")
+
+
 def _open_bag(
     ctx: StepContext, obs: Observation
 ) -> Generator[Any, Observation, Observation | None]:
@@ -548,6 +563,13 @@ def _open_bag(
         obs = yield from _select_action(ctx, obs, ACTION_BAG, wait=BAG_OPEN_WAIT)
         if obs is None:
             return None
+    if not _bag_faded_in(obs):
+        obs = yield WaitUntil(
+            _bag_faded_in,
+            max_frames=BAG_LIST_WAIT,
+            max_wall_s=BAG_LIST_WALL_S,
+            failure_reason="the bag did not open (still fading in)",
+        )
     if not is_scene(obs, "battle.bag") or phase_of(obs) != "list":
         _abort(ctx, f"the bag did not open ({scene_of(obs)}/{phase_of(obs)})")
         return None
