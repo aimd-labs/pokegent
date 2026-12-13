@@ -51,6 +51,9 @@ RUIN_VALLEY = (3, 61)
 BRAILLE_TILE = (24, 25)
 FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE = 0x2E3
 OPTION_ID = "cut_door:3:61"
+# The plain warp option for the same door; the diagnostic and the exit carry different ids, so a
+# control that only looks at one of them cannot prove the other was left alone.
+_DOTTED_HOLE_WARP = "warp:3:61:0"
 
 
 def _state(
@@ -862,3 +865,64 @@ def test_cut_lesson_aborts_when_the_verified_target_changes_before_input():
     ctx.snapshot = reordered
     with pytest.raises(RuntimeError, match="Cut lesson changed before input"):
         next(teach(ctx))
+
+
+def _capability_claims(options) -> list:
+    """Every option that says something provable about the Cut capability."""
+    return [o for o in options if "capability" in o.facts]
+
+
+def test_unreadable_flags_never_prove_the_door_is_closed():
+    """``gate_closed`` needs readable flags: an unreadable block is UNKNOWN, not closed.
+
+    The review objection was that an unreadable flag block mapped to "closed" and so produced a
+    proven ``missing Cut`` claim.  Unknown door state may neither claim a missing capability nor
+    demote the exit it cannot read.
+    """
+    snap = _at_cut_gate((I.MOVE_STRENGTH, 0, 0, 0), species=5).model_copy(
+        update={"flags": None}
+    )
+    options = _goal_options(snap)
+    assert _capability_claims(options) == []
+    assert [o for o in options if o.id == OPTION_ID] == []
+    door, = (o for o in options if o.id == _DOTTED_HOLE_WARP)
+    assert door.chooseable
+    assert "reason" not in door.facts
+
+
+def test_a_closed_door_off_the_objective_is_not_a_missing_capability():
+    """The claim only holds where the door serves the objective.
+
+    Same closed braille door, same missing Cut, but the goal is a ledge elsewhere on the map:
+    the planner must not turn an unrelated closed door into a "go learn Cut" claim.
+    """
+    elsewhere = ResolvedObjective(
+        objective=Objective(
+            objective_id="reach_sixisland_ruinvalley_ledge",
+            revision=1,
+            kind="reach",
+            target=Target(map="SixIsland_RuinValley"),
+        ),
+        target=ResolvedTarget(group=1, number=60, map_name="SixIsland_RuinValley"),
+        probes=(),
+    )
+    snap = _at_cut_gate((I.MOVE_STRENGTH, 0, 0, 0), species=5)
+    assert _capability_claims(_goal_options(snap, goal=elsewhere)) == []
+
+
+def test_an_unreachable_braille_stand_is_a_reachability_blocker_not_a_missing_capability():
+    """A closed gate you cannot walk up to proves nothing about the capability.
+
+    The braille stand stays sealed by an unrelated static NPC in a one-tile corridor, so the
+    "missing Cut" diagnostic must be withheld (the route is the blocker); the lesson stays, as an
+    independent prep action that does not need the stand.
+    """
+    snap = _at_cut_gate((I.MOVE_STRENGTH, 0, 0, 0), species=5).model_copy(
+        update={"map": _corridor_path_state()}
+    )
+    options = _goal_options(snap)
+    assert _capability_claims(options) == []
+    assert [o for o in options if o.id == OPTION_ID] == []
+    door, = (o for o in options if o.id == _DOTTED_HOLE_WARP)
+    assert not door.chooseable
+    assert door.facts["reason"] == "cut_door_closed"
