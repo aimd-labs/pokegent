@@ -716,6 +716,16 @@ def test_existing_cut_carrier_needs_only_the_missing_badge():
     assert tuple(diagnostic.facts["missing"]) == ("cascade_badge",)
 
 
+def test_cut_gate_claims_no_missing_prerequisite_when_the_badge_state_is_unreadable():
+    """An unreadable player block must not be reported as a proven missing Cascade Badge."""
+    unreadable = _at_cut_gate((I.MOVE_STRENGTH, 0, 0, 0)).model_copy(update={"player": None})
+    diagnostic, = (o for o in _goal_options(unreadable) if o.facts.get("capability") == "cut")
+    assert not diagnostic.chooseable
+    assert diagnostic.facts["reason"] == "capability_unknown"
+    assert list(diagnostic.facts["missing"]) == []
+    assert "Cascade Badge" not in diagnostic.description
+
+
 def test_cut_gate_does_not_replace_the_only_damaging_move():
     options = _goal_options(_at_cut_gate((10, I.MOVE_FLY, I.MOVE_SURF, I.MOVE_FLASH)))
     diagnostic, = (o for o in options if o.facts.get("capability") == "cut")

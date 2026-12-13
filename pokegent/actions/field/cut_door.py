@@ -140,12 +140,28 @@ def _carrier_diagnostic(missing: dict[str, str]) -> Option:
     )
 
 
+def _unknown_diagnostic() -> Option:
+    """Name the doubt, not a prerequisite: an unreadable state proves nothing missing."""
+    return Option(
+        id="missing_capability:cut",
+        label="Cut is required for the Dotted Hole",
+        description=(
+            "The braille door requires Cut, but the player state could not be read to say "
+            "what is missing."
+        ),
+        legality=Legality.UNAVAILABLE,
+        facts={"reason": "capability_unknown", "capability": "cut", "missing": []},
+    )
+
+
 def carrier_offer(
     snapshot: StateSnapshot, tables, *, menu_openable: bool, teaching_allowed: bool,
 ) -> Option:
     """Offer a single provable Cut lesson or name the missing prerequisites."""
     capability = field_capability(snapshot, "cut")
-    if not capability.known or capability.badge not in snapshot.player.badges:
+    if not capability.known or snapshot.player is None:
+        return _unknown_diagnostic()
+    if capability.badge not in snapshot.player.badges:
         return _carrier_diagnostic({"cascade_badge": "Cascade Badge"})
     missing = {}
     bag_items = {
