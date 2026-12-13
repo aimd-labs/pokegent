@@ -418,3 +418,26 @@ class UiEvidence(_Frozen):
         }
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         return "sha256:" + hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
+def yes_no_window_open(ui: UiEvidence) -> bool:
+    """A yes/no box is drawn on the window ``sYesNoWindowId`` names: in use, two-entry menu.
+
+    ``sYesNoWindowId`` alone is never proof of a prompt -- it stays behind after the box closes --
+    and ``YesNoInfo.field_prompt_open`` needs a resolvable yes/no task, which some frames do not
+    have (unknown symbol for the profile, or the task list sampled between the spawn and the first
+    step of ``Task_YesNoMenu_HandleInput``).  The remaining raw fact is the window itself: it counts
+    only while it is allocated AND carries the consistent two-entry ``sMenu`` the prompt draws.
+    """
+    yn, sm = ui.menu.yes_no, ui.menu.menu
+    return bool(
+        yn is not None
+        and yn.window_in_use
+        and not yn.task_active
+        and sm is not None
+        and sm.window_in_use
+        and sm.consistent
+        and sm.window_id == yn.window_id
+        and sm.min_cursor_pos == 0
+        and sm.max_cursor_pos == 1
+    )
