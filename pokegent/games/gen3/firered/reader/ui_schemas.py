@@ -426,8 +426,13 @@ def yes_no_window_open(ui: UiEvidence) -> bool:
     ``sYesNoWindowId`` alone is never proof of a prompt -- it stays behind after the box closes --
     and ``YesNoInfo.field_prompt_open`` needs a resolvable yes/no task, which some frames do not
     have (unknown symbol for the profile, or the task list sampled between the spawn and the first
-    step of ``Task_YesNoMenu_HandleInput``).  The remaining raw fact is the window itself: it counts
-    only while it is allocated AND carries the consistent two-entry ``sMenu`` the prompt draws.
+    step of ``Task_YesNoMenu_HandleInput``).  The remaining raw facts are the window and its owner:
+    the window counts only while it is allocated, carries the consistent two-entry ``sMenu`` the
+    prompt draws, and a field message box owns the screen.  A closed box can leave both window
+    facts pointing at a recycled window (live-0769: ``sYesNoWindowId=1`` in use, ``sMenu`` 0..1 on
+    window 1, no message box task and no printer), and claiming that pair serves yes/no against a
+    blank overworld until the run gives up -- so the owner is required whenever it was read.
+    ``field_message_task is None`` means the task could not be resolved and must not veto.
     """
     yn, sm = ui.menu.yes_no, ui.menu.menu
     return bool(
@@ -440,4 +445,28 @@ def yes_no_window_open(ui: UiEvidence) -> bool:
         and sm.window_id == yn.window_id
         and sm.min_cursor_pos == 0
         and sm.max_cursor_pos == 1
+        and not stale_yes_no_window(ui)
+    )
+
+
+def stale_yes_no_window(ui: UiEvidence) -> bool:
+    """The window pair a closed yes/no box left behind: allocated window, two-entry menu, no box.
+
+    ``gWindows`` allocation outlives the box, and the next menu reuses the slot, so a closed
+    prompt can leave ``sYesNoWindowId`` AND a consistent two-entry ``sMenu`` on that window while
+    the screen shows nothing.  The owner is the fact that separates the two: a field script yes/no
+    is drawn by the field message box, so an unreadable-but-read ``field_message_task`` of False
+    means no prompt and no menu -- whatever the window structures still say.  ``None`` (task name
+    unresolved) never proves staleness.
+    """
+    yn, sm = ui.menu.yes_no, ui.menu.menu
+    return bool(
+        yn is not None
+        and yn.window_in_use
+        and sm is not None
+        and sm.window_in_use
+        and sm.window_id == yn.window_id
+        and sm.min_cursor_pos == 0
+        and sm.max_cursor_pos == 1
+        and ui.text.field_message_task is False
     )

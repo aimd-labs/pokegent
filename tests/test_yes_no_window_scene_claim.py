@@ -28,7 +28,8 @@ from pokegent.state.scenes import SceneResult
 
 
 def _yes_no_ui(*, window_id=0, in_use=True, menu_window=0, menu_in_use=True, min_cursor=0,
-               max_cursor=1, consistent=True, menu_present=True, task_active=None):
+               max_cursor=1, consistent=True, menu_present=True, task_active=None,
+               message_task=None):
     """A controllable overworld whose ``sYesNoWindowId`` names ``window_id``."""
     ui = _ui()
     smenu = (
@@ -58,10 +59,12 @@ def _yes_no_ui(*, window_id=0, in_use=True, menu_window=0, menu_in_use=True, min
         field_prompt_open=(task_active and in_use) if task_active is not None else None,
     )
     field = ui.field.model_copy(update={"forced_movement": False, "warp_pending": False})
+    text = ui.text.model_copy(update={"field_message_task": message_task})
     return ui.model_copy(
         update={
             "menu": ui.menu.model_copy(update={"menu": smenu, "yes_no": prompt}),
             "field": field,
+            "text": text,
         }
     )
 
@@ -121,3 +124,20 @@ def test_a_menu_on_another_window_does_not_corroborate_the_prompt():
 
 def test_the_prompt_itself_still_withholds_the_walk_controls():
     assert not _free(_yes_no_ui())
+
+
+def test_a_recycled_window_pair_without_a_message_box_is_not_a_prompt():
+    """live-0769 (2026-12-13 05:20Z, Fuchsia City PC 1F): a closed box left a window pair behind.
+
+    The nurse goodbye box closed and the frame still carried every raw fact the window claim
+    reads -- ``sYesNoWindowId`` named an allocated window and ``sMenu`` held the consistent
+    two-entry menu on that same window -- while nothing was drawing a prompt: no field message
+    box task, no printer, no dialog window on screen.  The decider was offered yes/no against a
+    blank overworld for eight answers and the run ended in ``no_progress`` ("repeated action
+    without progress: no (8 repeats)").  The prompt a script yes/no belongs to is drawn by the
+    field message box, so a window pair that no live message box owns is a stale pair: the
+    dialog family must claim nothing and the field family must keep the walk controls.
+    """
+    ghost = _yes_no_ui(window_id=1, menu_window=1, message_task=False)
+    assert D.classify(_snap(ui=ghost)) is None
+    assert _free(ghost)
