@@ -405,11 +405,18 @@ class ProgressMonitor:
             return len(maps) == 2
         return False
 
-    def reset_window(self, *, now: float, iteration: int, clear_loop: bool = False) -> None:
+    def reset_window(
+        self, *, now: float, iteration: int, clear_loop: bool = False, keep_menu: bool = False
+    ) -> None:
         self.last_progress_at = now
         self.last_progress_iteration = iteration
         self.decisions_since_progress = 0
-        self.menu_decisions_since_progress = 0
+        if not keep_menu:
+            # ``keep_menu`` is for evidence that speaks about the field only (a verified
+            # repeatable action such as a cast): it may retire the field budget it just
+            # spent, never the menu budget, or a run could launder a menu round trip by
+            # fishing between menus and never stop.
+            self.menu_decisions_since_progress = 0
         self._verified_before = None
         # Loop evidence is cleared ONLY on durable-progress rearm / recovery arm, never on
         # a positional ping (which changes position yet is still a closed loop, issue #35).

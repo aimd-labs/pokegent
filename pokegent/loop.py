@@ -1170,6 +1170,18 @@ class Runner:
                     else RECOVERY_REASON_EXIT_CYCLE)
         return RECOVERY_REASON_UNKNOWN
 
+    def _exhausted_decisions(self, reason: str) -> int | None:
+        """The decision count the verdict names, or ``None`` when it names no budget.
+
+        ``decision_limit:<n>`` spends the field budget, ``menu_limit:<n>`` the menu one;
+        any other detector verdict is not a decision-budget observation at all.
+        """
+        if reason.startswith("menu_limit:"):
+            return self._progress.menu_decisions_since_progress
+        if reason.startswith("decision_limit:"):
+            return self._progress.decisions_since_progress
+        return None
+
     def _report_no_progress(self, reason: str, frame: DecisionFrame | None) -> RunStatus | None:
         """Report a detector verdict, then escalate through the bounded hybrid recovery gate."""
         scene_id = frame.scene_id if frame is not None else None
@@ -1177,6 +1189,10 @@ class Runner:
         details = {
             "reason": reason,
             "decisions_since_progress": self._progress.decisions_since_progress,
+            # Both budgets are reported, and the one the reason names is stated explicitly:
+            # a ``menu_limit:`` verdict must never be read against the field counter.
+            "menu_decisions_since_progress": self._progress.menu_decisions_since_progress,
+            "exhausted_decisions": self._exhausted_decisions(reason),
             "last_progress_iteration": self._progress.last_progress_iteration,
             # The typed reason names the detector's actual observation (issue #133), never an
             # inferred cause: only loop evidence with two exact maps is a map cycle.
@@ -2731,10 +2747,13 @@ class Runner:
             # A verified cast IS the work even though nothing durable changed: retire the
             # decision window so the decision limit cannot call an ordinary grind a stall
             # either. Loop evidence stays armed (clear_loop=False) - an actual closed loop
-            # that keeps re-entering the same states is still the loop.
+            # that keeps re-entering the same states is still the loop. The reset is about
+            # field work, so the menu budget is kept (keep_menu=True): fishing between two
+            # menus must not launder a menu round trip.
             self._progress.reset_window(
                 now=self.clock(),
                 iteration=self.counters.iterations,
+                keep_menu=True,
             )
         if (
             decision_action
