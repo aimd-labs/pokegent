@@ -191,7 +191,7 @@ Step = Tap | Advance | Interrupt | WaitUntil
 @dataclass(frozen=True)
 class WaitOutcome:
     satisfied: bool
-    reason: str  # "satisfied" | "frame_limit" | "wall_limit"
+    reason: str  # "satisfied" | "frame_limit" | "wall_limit" | "scene_changed"
     frames: int
     wall_s: float
     last: Any = None  # last Observation
