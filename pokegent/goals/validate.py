@@ -18,6 +18,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Any, Protocol
 
@@ -245,6 +246,58 @@ def resolve_map(name: str) -> tuple[int, int] | None:
     return _name_index().get(normalize_map_name(name))
 
 
+@lru_cache(maxsize=1)
+def known_map_names() -> tuple[str, ...]:
+    """Every pret map name this build's map index knows, in table order."""
+    names: list[str] = []
+    for group, size in enumerate(map_names.group_sizes()):
+        for number in range(size):
+            name = map_names.map_name(group, number)
+            if name:
+                names.append(name)
+    return tuple(names)
+
+
+_TOKEN = re.compile(r"[^a-z0-9]+")
+
+
+def map_name_hints(name: str, limit: int = 3) -> tuple[str, ...]:
+    """Real pret names ``name`` is probably meant to be: a typo, a wrong suffix or a wrong island.
+
+    "no map named 'OneIsland_Mart'" is a dead end for a caller who does not know the table; the
+    nearest real names tell it what the game calls the place. Written names only -- an unrelated
+    token yields nothing rather than an invented guess.
+    """
+    wanted = normalize_map_name(name)
+    if not wanted:
+        return ()
+    try:
+        candidates = known_map_names()
+    except Exception:
+        return ()  # no readable table: no suggestion, and never an exception out of a rejection
+    tokens = {token for token in _TOKEN.split(name.casefold()) if token and token != "map"}
+    scored: list[tuple[float, str]] = []
+    for candidate in candidates:
+        key = normalize_map_name(candidate)
+        if not key:
+            continue
+        shared = tokens & {token for token in _TOKEN.split(candidate.casefold()) if token}
+        overlap = len(shared) / len(tokens) if tokens else 0.0
+        score = SequenceMatcher(None, wanted, key).ratio() + 0.5 * overlap
+        if score >= 0.55:
+            scored.append((score, candidate))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return tuple(candidate for _, candidate in scored[:limit])
+
+
+def unknown_map_detail(name: str) -> str:
+    """Rejection text for a map name that does not resolve, naming the real names it is near."""
+    hints = map_name_hints(name)
+    if not hints:
+        return f"no map named {name!r}"
+    return f"no map named {name!r}; nearest real names: {', '.join(hints)}"
+
+
 def normalize_item_name(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.casefold())
 
@@ -432,7 +485,7 @@ def _check_target(
     if t.map is not None:
         key = resolve_map(t.map)
         if key is None:
-            out.append(Reason("unknown_map", "target.map", f"no map named {t.map!r}"))
+            out.append(Reason("unknown_map", "target.map", unknown_map_detail(t.map)))
     facts = directory.describe(*key) if (directory is not None and key is not None) else None
     if key is not None and directory is not None and facts is None:
         out.append(Reason("unknown_map", "target.map", f"map {t.map!r} is not readable"))
@@ -538,7 +591,7 @@ def _check_probes(
         elif isinstance(probe, MapArrival):
             key = resolve_map(probe.map)
             if key is None:
-                out.append(Reason("unknown_map", where, f"no map named {probe.map!r}"))
+                out.append(Reason("unknown_map", where, unknown_map_detail(probe.map)))
                 continue
             probes.append(ResolvedProbe("map_arrival", map_key=key))
         elif isinstance(probe, FlagProbe):
