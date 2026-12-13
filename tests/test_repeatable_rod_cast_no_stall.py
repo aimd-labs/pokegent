@@ -188,3 +188,43 @@ def test_unverified_but_applied_rod_cast_still_counts_as_a_stall():
     assert summary.status is RunStatus.ESCALATED
     assert summary.verdict == "no_progress"
     assert executor.calls == 8
+
+
+# -- the advisory ineffective-option counter must exempt the same proven work ----------------------
+#
+# Live-0783 (Three Island Berry Forest pond, 15:12:41Z): three verified rod casts on one unchanged
+# field signature emitted ``options.ineffective`` for ``item:264:none`` with count 3, flagged the
+# option ``ineffective`` and sank it to the end of the list the decider reads - the same wrong
+# premise as the stall guard (a cast that bit nothing is the grind), in a second counter.
+
+
+def test_verified_rod_casts_are_not_reported_ineffective():
+    executor = _CastExecutor()
+    summary, events = _run(executor, max_steps=6, no_progress_limit=8)
+
+    assert executor.calls == 6
+    assert summary.status is RunStatus.MAX_STEPS
+    assert not events.of_type(EventType.OPTIONS_INEFFECTIVE)
+
+
+def test_unverified_rod_cast_still_reads_ineffective():
+    # Fail-closed: an applied cast the executor could not prove is not exempt from the counter.
+    executor = _CastExecutor(verified=False)
+    _summary, events = _run(executor, max_steps=5, no_progress_limit=8)
+
+    hits = events.of_type(EventType.OPTIONS_INEFFECTIVE)
+    assert [(h.details["option_id"], h.details["count"]) for h in hits] == [(CAST, 3)]
+
+
+def test_ordinary_option_still_reads_ineffective():
+    executor = _CastExecutor()
+    _summary, events = _run(
+        executor,
+        perceiver=_Perceiver(executor_ref="field.move", option_id="walk"),
+        choice="walk",
+        max_steps=5,
+        no_progress_limit=8,
+    )
+
+    hits = events.of_type(EventType.OPTIONS_INEFFECTIVE)
+    assert [(h.details["option_id"], h.details["count"]) for h in hits] == [("walk", 3)]

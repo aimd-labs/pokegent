@@ -139,6 +139,23 @@ PERMANENT_REJECTED_LIMIT = 3
 #: Only an executor-PROVEN (``applied`` + ``verified_outcome``) run of these refs is exempt;
 #: rejected or unverified runs keep the ordinary no-effect guard, which stays the bound.
 REPEATABLE_FIELD_EXECUTORS = frozenset({"field.fish"})
+#: A verified run of one of these macros may repeat on an unchanged field signature and still be
+#: work: the cast moved the emulator through a bounded verifier and reported ``applied``, and the
+#: durable state it left behind is the one it started from. Every guard that would otherwise read
+#: "same option, same fingerprint, nothing changed" as a defect has to take the exemption from
+#: here - the no-progress attempt window *and* the advisory ineffective-option counter that sinks
+#: the option in the list the decider reads. Live-0783 (15:12:41Z): three verified casts on one
+#: unchanged pond emitted ``options.ineffective`` with count 3 for ``item:264:none`` mid-grind.
+
+
+def is_repeatable_field_work(option: Any, result: ActionResult) -> bool:
+    """True when this result is proven, repeatable field work rather than a no-effect repeat."""
+    return (
+        option is not None
+        and option.executor_ref in REPEATABLE_FIELD_EXECUTORS
+        and result.status is ActionStatus.APPLIED
+        and result.verified_outcome is True
+    )
 
 #: Typed recovery reasons for no-progress verdicts (issue #133). Every bounded recovery stop or
 #: pause names one of these reasons in the ``progress.stuck`` details, the escalation request and
@@ -2496,8 +2513,13 @@ class Runner:
             elif result.status is ActionStatus.APPLIED and result.verified_outcome is True:
                 self._warp_battle_interrupts.pop(warp_key, None)
         option = frame.get(option_id)
+        verified_field_work = is_repeatable_field_work(option, result)
         if (result.status is ActionStatus.APPLIED and option_signature is not None
-                and ineffective_eligible(frame.scene_id)):
+                and ineffective_eligible(frame.scene_id)
+                and not verified_field_work):
+            # A proven cast that bit nothing is the grind, not an option that did nothing:
+            # counting it would annotate the option "did nothing 3 times" and sink it to the end
+            # of the list for a perfectly normal fishing streak.
             self._progress.note_applied_option(option_id, option_signature)
         if self._progress_tracks_scene(frame.scene_id) or self._hybrid_no_progress_active:
             self._progress.note_decision(
@@ -2737,12 +2759,7 @@ class Runner:
             and result.after_hash is not None
             and result.before_hash != result.after_hash
         )
-        repeatable_field_work = (
-            option is not None
-            and option.executor_ref in REPEATABLE_FIELD_EXECUTORS
-            and result.status is ActionStatus.APPLIED
-            and result.verified_outcome is True
-        )
+        repeatable_field_work = verified_field_work
         if repeatable_field_work:
             # A verified cast IS the work even though nothing durable changed: retire the
             # decision window so the decision limit cannot call an ordinary grind a stall
