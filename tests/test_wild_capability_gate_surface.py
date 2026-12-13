@@ -99,9 +99,13 @@ def test_plan_to_maps_surfaces_missing_capability_gate() -> None:
     assert plan.target.map_key == ROCK_TUNNEL_KEY
     assert plan.route
 
-    # The gate is surfaced: the missing capability is in ``unmet`` and the reason names
-    # the unreachable intended map in plain words.
-    assert any("surf" in label.lower() for label in plan.unmet)
+    # The gate is surfaced in the fact, which names the unreachable intended map and the
+    # missing capability in plain words.  It stays out of ``unmet``: this route does not need
+    # Surf, so a served plan must not read as unreachable or as "blocked: needs Surf"
+    # (closed #686 review; the other half is pinned by
+    # test_requested_map_gate_not_on_served_route.py).
     fact = plan.blocked_route_fact or ""
     assert "surf" in fact.lower()
     assert "CeruleanCave_1F" in fact
+    assert plan.unmet == ()
+    assert plan.reachable is True
