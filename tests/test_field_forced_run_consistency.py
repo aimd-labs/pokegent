@@ -174,6 +174,19 @@ def test_a_warp_inside_the_run_is_not_reported_as_travelled():
     assert node[:2] == (1, 2)
 
 
+def test_the_truncated_landing_is_a_legal_continuation_point():
+    """The stop is not a dead end: the plan continues from it with an ordinary walk."""
+    state = _state(objects=(_object("item_ball", BALL_TILE),))
+    node, _ = _first_step(state)
+    nav = N.Navigator(state, N.Constraints(forced=True))
+    away = nav.step(node, "W")
+    assert away is not None, "the landing must have somewhere legal to go"
+    nxt, move = away
+    assert move.kind == "walk"
+    assert move.forced_tiles == ()
+    assert nxt[:2] == (0, 2)
+
+
 def test_a_named_static_blocker_must_be_reachable_at_the_mover_elevation():
     """A different-elevation object does not stop a mover, so it is not the blocker to name."""
     ball = _object("item_ball", BALL_TILE, elevation=3)
