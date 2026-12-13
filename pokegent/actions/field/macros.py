@@ -342,8 +342,12 @@ def _field_blocker(obs) -> str | None:
     if ui.main.callback2.name != "CB2_Overworld":
         return f"callback {ui.main.callback2.name}"
     script, field = ui.script, ui.field
-    if script.controls_locked is not False:
+    if script.controls_locked is True:
         return "script holds input"
+    if script.controls_locked is None:
+        return "script holds input: unknown"
+    if script.running is None:
+        return "script running: unknown"
     if script.running is not False and not E.parked_waitstate(ui):
         if script.status_name not in (None, "waiting"):
             return f"script {script.status_name}"
@@ -356,8 +360,10 @@ def _field_blocker(obs) -> str | None:
         if field.fade_active:
             return "fade active"
         return "script running"
-    if field.forced_movement is not False:
+    if field.forced_movement is True:
         return "forced movement"
+    if field.forced_movement is None:
+        return "forced movement: unknown"
     menu = ui.menu
     for name, is_open in (
         ("start menu", menu.start_menu is not None and menu.start_menu.task_active),
