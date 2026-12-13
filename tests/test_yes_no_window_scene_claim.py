@@ -138,6 +138,14 @@ def test_a_recycled_window_pair_without_a_message_box_is_not_a_prompt():
     field message box, so a window pair that no live message box owns is a stale pair: the
     dialog family must claim nothing and the field family must keep the walk controls.
     """
-    ghost = _yes_no_ui(window_id=1, menu_window=1, message_task=False)
+    # The owner has to be *proven* absent: ``None`` (task unresolvable) is unknown evidence, not
+    # evidence of recycling, so only an explicit ``task_active is False`` makes the pair stale.
+    ghost = _yes_no_ui(window_id=1, menu_window=1, task_active=False, message_task=False)
     assert D.classify(_snap(ui=ghost)) is None
     assert _free(ghost)
+
+    # With the owner unknown the pair is still read as a prompt: the frame may not walk, which is
+    # the conservative side of the same rule (a wrong answer is worse than a withheld step).
+    unknown = _yes_no_ui(window_id=1, menu_window=1, task_active=None, message_task=False)
+    assert D.classify(_snap(ui=unknown)) is not None
+    assert not _free(unknown)
