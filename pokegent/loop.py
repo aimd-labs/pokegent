@@ -132,6 +132,13 @@ PERMANENT_REJECTED_CODES = frozenset(
 #: the second-exhausted-window rule); the terminal policy is the existing SAFE_PAUSE one.
 PERMANENT_REJECTED_LIMIT = 3
 
+#: Field macros that are legitimately repeatable with no durable state delta. A rod cast that
+#: bites nothing changes no party, bag or flag, so the same option on the same field fingerprint
+#: is the grind itself, not a stall - the macro really ran, took emulator frames and verified.
+#: Only an executor-PROVEN (``applied`` + ``verified_outcome``) run of these refs is exempt;
+#: rejected or unverified runs keep the ordinary no-effect guard, which stays the bound.
+REPEATABLE_FIELD_EXECUTORS = frozenset({"field.fish"})
+
 
 def _executor_args_key(option) -> tuple:
     """Hashable identity of an option's executor arguments for the permanent rejection key.
@@ -2563,7 +2570,27 @@ class Runner:
             and result.after_hash is not None
             and result.before_hash != result.after_hash
         )
-        if decision_action and result.progressed is not True and not text_wait_changed_state:
+        repeatable_field_work = (
+            option is not None
+            and option.executor_ref in REPEATABLE_FIELD_EXECUTORS
+            and result.status is ActionStatus.APPLIED
+            and result.verified_outcome is True
+        )
+        if repeatable_field_work:
+            # A verified cast IS the work even though nothing durable changed: retire the
+            # decision window so the decision limit cannot call an ordinary grind a stall
+            # either. Loop evidence stays armed (clear_loop=False) - an actual closed loop
+            # that keeps re-entering the same states is still the loop.
+            self._progress.reset_window(
+                now=self.clock(),
+                iteration=self.counters.iterations,
+            )
+        if (
+            decision_action
+            and result.progressed is not True
+            and not text_wait_changed_state
+            and not repeatable_field_work
+        ):
             target_key = option_target_key(option) if option is not None else option_id
             key = (frame.scene_id, option_id, target_key, frame.state_fingerprint)
             if self._note_attempt(key):
