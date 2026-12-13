@@ -386,6 +386,45 @@ def moved_failure(ctx) -> str | None:
     return None
 
 
+#: The tile a step in each facing direction lands on.
+_STEP_DELTA = {"N": (0, -1), "S": (0, 1), "W": (-1, 0), "E": (1, 0)}
+
+
+def walk_refused(ctx) -> bool:
+    """The map itself declined the step: the tile the avatar pressed into is impassable.
+
+    A refused live ``ctl:walk:*`` spent the whole 120-frame verifier window on a step the map had
+    already declined, and ended ``field.core_moved not met (frame_limit); blocked``.  This only
+    *ends the wait* -- the walk is still reported as a failed postcondition, so the counter and
+    the reason are unchanged.
+
+    Ruling out the step is per-step static evidence, not the absence of movement.  A still avatar
+    proves nothing: the step can be queued behind a turn or behind a loaded runner's input
+    latency, and it still arrives inside the verifier's window -- an elapsed-time predicate would
+    cut that window short and reject a step the walk could have reported.  What no waiting
+    changes is the map: ``MapState.collision`` on the faced tile is a property of the map, so a
+    walk into a non-zero collision is decided at once, while every other refusal (an NPC in the
+    way, an elevation mismatch) fails closed and keeps the original bounded window.
+
+    The avatar must still be still, unforced and transition-settled on the tile it started from,
+    so the refusal is judged against a finished step rather than a running one.
+    """
+    state = getattr(ctx.after, "map", None)
+    player = getattr(state, "player", None)
+    if state is None or player is None or ctx.scene.scene_id not in _MOVEMENT_SCENES:
+        return False
+    if player.moving or player.forced or getattr(player, "tile_transition_state", None) != 0:
+        return False
+    before, after = _key(ctx.before), _key(ctx.after)
+    if before is None or before != after:
+        return False
+    delta = _STEP_DELTA.get(getattr(player, "facing", "") or "")
+    collision = getattr(state, "collision", None)
+    if delta is None or collision is None:
+        return False
+    return collision(player.x + delta[0], player.y + delta[1]) != 0
+
+
 def pressed(ctx) -> bool:
     before, after = ctx.before.emulator_frame, ctx.after.emulator_frame
     return bool(ctx.after.usable and before is not None and after is not None and after > before)
@@ -407,7 +446,7 @@ def field_move_failure(ctx) -> str | None:
 def verifier_specs() -> list[VerifierSpec]:
     return [
         VerifierSpec(PC_MOVED, moved, max_frames=120, max_wall_s=10.0,
-                     failure_reason=moved_failure),  # fmt: skip
+                     failure_reason=moved_failure, give_up=walk_refused),  # fmt: skip
         VerifierSpec(PC_PRESSED, pressed, max_frames=4, max_wall_s=2.0),
         VerifierSpec(PC_FIELD_MOVE, field_move_done, max_frames=240, max_wall_s=20.0,
                      failure_reason=field_move_failure),  # fmt: skip
