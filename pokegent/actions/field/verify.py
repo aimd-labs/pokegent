@@ -27,6 +27,11 @@ def _key(state: MapState) -> tuple[int, int]:
     return (state.identity.group, state.identity.number)
 
 
+#: Scenes an avatar can be turned in.  A turn keeps the player where they were, so any other
+#: scene means the game answered the tap with something else (script, vision, battle, menu).
+_TURN_SCENES = frozenset({E.FREE, E.DARKNESS})
+
+
 def warp_done(ctx: VerifyContext) -> bool:
     return warp_failure_reason(ctx) is None
 
@@ -173,12 +178,49 @@ def at_tile(ctx: VerifyContext) -> bool:
     )
 
 
+def facing_failure_reason(ctx: VerifyContext) -> str | None:
+    """Why a turn is not proved: the scene, the map or the tile said so first."""
+    after, before = ctx.after.map, ctx.before.map
+    if after is None or after.player is None or before is None or before.player is None:
+        return "map_unreadable"
+    if ctx.scene.scene_id not in _TURN_SCENES:
+        return f"left_movement_scene:{ctx.scene.scene_id}"
+    if _key(after) != _key(before):
+        return f"map_changed:{_key(before)[0]}.{_key(before)[1]}->{_key(after)[0]}.{_key(after)[1]}"
+    if (after.player.avatar_x, after.player.avatar_y) != (
+        before.player.avatar_x,
+        before.player.avatar_y,
+    ):
+        return (
+            "stand_tile_moved:"
+            f"({before.player.avatar_x},{before.player.avatar_y})"
+            f"->({after.player.avatar_x},{after.player.avatar_y})"
+        )
+    return "wrong_facing"
+
+
 def facing(ctx: VerifyContext) -> bool:
-    after = ctx.after.map
-    return bool(
-        after is not None and after.player is not None
-        and after.player.facing == ctx.args["turn_to"]
-    )  # fmt: skip
+    """A turn is proved only in the movement scene it was issued from, on the same tile.
+
+    The tap that turns is the cheapest input in the family, and the game can answer it with
+    anything: a warp on a door tile, a trainer's vision, a script.  Reporting a turn as proven
+    because the facing byte happens to match in a scene the turn did not stay in would credit the
+    action with an outcome the game gave it.  So the proof is the facing change **plus** the
+    scene, map and stand tile the action left unchanged; anything else is no proof at all.
+    """
+    after, before = ctx.after.map, ctx.before.map
+    if after is None or after.player is None or before is None or before.player is None:
+        return False
+    if ctx.scene.scene_id not in _TURN_SCENES:
+        return False
+    if _key(after) != _key(before):
+        return False
+    if (after.player.avatar_x, after.player.avatar_y) != (
+        before.player.avatar_x,
+        before.player.avatar_y,
+    ):
+        return False
+    return after.player.facing == ctx.args["turn_to"]
 
 
 def script_done(ctx: VerifyContext) -> bool:
@@ -484,7 +526,10 @@ def verifier_specs(*, item_catalog: ItemCatalog | None = None) -> list[VerifierS
         VerifierSpec("field.strength_armed", strength_armed, max_frames=90, max_wall_s=10.0),
         VerifierSpec(PC_BOULDER, boulder_progress, max_frames=90, max_wall_s=10.0),
         VerifierSpec(B.PC_AT_TILE, at_tile, max_frames=30, max_wall_s=10.0),
-        VerifierSpec(B.PC_FACING, facing, max_frames=30, max_wall_s=10.0),
+        VerifierSpec(
+            B.PC_FACING, facing, max_frames=30, max_wall_s=10.0,
+            failure_reason=facing_failure_reason,
+        ),
         VerifierSpec(B.PC_SCRIPT_DONE, script_done, max_frames=60, max_wall_s=10.0),
         VerifierSpec(B.PC_MENU_OPEN, start_menu_open, max_frames=180, max_wall_s=15.0),
         VerifierSpec("field.bike_on", bike_on, max_frames=180, max_wall_s=15.0),
