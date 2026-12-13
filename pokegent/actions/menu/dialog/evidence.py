@@ -147,6 +147,29 @@ def yes_no_task_menu_open(ui: UiEvidence) -> bool:
     )
 
 
+def yes_no_window_open(ui: UiEvidence) -> bool:
+    """A two-entry yes/no window whose owner task the reader cannot resolve.
+
+    ``sYesNoWindowId`` alone is never proof (it stays behind after the box closes) and the task
+    predicates above need a resolvable ``Task_YesNoMenu_HandleInput``.  What remains is the window
+    that still carries the consistent two-entry ``sMenu`` the prompt draws: that pair is the
+    corroboration, so a frame with an unresolved task but a live prompt window is a prompt.
+    """
+    yn, sm = ui.menu.yes_no, ui.menu.menu
+    if yn is None or sm is None:
+        return False
+    if yn.task_active:
+        return False  # a resolvable task owns the call through the two predicates above
+    return bool(
+        yn.window_in_use
+        and sm.window_in_use
+        and sm.consistent
+        and sm.window_id == yn.window_id
+        and sm.min_cursor_pos == 0
+        and sm.max_cursor_pos == 1
+    )
+
+
 def pc_storage_yes_no_open(ui: UiEvidence) -> bool:
     """Pret's storage-local Continue BOX prompt: owning task plus its live two-row menu."""
     yn, sm = ui.menu.yes_no, ui.menu.menu
@@ -477,6 +500,18 @@ def classify(snapshot: StateSnapshot, text: DialogText | None = None) -> Verdict
                 prompt=info.kind.value if info else "unreadable",
             )
         return v(UNKNOWN_DIALOG, 0.65, reason="yes_no_task_without_menu_corroboration")
+    if yes_no_window_open(ui):
+        # The prompt is drawn but its owner task is not resolvable on this frame (unknown symbol,
+        # or the task list sampled between the spawn and the first step of
+        # Task_YesNoMenu_HandleInput).  The live two-entry window is the corroboration; 0.7 keeps
+        # it below strong_confidence so a weaker field claim never pairs with it as a contradiction.
+        return v(
+            YES_NO,
+            0.7,
+            False,
+            mechanism="yes_no_window_only",
+            prompt=info.kind.value if info else "unreadable",
+        )
     if ui.menu.multichoice is not None:
         if yes_no_multichoice(ui, snapshot.rom_profile):
             scene = HEAL_OFFER if info is not None and info.kind is PromptKind.HEAL else YES_NO

@@ -361,7 +361,7 @@ def _field_blocker(obs) -> str | None:
         ("party", menu.party is not None and menu.party.active_hint is True),
         ("list window", menu.list_menu is not None and menu.list_menu.window_in_use),
         ("menu window", menu.menu is not None and menu.menu.window_in_use),
-        ("yes/no window", menu.yes_no is not None and menu.yes_no.window_in_use),
+        ("yes/no window", D.yes_no_window_open(ui)),
         ("summary screen", menu.summary_screen_open),
     ):
         if is_open:

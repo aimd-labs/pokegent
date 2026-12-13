@@ -20,7 +20,9 @@ claims
 transition             map-load callbacks, ``Task_WarpAndLoadMap``, a locked fade: dialog family
 =====================  ===========================================================================
 
-Traps avoided (m21 section 3): stale ``sMenu`` / ``sYesNoWindowId`` (never read here), stale
+Traps avoided (m21 section 3): stale ``sMenu`` / ``sYesNoWindowId`` (read only through
+:func:`pokegent.actions.menu.dialog.evidence.yes_no_window_open`, i.e. the prompt's own allocated
+two-entry window, never the bare id), stale
 ``gBattle*`` (``in_battle`` is the gate), stale script ``native`` pointer (only looked at through
 ``script.running``), stale avatar block (``running_state`` alone is never used; ``moving`` looks
 at the
@@ -37,6 +39,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from pokegent.actions.menu.dialog import evidence as dialog_evidence
 from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info
 from pokegent.games.gen3.firered.maps.map_schema import MapObject, MapState
 from pokegent.games.gen3.firered.reader import ui_symbols as U
@@ -209,6 +212,14 @@ def classify(snapshot: StateSnapshot) -> Verdict | None:
     if ui.text.printers or ui.text.any_active:
         return None
     if ui.menu.quest_log_state in _QUEST_LOG_PLAYBACK:
+        return None
+    # A drawn yes/no box whose owner task the reader cannot resolve still owns the screen: the
+    # window that carries the prompt's two-entry ``sMenu`` is the corroboration (a bare
+    # ``sYesNoWindowId`` stays behind after the box closes, so it is never one on its own).  The
+    # dialog family claims ``dialog.yes_no`` for those frames; a ``field.free`` at 0.95 beside a
+    # 0.7-capped claim scores as contradictory_evidence and the scene goes unknown, which is how
+    # live-0765 served field verbs that every field macro refused (frame 424, Route 15 gatehouse).
+    if dialog_evidence.yes_no_window_open(ui):
         return None
 
     script, fe = ui.script, ui.field

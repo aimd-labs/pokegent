@@ -275,7 +275,9 @@ class DialogBuilder:
             if E.yes_no_multichoice(ui, snapshot.rom_profile)
             else "script"
         )
-        if mechanism == "script" and not (E.yes_no_open(ui) or E.yes_no_task_menu_open(ui)):
+        if mechanism == "script" and not (
+            E.yes_no_open(ui) or E.yes_no_task_menu_open(ui) or E.yes_no_window_open(ui)
+        ):
             return self._missing(scene, "no corroborated yes/no prompt")
         sm = ui.menu.menu
         assert sm is not None
