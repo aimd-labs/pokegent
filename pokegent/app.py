@@ -1198,11 +1198,10 @@ def build_decider(
         if not _external_alias_warned:
             logger.warning("--decider external is deprecated; use --decider agent instead")
             _external_alias_warned = True
-    if kind == "first":
-        return FirstLegalDecider(), [], None
-    if kind == "forced":
-        return ForcedDecider(), [], None
     external_raw = config_raw.get("external") or {}
+    # Validated before any decider is dispatched: `first` and `forced` are still deciders this
+    # config chose, and a free-actions config that silently ran them was a config error read too
+    # late (#690 review).
     free_actions = (
         external_raw.get("free_actions", False) if isinstance(external_raw, Mapping) else False
     )
@@ -1211,6 +1210,10 @@ def build_decider(
     if free_actions and kind != "agent":
         # Free mode is the plain agent bridge only; System One and hybrid stay unchanged (#690).
         raise AppError("external.free_actions requires --decider agent")
+    if kind == "first":
+        return FirstLegalDecider(), [], None
+    if kind == "forced":
+        return ForcedDecider(), [], None
     if kind == "agent":
         from pokegent.server import ExternalDecider
 

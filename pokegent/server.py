@@ -120,8 +120,8 @@ _FREE_ACTIONS = {
         "duration_tiles": [1, 8],
         "evidence_modes": {
             "text": "no capture; RAM legality only, no view of the served frame",
-            "vision": "the capture identity the press was read from; refused if it "
-            "is not the served decision's or carries no usable capture",
+            "vision": "the capture identity this press is bound to; refused if the claim is "
+            "not the served decision's or the decision carries no usable capture",
         },
         "outcomes": [
             "moved", "blocked", "dialog_started", "battle_started", "map_changed",
@@ -130,15 +130,18 @@ _FREE_ACTIONS = {
         "note": (
             "Walks in the free overworld only. It stops early when blocked or when a dialog, "
             "battle or map change starts, and the next frame reports what happened. The evidence "
-            "mode is explicit: text proves RAM legality only, vision additionally proves the "
-            "press was read from the served frame."
+            "mode is explicit and staged: acceptance binds the press to the served frame's "
+            "capture identity (or refuses it), and the runner re-checks that capture when it "
+            "executes the press. Text carries no view of the served frame."
         ),
     },
 }  # fmt: skip
 
-#: What each accepted evidence mode actually proves, echoed in the press ack (#690 review).
+#: What each accepted evidence mode actually proves at acceptance, echoed in the press ack
+#: (#690 review): the ack says what is bound, not what a later execution stage will confirm.
 _PRESS_PROVES = {
-    "bound": "the served frame for this decision, re-checked against the live capture",
+    "bound": "bound to the served frame for this decision; the runner re-checks it against the "
+    "live capture when it executes the press",
     "text_only": "server RAM legality only; no view of the served frame is part of this decision",
 }  # fmt: skip
 

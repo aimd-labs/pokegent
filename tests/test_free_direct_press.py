@@ -467,6 +467,13 @@ def test_build_decider_refuses_free_actions_outside_agent_mode(no_sockets):
     with pytest.raises(app.AppError, match="requires --decider agent"):
         app.build_decider("hybrid", config_raw={"external": {"free_actions": True}},
                           events=None, out_dir=None)  # fmt: skip
+    # The guard is applied before the local deciders are dispatched, never after: `first` and
+    # `forced` used to be returned before the config was even read (#690 review).
+    for kind in ("first", "forced"):
+        with pytest.raises(app.AppError, match="requires --decider agent"):
+            app.build_decider(
+                kind, config_raw={"external": {"free_actions": True}}, events=None, out_dir=None,
+            )  # fmt: skip
     decider, _warnings, closer = app.build_decider(
         "agent", config_raw={"external": {"free_actions": True}}, events=None, out_dir=None,
     )  # fmt: skip
@@ -972,6 +979,88 @@ def test_a_readable_destination_without_verification_is_not_an_arrival():
     # On the same map the same unconfirmed read stays unverified, never `moved`.
     same_map = _obs(FREE.scene_id, x=13, y=27)
     assert direct.classify(before, same_map, timed_out) == direct.UNVERIFIED
+
+
+# -- the real executor and verifier across a map load -------------------------------------------
+
+
+TRANSITION = SceneResult(scene_id="field.map_transition", confidence=1, detector="synthetic")
+
+
+class _LoadGame(_Game):
+    """A warp at (20, 29) whose destination reads under the fade and only lands afterwards.
+
+    ``fade=None`` keeps the fade up forever (a load that never settles); ``cut=DIALOG`` ends it
+    with a scene that owns the next decision.
+    """
+
+    def __init__(self, snap, *, fade=4, cut=None):
+        super().__init__(snap, events={(20, 29): "warp"})
+        self.fade, self.cut = fade, cut
+        self.loading = False
+        self.fade_seen = 0
+        self.landed = False
+
+    def tap(self, buttons, hold_frames=2, wait_frames=1):
+        ident = self.snap.map.identity
+        held = super().tap(buttons, hold_frames, wait_frames)
+        now = self.snap.map.identity
+        if (now.group, now.number) != (ident.group, ident.number):
+            self.loading = True  # the step crossed into the warp tile
+        return held
+
+    def observe(self):
+        if not self.loading:
+            return Observation(self.snap, self.scene)
+        if self.cut is not None:
+            self.loading = False
+            return Observation(self.snap, self.cut)
+        if self.fade is None or self.fade_seen < self.fade:
+            self.fade_seen += 1
+            return Observation(self.snap, TRANSITION)
+        self.loading = False
+        self.landed = True
+        return Observation(self.snap, FREE)
+
+
+def _press_into_a_load(**kw):
+    game = _LoadGame(_start(), **kw)
+    _frame, _adopted, result = _press(game, "N", 1)
+    return game, result
+
+
+def test_a_load_that_settles_is_one_press_and_a_verified_arrival(monkeypatch):
+    """Executor + walk verifier over a real fade: the arrival is confirmed only once settled."""
+    _planner_blind(monkeypatch)
+    game, result = _press_into_a_load(fade=6)
+
+    assert result.status is ActionStatus.APPLIED, result.reason
+    assert result.verified_outcome is True
+    assert result.movement_outcome == direct.MAP_CHANGED
+    assert game.fade_seen >= 2 and game.landed  # the verifier polled through the fade
+    assert game.taps == ["up", "up"]  # one turn, one step: no input during the transition
+    assert [s.kind for s in result.input_trace].count("tap") == 2  # the fade added no input
+
+
+def test_a_load_that_never_lands_is_a_transition_not_a_success(monkeypatch):
+    """The discriminating control: a differing map key under the fade is the load, not arrival."""
+    _planner_blind(monkeypatch)
+    game, result = _press_into_a_load(fade=None)
+
+    assert result.status is not ActionStatus.APPLIED
+    assert result.verified_outcome is not True
+    assert result.movement_outcome == direct.TRANSITION
+    assert game.fade_seen >= 2 and not game.landed
+    assert game.taps == ["up", "up"]  # the fade is waited out with no input
+
+
+def test_a_load_cut_by_a_dialog_is_typed_as_the_dialog_not_an_arrival(monkeypatch):
+    _planner_blind(monkeypatch)
+    game, result = _press_into_a_load(cut=DIALOG)
+
+    assert result.movement_outcome == direct.DIALOG_STARTED
+    assert result.movement_outcome != direct.MAP_CHANGED
+    assert game.taps == ["up", "up"]
 
 
 # -- replay identity is the whole press: mode, capture claim and the walk -----------------------

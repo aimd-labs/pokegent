@@ -65,8 +65,10 @@ frame with a bounded D-pad walk instead of an `options[].id`:
 ```
 
 `evidence` is required and explicit: `text` proves RAM legality only, while `vision`
-additionally proves the press was read from the served frame and must carry the
-`capture: {decision_id, snapshot_seq, restore_epoch}` it acted on. `direction` is `up`,
+additionally binds the press to the served frame and must carry the
+`capture: {decision_id, snapshot_seq, restore_epoch}` it acted on. Acceptance only binds:
+the runner re-checks that capture against the live frame when it executes the press, and
+only `action.direct.outcome` reports what actually happened. `direction` is `up`,
 `down`, `left` or `right`; `duration` is a tile count from 1 to 8
 (default 1). Each frame in free mode carries a `free_actions` block describing this. The
 request runs through the same walk executor and RAM verifier as an offered
