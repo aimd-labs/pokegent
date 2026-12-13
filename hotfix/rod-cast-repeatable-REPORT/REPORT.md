@@ -97,6 +97,18 @@ $ python -m pytest -q <10 of the 12 files above; 2 are next-only>  164 passed
 (no `ruff format` on `loop.py`: the file is not format-clean on `next` and reformatting it would
 bury the change in 300 unrelated lines).
 
+Full suite on the next-based branch (`--ignore` only for the pip-dependent wheel test, see Limits):
+
+```
+$ python -m pytest -q -x                                    # first pass, no ignore
+5856 passed, 93 skipped, 1 error      # error = tests/test_wheel_packages_references.py: no pip
+$ python -m pytest -q --ignore=tests/test_wheel_packages_references.py
+5873 passed, 93 skipped, 5 subtests passed in 473.81s
+```
+
+The single error is the environment, not the change: the shared `.venv` is a uv venv with no pip, and
+the same test errors identically on unmodified `next`.
+
 All tests are synthetic: fake executor, fake perceiver, `MemoryEventLog`, no ROM, no provider, no
 emulator, no wall clock.
 
