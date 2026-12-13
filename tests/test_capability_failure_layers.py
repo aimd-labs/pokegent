@@ -630,6 +630,36 @@ def test_reference_check_refuses_a_root_that_is_not_a_git_tree(tmp_path):
         _run_reference_check(tmp_path, ["tests/fake_control.py"])
 
 
+@pytest.mark.parametrize("failure", ["timeout", "missing-tool", "nonzero"])
+def test_reference_check_sanitizes_extraction_failure_and_cleans_export(
+    tmp_path, monkeypatch, failure
+):
+    exported_paths = []
+
+    def fake_run(argv, **kwargs):
+        if argv[0] == "git":
+            assert argv[-3:] == ["archive", "--format=tar", "HEAD"]
+            return subprocess.CompletedProcess(argv, 0, stdout=b"synthetic archive")
+        assert argv[0] == "tar"
+        assert kwargs["input"] == b"synthetic archive"
+        root = Path(argv[-1])
+        assert root.is_dir()
+        exported_paths.append(root)
+        (root / "partial.txt").write_text("synthetic", encoding="utf-8")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        if failure == "missing-tool":
+            raise FileNotFoundError("synthetic private detail")
+        return subprocess.CompletedProcess(argv, 2)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(ReportError) as error:
+        _run_reference_check(tmp_path, ["tests/fake_control.py"])
+    assert str(error.value) == "cannot extract tracked-tree export"
+    assert len(exported_paths) == 1
+    assert not exported_paths[0].exists()
+
+
 def test_capability_report_separates_status_from_native_verification():
     report = build_report(INVENTORY, COMPATIBILITY)
     capabilities = report["capabilities"]
