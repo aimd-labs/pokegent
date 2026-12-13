@@ -73,17 +73,28 @@ def is_mobile(obj: MapObject) -> bool:
 
 
 def first_static_blocker(
-    state: MapState, tiles: Iterable[tuple[int, int]]
+    state: MapState,
+    tiles: Iterable[tuple[int, int]],
+    *,
+    elevation: int | None = None,
 ) -> MapObject | None:
     """The first static object (item ball / standing NPC) standing on ``tiles``.
 
     Names the prerequisite behind a ``forced_blocked_by_static`` verdict — the object a forced run
     stops on, which the player has to collect or wait out before the route opens.
+
+    ``elevation`` is the mover's elevation. An object the mover cannot reach from there (an item
+    ball on another elevation) does not stop the run, so it must not be named as the prerequisite:
+    the navigator gates on elevation compatibility and this report has to agree with it.
     """
     blockers = state.blocker_positions()
     for tile in tiles:
         for obj in blockers.get(tile, ()):
             if obj.role in OBSTACLE_ROLES or is_mobile(obj):
+                continue
+            if elevation is not None and not _compatible(
+                elevation, obj.live.elevation if obj.live is not None else obj.elevation
+            ):
                 continue
             return obj
     return None
@@ -230,6 +241,14 @@ class Navigator:
             return category
         return None
 
+    def _static_blocker_at(self, tile: tuple[int, int], e: int) -> bool:
+        """Whether a static object stops a forced run on ``tile`` for a mover at elevation ``e``."""
+        tile_elevation = self.state.elevation(*tile)
+        return (
+            self.blocker_category(*tile, e if tile_elevation == 15 else tile_elevation)
+            is not None
+        )
+
     def warp_at(self, x: int, y: int, elevation: int) -> WarpInfo | None:
         for warp in self._warps.get((x, y), ()):
             if warp.elevation in (0, elevation):
@@ -277,6 +296,7 @@ class Navigator:
         ne = e if map_elev == 15 else map_elev
         warp = self.warp_at(nx, ny, e)
         traversal = None
+        run: tuple[tuple[int, int], ...] = ((nx, ny),)
         destination = (nx, ny)
         if forced:
             traversal = traverse_forced(self.state, d, from_xy=(x, y))
@@ -287,44 +307,45 @@ class Navigator:
             # run would otherwise be slid over: the plan would stall on the first slide. Stop the
             # run at the first such tile, as the game does, and refuse a run that never leaves its
             # own start tile (that is not progress).
-            destination = (x, y)
-            for tile in traversal.tiles:
-                tile_elevation = self.state.elevation(*tile)
-                if self.warp_at(*tile, e) is not None or self.blocker_category(
-                    *tile, e if tile_elevation == 15 else tile_elevation
-                ) is not None:
-                    break
-                destination = tile
-            if destination == (x, y):
+            #
+            # The landing and every executed-path field (tiles, cost, encounter risk, grass) come
+            # from this one prefix. Reading the untruncated run next to a truncated landing paid
+            # for steps the player never takes and described a path the run does not follow.
+            stop = next(
+                (
+                    index
+                    for index, tile in enumerate(traversal.tiles)
+                    if self.warp_at(*tile, e) is not None
+                    or self._static_blocker_at(tile, e)
+                ),
+                len(traversal.tiles),
+            )
+            run = traversal.tiles[:stop]
+            if not run:
                 return None
+            destination = run[-1]
             map_elev = self.state.elevation(*destination)
             ne = e if map_elev == 15 else map_elev
             warp = self.warp_at(*destination, e)
-        encounter_tiles = sum(
-            self.encounter_risk_at(*tile)
-            for tile in (traversal.tiles if traversal is not None else ((nx, ny),))
-        )
+        encounter_tiles = sum(self.encounter_risk_at(*tile) for tile in run)
         move = Move(
             direction=d,
             src=(x, y),
             dst=destination,
             kind="forced" if forced else "walk",
             cost=1
-            + (len(traversal.tiles) - 1 if traversal is not None else 0)
+            + (len(run) - 1)
             + ENCOUNTER_COST * encounter_tiles
             + (SCRIPT_TILE_COST if destination in self._script_tiles else 0),
             grass=info.tall_grass
-            or (
-                traversal is not None
-                and any(self._tile(*tile)[3].tall_grass for tile in traversal.tiles)
-            ),
+            or any(self._tile(*tile)[3].tall_grass for tile in run),
             encounter_tiles=encounter_tiles,
             script=destination in self._script_tiles,
             connection=self._connection_of(*destination),
             warp_index=warp.index if warp is not None else None,
             behavior_name=info.name,
-            forced_tiles=traversal.tiles if traversal is not None else (),
-            forced_landing=destination if traversal is not None else None,
+            forced_tiles=run if forced else (),
+            forced_landing=destination if forced else None,
         )
         return (destination[0], destination[1], ne), move
 

@@ -3439,7 +3439,9 @@ class FieldBuilder:
                     # Run opens once the static object on it is gone: name it, so the verdict reads
                     # "collect item ball N first" instead of a bare forced_movement.
                     blocker = N.first_static_blocker(
-                        state, _forced_run_tiles(relaxed_plan)
+                        state,
+                        _forced_run_tiles(relaxed_plan),
+                        elevation=state.player.elevation if state.player is not None else None,
                     )
                     if blocker is not None:
                         facts["static_blocker"] = {
