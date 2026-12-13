@@ -1157,7 +1157,7 @@ class FieldBuilder:
             )
             if cut_step.chooseable or _cut_approach_legal(nav, search):
                 options.append(cut_step)
-        elif cut_gate and not needs_cut:
+        elif cut_gate and not needs_cut and door_option is None:
             # The gate is a closed reachable forward goal and Cut is genuinely available, but
             # cut_door.offer() gave no full route to the door tile (a ``route search truncated
             # to keep the frontier reserve`` frame withholds the deep goal-warp). Still hand the
