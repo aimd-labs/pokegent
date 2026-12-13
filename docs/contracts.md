@@ -740,7 +740,9 @@ option-id grammar or second input lane exists.
    no-displacement verdict (`failure_reason=blocked`) and keeps `E_POSTCONDITION_NOT_MET`;
    `transition` is a map load in progress whose destination is not readable yet — and the same
    applies when a different map is already readable but the verifier did not confirm the
-   displacement, since a map read is not an arrival; `failed` is a
+   displacement, since a map read is not an arrival; a confirmed displacement does not upgrade
+   it either, because the walk verifier observes keys, not a finished load, so `map_changed` is
+   only ever reported on a settled movement scene; `failed` is a
    typed executor/adapter failure (timeout, unreadable endpoint) that is not a wall;
    `unverified` is a coordinate change or missing evidence RAM could not confirm. `dialog_started`,
    `battle_started`, `interrupted` and `rejected` are as before. It is never a success on

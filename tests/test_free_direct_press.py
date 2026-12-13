@@ -902,12 +902,54 @@ def test_a_transition_scene_is_only_a_map_change_with_a_readable_destination():
         )
         == direct.TRANSITION
     )
-    moved_map = _obs("field.map_transition", group=3, number=67, x=5, y=5)
-    assert (
-        direct.classify(before, moved_map, _outcome_result("applied", verified=True))
-        == direct.MAP_CHANGED
-    )
     assert "transition" in direct.OUTCOMES and "failed" in direct.OUTCOMES
+
+
+def test_a_verified_read_under_the_fade_is_still_a_transition():
+    """A load in progress is not an arrival, verified or not (#690 review).
+
+    ``field.map_transition`` means the destination is not readable yet, so a differing map key
+    read under the fade is the load itself. The existing walk verifier can return true the
+    moment a key differs, so a verified mid-transition read used to be reported as
+    ``map_changed`` -- a confirmed arrival the client would act on while the map is still
+    loading. Contracts section 23.5: ``map_changed`` is a destination read on a settled
+    movement scene; anything read mid-transition stays ``transition``.
+    """
+    before = _obs(FREE.scene_id)
+    mid = _obs("field.map_transition", group=3, number=67, x=5, y=5)
+    assert direct.classify(before, mid, _outcome_result("applied", verified=True)) == (
+        direct.TRANSITION
+    )
+    # Positive control: the same displacement, read once the fade is over, is an arrival.
+    landed = _obs(FREE.scene_id, group=3, number=67, x=5, y=5)
+    assert direct.classify(before, landed, _outcome_result("applied", verified=True)) == (
+        direct.MAP_CHANGED
+    )
+
+
+def test_the_walk_verifier_does_not_confirm_an_arrival_mid_transition():
+    """The verifier must not end the wait on a key that changed under the fade (#690 review).
+
+    ``moved`` is the walk postcondition: returning true there sets ``verified_outcome`` and
+    stops the settle wait immediately, which is what let a mid-load screen be classified as a
+    verified arrival. It has to keep polling; if the load never lands, the outcome is
+    ``transition``, decided by ``direct.classify``, not a success.
+    """
+    from pokegent.actions.field import controls
+
+    loading = SimpleNamespace(
+        scene=SimpleNamespace(scene_id="field.map_transition"),
+        before=_obs(FREE.scene_id).snapshot,
+        after=_obs("field.map_transition", group=3, number=67, x=5, y=5).snapshot,
+    )
+    assert controls.moved(loading) is False
+    # Positive control: the same displacement on a settled movement scene is movement.
+    landed = SimpleNamespace(
+        scene=SimpleNamespace(scene_id=FREE.scene_id),
+        before=_obs(FREE.scene_id).snapshot,
+        after=_obs(FREE.scene_id, group=3, number=67, x=5, y=5).snapshot,
+    )
+    assert controls.moved(landed) is True
 
 
 def test_a_readable_destination_without_verification_is_not_an_arrival():
