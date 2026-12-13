@@ -83,9 +83,10 @@ $ .venv/bin/python -m compileall -q pokegent addons tools tests
 (no output)
 ```
 
-Full text: `green.txt`. Whole suite on the same head: `5563 passed, 90 skipped, 1 error` — the error
-is `tests/test_wheel_packages_references.py`, which shells out to `python -m pip wheel` and this
-venv has no `pip`; it fails the same way on the untouched parent tree.
+Full text: `green.txt`. Whole suite on the same head (`pytest tests/ -q`, 463 s):
+`5889 passed, 93 skipped, 4 errors, 5 subtests passed`. All 4 errors are
+`tests/test_wheel_packages_references.py`, which shells out to `python -m pip wheel` and this venv
+has no `pip`; it errors the same way on the untouched parent tree.
 
 ## Not validated
 
