@@ -20,7 +20,8 @@ claims
 transition             map-load callbacks, ``Task_WarpAndLoadMap``, a locked fade: dialog family
 =====================  ===========================================================================
 
-Traps avoided (m21 section 3): stale ``sMenu`` / ``sYesNoWindowId`` (never read here), stale
+Traps avoided (m21 section 3): stale ``sMenu`` / ``sYesNoWindowId`` (read only through
+``yes_no_window_open``, which requires the two-entry menu on the named window), stale
 ``gBattle*`` (``in_battle`` is the gate), stale script ``native`` pointer (only looked at through
 ``script.running``), stale avatar block (``running_state`` alone is never used; ``moving`` looks
 at the
@@ -41,7 +42,7 @@ from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info
 from pokegent.games.gen3.firered.maps.map_schema import MapObject, MapState
 from pokegent.games.gen3.firered.reader import ui_symbols as U
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
-from pokegent.games.gen3.firered.reader.ui_schemas import UiEvidence
+from pokegent.games.gen3.firered.reader.ui_schemas import UiEvidence, yes_no_window_open
 
 FREE = "field.free"
 CURRENT = "field.current"
@@ -239,6 +240,13 @@ def classify(snapshot: StateSnapshot) -> Verdict | None:
                 },
             )
         return None  # field.scripted_movement / field.map_transition are the dialog family's
+
+    if yes_no_window_open(ui):
+        # A yes/no box is drawn on ``sYesNoWindowId`` and carries the two-entry ``sMenu`` the prompt
+        # draws: the dialog family claims ``dialog.yes_no`` for these frames, but at the 0.7 cap for
+        # an unreadable prompt, so a FIELD claim at 0.95 against it is scored as contradictory
+        # evidence and the scene goes unknown.  The free field must not be claimed while it is up.
+        return None
 
     # script shut down, controls free
     base: dict[str, Any] = {"callback": cb, "script": script.status_name}
