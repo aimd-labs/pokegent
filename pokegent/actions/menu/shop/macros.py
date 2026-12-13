@@ -10,6 +10,8 @@ from pokegent.actions.menu.shop import symbols as S
 from pokegent.games.gen3.firered.reader.ui_symbols import KEY_BITS
 
 HOLD, RELEASE = 4, 2
+#: A bag pocket read-back can still show the old pocket for a frame or two after a press.
+POCKET_PRESS_RETRIES = 4
 
 
 class CursorMismatch(RuntimeError):
@@ -355,11 +357,19 @@ def _sell_item(ctx: StepContext):
             break
         button = "right" if bag.pocket < target_pocket else "left"
         expected = bag.pocket + (1 if button == "right" else -1)
-        obs = yield from _press(snapshot, button)
-        snapshot = obs.snapshot
-        current = snapshot.ui.menu.bag if snapshot.ui and snapshot.ui.valid else None
-        if current is None or current.pocket != expected:
+        start = bag.pocket
+        for attempt in range(POCKET_PRESS_RETRIES + 1):
+            obs = yield from _press(snapshot, button)
+            snapshot = obs.snapshot
+            current = snapshot.ui.menu.bag if snapshot.ui and snapshot.ui.valid else None
             seen = None if current is None else current.pocket
+            if seen == expected:
+                break
+            # FireRed can still be consuming the previous bag input when the read-back frame
+            # arrives, so the pocket reports its old value for a frame or two after a press.
+            # That is a retry, not a mismatch (live-0779 `sell:218:1` cancelled the sale here).
+            if seen == start and attempt < POCKET_PRESS_RETRIES:
+                continue
             raise CursorMismatch(f"sell bag pocket read {seen}, expected {expected}")
     else:
         raise CursorMismatch(f"sell bag pocket {target_pocket} is not reachable")
