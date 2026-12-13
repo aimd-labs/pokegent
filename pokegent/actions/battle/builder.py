@@ -958,8 +958,9 @@ class BattleBuilder:
                     id="bag:use",
                     label="Use the highlighted item",
                     description=(
-                        "Press A on the open item menu: USE confirms the item the bag cursor is on, "
-                        "including a ball throw. The bag cursor chooses which item, not this option."
+                        "Press A on the open item menu: USE confirms the item the bag cursor "
+                        "is on, including a ball throw. The bag cursor chooses which item, "
+                        "not this option."
                     ),
                     legality=Legality.LEGAL,
                     executor_ref=R.BAG_USE,
