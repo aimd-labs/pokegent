@@ -83,10 +83,10 @@ MAP_RETRIES = 3  # an unreadable map block around a transition: re-read this oft
 UNKNOWN = "scene.unknown"
 UNKNOWN_WAITS = 40  # a transition frame no detector names (an unnamed callback): wait, never press
 UNKNOWN_WAIT_FRAMES = 6
-#: A map load in progress. The scene detector names it, the map block is unreadable until the new
-#: map is in RAM, and there is no input to give: a final-step warp is *landing* here, not being
-#: interrupted (live-0754: door warps ended as ``action.interrupted`` with ``progressed: false``
-#: after 1251 frames / 65 inputs).
+#: A map load in progress. The scene detector names it and the map block is unreadable until the
+#: new map is in RAM, so there is no input to give: an option that plans a map change is
+#: *landing* here, not being interrupted.  A warp whose fade starts before the plan's last move
+#: was reported ``action.interrupted`` with ``progressed: false`` and had to be re-decided.
 MAP_TRANSITION = "field.map_transition"
 TRANSITION_WAITS = 60
 TRANSITION_WAIT_FRAMES = 6
@@ -3384,6 +3384,7 @@ class FieldMacros:
                 outcome = yield from self._follow(
                     walk, plan, target, start_map,
                     ordinary_land=ordinary_land,
+                    crossing=expect_map is not None,
                     claimable_collect_npcs=claimable_collect_npcs,
                 )
                 if outcome == "replan":
@@ -3741,7 +3742,7 @@ class FieldMacros:
 
     def _follow(
         self, walk: _Walk, plan: T.Plan, target: T.Target, start_map: tuple[int, int],
-        *, ordinary_land: bool = False,
+        *, ordinary_land: bool = False, crossing: bool = False,
         claimable_collect_npcs: frozenset[int] = frozenset(),
     ) -> Generator[Step, Observation, str]:
         """Walk ``plan``. Returns ``arrived`` | ``engaged`` | ``replan`` | ``left_map`` |
@@ -3813,14 +3814,18 @@ class FieldMacros:
                 )
                 walk.steps += 1
                 walk.npc_waits = 0
-                ok = yield from self._adopt(walk, obs, start_map, final_step=len(moves) == 1)
+                ok = yield from self._adopt(
+                    walk, obs, start_map, final_step=len(moves) == 1, crossing=crossing
+                )
                 if ok != "ok":
                     return ok
                 if move.kind == "forced" and not _at(walk.state, move.dst):
                     obs = yield WaitUntil(
                         lambda candidate: _at_observation(candidate, move.dst), max_frames=240
                     )
-                    ok = yield from self._adopt(walk, obs, start_map, final_step=len(moves) == 1)
+                    ok = yield from self._adopt(
+                        walk, obs, start_map, final_step=len(moves) == 1, crossing=crossing
+                    )
                     if ok != "ok":
                         return ok
                 new = walk.state.player
@@ -3841,7 +3846,9 @@ class FieldMacros:
                         ),
                         max_frames=wait_frames,
                     )
-                    ok = yield from self._adopt(walk, obs, start_map, final_step=True)
+                    ok = yield from self._adopt(
+                        walk, obs, start_map, final_step=True, crossing=crossing
+                    )
                     if ok != "ok":
                         return ok
                 moves.pop(0)
@@ -3899,11 +3906,14 @@ class FieldMacros:
         start_map: tuple[int, int],
         *,
         final_step: bool = False,
+        crossing: bool = False,
         interaction: tuple[T.Approach, T.Target] | None = None,
     ) -> Generator[Step, Observation, str]:
         """Take the observation the executor handed back after the last step.
 
         Returns ``ok`` (controllable field scene, same map, readable), ``left_map`` or ``failed``.
+        ``crossing`` marks an option that plans a map change, so the transition one of its inputs
+        started is its own outcome on any step, not a foreign scene.
         A foreign scene makes this generator yield a step the executor refuses to send: the macro
         is interrupted there (``INTERRUPTED``), exactly as the contract wants. A map block that is
         unreadable for a moment (a transition) is re-read a few times.
@@ -3917,10 +3927,13 @@ class FieldMacros:
                 obs = yield Advance(UNKNOWN_WAIT_FRAMES)  # no input: the screen is in a transition
                 continue
             walk.unknown_waits = 0
-            if final_step and obs.scene.scene_id == MAP_TRANSITION:
-                # The final input started the very transition the option exists for.  The map
-                # block is unreadable until the destination is in RAM, so wait -- bounded, no
-                # input -- and let the read below decide ``left_map``.
+            if crossing and obs.scene.scene_id == MAP_TRANSITION:
+                # An input of a crossing option started the very transition the option exists
+                # for -- on any step, including one earlier than the plan expected.  The map
+                # block is unreadable until the destination is in RAM, so wait (bounded, no
+                # input) and let the read below decide ``left_map``.  Only an option that was
+                # *built with a destination* may claim a transition: an ordinary final step
+                # that runs into one keeps the old behaviour and interrupts.
                 walk.transition_waits += 1
                 if walk.transition_waits > TRANSITION_WAITS:
                     return "failed"
@@ -3929,7 +3942,13 @@ class FieldMacros:
             walk.transition_waits = 0
             if obs.scene.scene_id not in _MOVEMENT_SCENES:
                 m = obs.snapshot.map
-                if final_step and m is not None and _map_key(m) != start_map:
+                # ``final_step`` is the pre-existing claim: a walk whose last step changed the
+                # readable map has left it, planned or not (an unplanned change fails in
+                # ``_run`` as ``unexpected_map``).  ``crossing`` is the same claim for an option
+                # that plans the change on *any* of its steps; the map read below is what
+                # decides, and the destination/arrival tile stay the verifier's to check, so a
+                # wrong map is a mismatch, never a landing.
+                if (final_step or crossing) and m is not None and _map_key(m) != start_map:
                     walk.state = m
                     return "left_map"
                 # A final turn can cross directly into a scripted obstacle's text/battle on live
