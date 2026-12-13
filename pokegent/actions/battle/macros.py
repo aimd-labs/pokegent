@@ -61,6 +61,12 @@ BAG_OPEN_WAIT = 30
 BAG_LIST_WAIT = 120
 BAG_LIST_WALL_S = 10.0
 
+#: Bound for the item context menu to close after A on USE.  A committed USE leaves the bag (the
+#: throw animation, the item text, or the target picker) within a few frames; a menu that is still
+#: on ``context`` after this bound did not act on the press.
+BAG_USE_WAIT = 60
+BAG_USE_WALL_S = 5.0
+
 #: Post-step busy wait after a press that commits a turn or advances a text (``settle_frames`` /
 #: ``settle_wall_s`` of the specs below). Measured (the runtime contracts section
 # 7, row 9): with
@@ -172,11 +178,7 @@ def party_slot(obs: Observation) -> int | None:
 
 
 def submenu_cursor(obs: Observation) -> tuple[int, int] | None:
-    ui = obs.snapshot.ui
-    m = ui.menu.menu if ui else None
-    if m is None or not m.window_in_use or not m.consistent:
-        return None
-    return m.cursor_pos, m.max_cursor_pos
+    return S.menu_cursor(obs.snapshot)
 
 
 def bag_pocket(obs: Observation) -> int | None:
@@ -653,20 +655,51 @@ def throw_ball(ctx: StepContext) -> Macro:
     ctx.args["_done"] = True
 
 
+def _context_menu_closed(obs: Observation) -> bool:
+    return not (is_scene(obs, "battle.bag") and phase_of(obs) == "context")
+
+
 def bag_use(ctx: StepContext) -> Macro:
     """A on the item context menu: USE keeps the item the bag cursor is already on.
 
-    A ``battle.bag`` frame with ``phase == "context"`` means the game has an item selected and is
-    asking USE/CANCEL.  A is the only input that keeps the player's choice; ``back`` presses B and
-    throws the selection away, so the frame must not be the only option there.
+    The builder offers this option only for a frame whose menu cursor reads USE; this macro
+    rechecks the same evidence on the frame it was handed, because A means whatever the cursor
+    points at *now*: on CANCEL it is a cancellation, and with unreadable menu evidence nothing is
+    known about what A would do.  Both cases end without a tap.  After the press, a bag frame back
+    on the list is the selection being thrown away, not a USE, so it is not reported as one.
     """
     obs = _obs0(ctx)
-    before = (scene_of(obs), phase_of(obs))
-    obs = yield from press(obs, "a", NAV_WAIT)
-    if obs is not None and (scene_of(obs), phase_of(obs)) != before:
-        ctx.args["_done"] = True
+    scene, phase = scene_of(obs), phase_of(obs)
+    if not (is_scene(obs, "battle.bag") and phase == "context"):
+        where = f"{inner_scene_of(obs)}/{phase or '?'}"
+        _abort(ctx, f"bag_use needs the item context menu, not {where}")
         return
-    _abort(ctx, "the item context menu did not react to A")
+    cursor = submenu_cursor(obs)
+    if cursor != S.BAG_CONTEXT_USE_CURSOR:
+        _abort(ctx, f"the item context menu does not have USE under the cursor ({cursor!r})")
+        return
+    obs = yield from press(obs, "a", NAV_WAIT)
+    if obs is None:
+        _abort(ctx, "no frame after A on the item context menu")
+        return
+    if (scene_of(obs), phase_of(obs)) == (scene, phase):
+        obs = yield WaitUntil(
+            _context_menu_closed,
+            max_frames=BAG_USE_WAIT,
+            max_wall_s=BAG_USE_WALL_S,
+            failure_reason="the item context menu did not react to A",
+        )
+    if is_scene(obs, "battle.bag") and phase_of(obs) == "list":
+        _abort(
+            ctx,
+            "the item context menu fell back to the bag list: the selection was cancelled, "
+            "not used",
+        )
+        return
+    if is_scene(obs, "battle.bag") and phase_of(obs) == "context":
+        _abort(ctx, "the item context menu did not react to A")
+        return
+    ctx.args["_done"] = True
 
 
 # -- single presses --------------------------------------------------------------------------------

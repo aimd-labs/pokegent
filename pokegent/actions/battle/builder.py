@@ -949,21 +949,24 @@ class BattleBuilder:
 
     def _bag(self, ctx: BuildContext, view: BattleView, phase: str) -> FrameDraft:
         options: tuple[Option, ...] = (self._back_option("Close the bag", verb="CANCEL"),)
-        if phase == "context":
-            # The game has an item selected and is asking USE/CANCEL.  Offering only B here was the
-            # whole frame: the model could not confirm what it had picked, and the live trace shows
-            # it pressing B and losing the throw (runs/live-0778 seq 15586, 18.5 s of a battle).
+        if phase == "context" and S.menu_cursor(ctx.snapshot) == S.BAG_CONTEXT_USE_CURSOR:
+            # The game has an item selected and is asking USE/CANCEL.  Offering only B here left the
+            # model with just the input that cancels the item it had picked.  The cursor is the only
+            # evidence of what A means, so the option exists only while it reads USE: on CANCEL (or
+            # with unreadable menu evidence) A is not a USE and is not offered as one.  The macro
+            # re-reads the same evidence before it presses.
             options = (
                 Option(
                     id="bag:use",
                     label="Use the highlighted item",
                     description=(
-                        "Press A on the open item menu: USE confirms the item the bag cursor "
-                        "is on, including a ball throw. The bag cursor chooses which item, "
-                        "not this option."
+                        "Press A on the open item menu: USE confirms the item the bag cursor is "
+                        "on, including a ball throw. The bag cursor chooses which item, not "
+                        "this option."
                     ),
                     legality=Legality.LEGAL,
                     executor_ref=R.BAG_USE,
+                    postcondition_ref=R.PC_BAG_USE,
                     verb="USE",
                 ),
             ) + options
