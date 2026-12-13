@@ -2343,6 +2343,7 @@ class Runner:
                     or self._interrupted_by_battle(result)
                 ),
                 option_id=option_id,
+                menu=frame.scene_id in _FIELD_MENU_SCENES,
                 cycle_verified=(
                     result.status is ActionStatus.APPLIED
                     and result.verified_outcome is True

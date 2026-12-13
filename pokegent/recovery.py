@@ -53,9 +53,15 @@ class ProgressMonitor:
         loop_signature_limit: int = 4,
         loop_min_cycles: int = 3,
         exit_cycle_guard: bool = False,
+        menu_decision_limit: int | None = None,
     ) -> None:
+        if menu_decision_limit is None:
+            # A menu screen changes neither position, party, bag nor flags, so its decisions
+            # can never retire the field budget honestly; give them their own, larger bound.
+            menu_decision_limit = decision_limit * 3
         for name, value in (
             ("decision_limit", decision_limit),
+            ("menu_decision_limit", menu_decision_limit),
             ("loop_window", loop_window),
             ("loop_distinct_limit", loop_distinct_limit),
             ("loop_signature_limit", loop_signature_limit),
@@ -64,9 +70,11 @@ class ProgressMonitor:
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be an integer >= 1")
         self.decision_limit = decision_limit
+        self.menu_decision_limit = menu_decision_limit
         self.last_progress_at = now
         self.last_progress_iteration = 0
         self.decisions_since_progress = 0
+        self.menu_decisions_since_progress = 0
         self._signature: str | None = None
         self._verified_before: str | None = None
         self.loop_window = loop_window
@@ -175,10 +183,14 @@ class ProgressMonitor:
         option_id: str | None = None,
         cycle_verified: bool = False,
         repeat_eligible: bool = False,
+        menu: bool = False,
     ) -> None:
         if repeat_eligible and option_id:
             self._repeat_window.append(option_id)
-        self.decisions_since_progress += 1
+        if menu:
+            self.menu_decisions_since_progress += 1
+        else:
+            self.decisions_since_progress += 1
         self._verified_before = self._signature if verified else None
         if verified and option_id and self._signature is not None:
             self._window.append((option_id, self._signature))
@@ -223,6 +235,8 @@ class ProgressMonitor:
     def due_reason(self) -> str | None:
         if self.decisions_since_progress >= self.decision_limit:
             return f"decision_limit:{self.decisions_since_progress}"
+        if self.menu_decisions_since_progress >= self.menu_decision_limit:
+            return f"menu_limit:{self.menu_decisions_since_progress}"
         return self.loop_reason() or self.alternating_reason() or self.exit_cycle_reason()
 
     def exit_cycle_reason(self) -> str | None:
@@ -329,6 +343,7 @@ class ProgressMonitor:
         self.last_progress_at = now
         self.last_progress_iteration = iteration
         self.decisions_since_progress = 0
+        self.menu_decisions_since_progress = 0
         self._verified_before = None
         # Loop evidence is cleared ONLY on durable-progress rearm / recovery arm, never on
         # a positional ping (which changes position yet is still a closed loop, issue #35).
