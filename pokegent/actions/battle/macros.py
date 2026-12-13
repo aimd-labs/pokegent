@@ -653,6 +653,22 @@ def throw_ball(ctx: StepContext) -> Macro:
     ctx.args["_done"] = True
 
 
+def bag_use(ctx: StepContext) -> Macro:
+    """A on the item context menu: USE keeps the item the bag cursor is already on.
+
+    A ``battle.bag`` frame with ``phase == "context"`` means the game has an item selected and is
+    asking USE/CANCEL.  A is the only input that keeps the player's choice; ``back`` presses B and
+    throws the selection away, so the frame must not be the only option there.
+    """
+    obs = _obs0(ctx)
+    before = (scene_of(obs), phase_of(obs))
+    obs = yield from press(obs, "a", NAV_WAIT)
+    if obs is not None and (scene_of(obs), phase_of(obs)) != before:
+        ctx.args["_done"] = True
+        return
+    _abort(ctx, "the item context menu did not react to A")
+
+
 # -- single presses --------------------------------------------------------------------------------
 
 
@@ -878,6 +894,15 @@ def executors() -> tuple[ExecutorSpec, ...]:
             allowed_scenes=_MENUS,
             max_inputs=24,
             **big,
+        ),
+        ExecutorSpec(
+            R.BAG_USE,
+            ExecutionKind.ATOMIC,
+            bag_use,
+            {},
+            allowed_scenes=frozenset({"battle.bag"}),
+            max_inputs=2,
+            **text,
         ),
         ExecutorSpec(
             R.ADVANCE_TEXT,
