@@ -81,7 +81,10 @@ def test_unknown_map_names_the_real_maps_it_is_near():
     (detail,) = _unknown_map_details(result)
     assert detail.startswith("no map named 'OneIsland_Mart'")
     assert "nearest real names:" in detail
-    listed = [part.strip().rstrip("?") for part in detail.split("nearest real names:")[1].split(",")]
+    listed = [
+        part.strip().rstrip("?")
+        for part in detail.split("nearest real names:")[1].split(",")
+    ]
     assert listed, detail
     assert set(listed) <= set(MAPS), listed  # only names that exist
     # One Island's mart counter is real, so the near miss must show a mart map somewhere.
