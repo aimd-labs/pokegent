@@ -29,6 +29,13 @@ ROUTE_STEP_ESCALATION = "multiple_route_steps"
 #: Escalation reason used when System One's pick would confirm an irreversible action.
 IRREVERSIBLE_ESCALATION = "irreversible_option"
 
+#: Escalation reason for a provider pick of a party-menu field move (``ctl:field_move:*``).
+#: The field-move verifier proves a usable non-menu state after the attempt, not that the
+#: requested effect happened or that the game refused it, so a model pick is no evidence the
+#: move did anything: those picks stay agent-owned. Bounded walking/face/press controls keep
+#: the fast path, because the pixels and RAM their verifier reads do prove the effect.
+FIELD_MOVE_CONTROL_ESCALATION = "field_move_control"
+
 #: Option-id prefixes that name a movement target the route can substitute for a pick.
 NAVIGATION_ID_PREFIXES = frozenset({"warp", "edge", "fly", "tile"})
 
@@ -357,6 +364,9 @@ class HybridDecider:
         confidence = system_claim.confidence if system_claim is not None else None
         # Confidence is not evidence about an irreversible action; the post-veto choice decides.
         irreversible = self._irreversible_choice(frame, served)
+        # Same reason for the party-menu field moves: nothing proves the effect, so only the
+        # agent may pick one (see FIELD_MOVE_CONTROL_ESCALATION).
+        field_move_control = self._field_move_control_choice(frame, served)
         # The decision's own exception is the availability evidence; no health probe. Only a
         # breaker-open failure is circuit-open: an unavailable provider (connection/429/5xx) is
         # an outage, not a breaker. ``SyncDecider.health()`` stays for status calls only.
@@ -381,6 +391,7 @@ class HybridDecider:
             or circuit_open
             or stuck
             or irreversible
+            or field_move_control
             or veto_reason is not None
             or low_confidence
         )
@@ -420,6 +431,8 @@ class HybridDecider:
                 if system_error
                 else IRREVERSIBLE_ESCALATION
                 if irreversible
+                else FIELD_MOVE_CONTROL_ESCALATION
+                if field_move_control
                 else veto_reason
                 if veto_reason is not None
                 else "low_confidence"
@@ -747,6 +760,24 @@ class HybridDecider:
             (option for option in frame.chooseable() if option.id == result.option_id), None
         )
         return chosen is not None and _irreversible(chosen)
+
+    @staticmethod
+    def _field_move_control_choice(frame: DecisionFrame, result: ChoiceResult | None) -> bool:
+        """Whether System One's pick is a party-menu field move control.
+
+        ``ctl:field_move:*`` runs a field move whose verifier only proves a usable non-menu
+        state afterwards, so a pick is no evidence the move did anything. Until the effect
+        (or the game's refusal) is verified, that choice stays agent-owned; picks of anything
+        else, including the proven walking controls, are unchanged.
+        """
+        if result is None:
+            return False
+        chosen = next(
+            (option for option in frame.chooseable() if option.id == result.option_id), None
+        )
+        if chosen is None or chosen.facts.get("core_control") is not True:
+            return False
+        return chosen.facts.get("control") == "field_move"
 
     def _emit_handoff_expired(
         self, frame: DecisionFrame, reason: str, ownership: str, exc: Exception
