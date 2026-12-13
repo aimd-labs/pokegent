@@ -93,15 +93,28 @@ def waterfall_failure_reason(ctx: VerifyContext) -> str | None:
         return "waterfall_arrival_map_changed"
     destination = ctx.option.facts.get("waterfall_destination")
     if destination is None:
-        destination = (ctx.args["destination_x"], ctx.args["destination_y"])
+        dest_x = ctx.args.get("destination_x")
+        dest_y = ctx.args.get("destination_y")
+        destination = None if dest_x is None or dest_y is None else (dest_x, dest_y)
+    arrival = (after.player.avatar_x, after.player.avatar_y)
+    if destination is not None and arrival == tuple(destination):
+        return None
+    # A climb cannot change the face's column: graph.py:1202 gates every kind="waterfall" edge
+    # to direction N (one +1-tile row per edge), so the expected column is the one in the
+    # verified source/destination geometry. Deriving it is what stops a northern tile on any
+    # other face -- or a sideways step -- from counting as an arrival; when the geometry is
+    # unreadable there is nothing to derive, so fail closed instead of treating the missing
+    # key as an ascent.
+    expected_x = destination[0] if destination is not None else ctx.args.get("source_x")
+    if expected_x is None:
+        return "waterfall_arrival_unreadable"
+    if after.player.avatar_x != expected_x:
+        return "waterfall_arrival_mismatch"
     # FireRed's Waterfall climbs the WHOLE face in one action and settles the avatar on the
-    # face-top tile, north of the row the graph's single +1 edge destination predicted (the
-    # graph emits only direction-N climbs: graph.py gates kind="waterfall" to N). Accept
-    # arrival ascended strictly north of the source row; keep exact-tile as a fallback.
-    if (
-        after.player.avatar_y >= ctx.args.get("source_y", after.player.avatar_y)
-        and (after.player.avatar_x, after.player.avatar_y) != tuple(destination)
-    ):
+    # face-top tile, north of the row the graph's single +1 edge destination predicted.
+    # Accept arrival ascended strictly north of the source row; keep exact-tile as a fallback.
+    source_y = ctx.args.get("source_y")
+    if source_y is None or after.player.avatar_y >= source_y:
         return "waterfall_arrival_mismatch"
     return None
 
