@@ -10,8 +10,9 @@ from pokegent.actions.menu.shop import symbols as S
 from pokegent.games.gen3.firered.reader.ui_symbols import KEY_BITS
 
 HOLD, RELEASE = 4, 2
-#: A bag pocket read-back can still show the old pocket for a frame or two after a press.
-POCKET_PRESS_RETRIES = 4
+# The native pocket switch owns the menu while it animates and keeps consuming pocket
+# inputs, so the RAM pocket keeps reading the old value for a few frames after the tap.
+POCKET_SETTLE_FRAMES = 24
 
 
 class CursorMismatch(RuntimeError):
@@ -344,6 +345,23 @@ def _done_quit(ctx: StepContext):
     yield _tap("b")
 
 
+def _pocket_settled(snapshot, expected: int) -> bool:
+    """Whether the bag has finished switching and shows ``expected`` as its live pocket.
+
+    The switch is only over when the pocket reads the requested value *and* the shop's own
+    evidence no longer reports a bag transition: during the animation the pocket can already
+    read the target while the switch still owns the menu and would consume further presses.
+    """
+    ui = snapshot.ui
+    if not snapshot.usable or ui is None or not ui.valid:
+        return False
+    bag = ui.menu.bag
+    if bag is None or bag.pocket != expected:
+        return False
+    result = E.classify(snapshot)
+    return result is not None and result.scene_id == R.SELL_LIST and not result.busy
+
+
 def _sell_item(ctx: StepContext):
     """Move the RAM-owned bag cursor to the requested item and open it."""
     target_pocket = int(ctx.args["pocket_index"])
@@ -356,21 +374,39 @@ def _sell_item(ctx: StepContext):
         if bag.pocket == target_pocket:
             break
         button = "right" if bag.pocket < target_pocket else "left"
-        expected = bag.pocket + (1 if button == "right" else -1)
-        start = bag.pocket
-        for attempt in range(POCKET_PRESS_RETRIES + 1):
+        previous = bag.pocket
+        expected = previous + (1 if button == "right" else -1)
+        # One read after the tap is not enough: while the switch animates the pocket still
+        # reads ``previous``, and a second press there would chain past ``expected``.  Wait
+        # with no input for the switch to settle, and re-press at most once — only when a
+        # settled, input-ready sell list is still on ``previous``, i.e. the game never took
+        # the tap.
+        settled = False
+        for attempt in range(2):
             obs = yield from _press(snapshot, button)
             snapshot = obs.snapshot
+            for _ in range(POCKET_SETTLE_FRAMES):
+                current = snapshot.ui.menu.bag if snapshot.ui and snapshot.ui.valid else None
+                if current is None:
+                    raise CursorMismatch("sell bag cursor is unreadable during the pocket switch")
+                if current.pocket == expected:
+                    if _pocket_settled(snapshot, expected):
+                        settled = True
+                        break
+                elif current.pocket != previous:
+                    raise CursorMismatch(
+                        f"sell bag pocket chained to {current.pocket}, expected {expected}"
+                    )
+                obs = yield Advance(1)
+                snapshot = obs.snapshot
+            if settled:
+                break
             current = snapshot.ui.menu.bag if snapshot.ui and snapshot.ui.valid else None
             seen = None if current is None else current.pocket
-            if seen == expected:
-                break
-            # FireRed can still be consuming the previous bag input when the read-back frame
-            # arrives, so the pocket reports its old value for a frame or two after a press.
-            # That is a retry, not a mismatch (live-0779 `sell:218:1` cancelled the sale here).
-            if seen == start and attempt < POCKET_PRESS_RETRIES:
-                continue
-            raise CursorMismatch(f"sell bag pocket read {seen}, expected {expected}")
+            if attempt == 1 or seen != previous or not _pocket_settled(snapshot, previous):
+                raise CursorMismatch(
+                    f"sell bag pocket did not settle on {expected} after the switch (read {seen})"
+                )
     else:
         raise CursorMismatch(f"sell bag pocket {target_pocket} is not reachable")
 
