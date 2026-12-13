@@ -201,6 +201,12 @@ def classify(before: Any, after: Any, result: Any) -> str:
         # review). The verifier now refuses to confirm one, and this stays typed regardless.
         return TRANSITION
     if start is not None and end is not None and end[:2] != start[:2]:
+        if scene_id not in C._MOVEMENT_SCENES:
+            # A takeover scene (menu, script, forced movement) on the new map owns the frame, so
+            # the change is real but the arrival is not settled: `moved` returns `after.usable`
+            # for those scenes, which would otherwise let a verified read of a menu-labelled map
+            # become `map_changed` (contracts section 23.5).
+            return INTERRUPTED
         if verified:
             return MAP_CHANGED
         # A readable destination is not an arrival: the fade can still be up and the walk verifier

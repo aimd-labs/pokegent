@@ -981,6 +981,25 @@ def test_a_readable_destination_without_verification_is_not_an_arrival():
     assert direct.classify(before, same_map, timed_out) == direct.UNVERIFIED
 
 
+def test_a_changed_map_under_a_takeover_scene_is_interrupted_not_an_arrival():
+    """A verified read on a different map still needs a settled movement scene.
+
+    The walk verifier returns `after.usable` for a takeover scene such as `menu.open`, so a
+    verified result can coexist with a scene that owns the frame. With the map changed as well,
+    calling that `map_changed` hands the agent a success while a menu waits for an answer
+    (contracts section 23.5: `map_changed` is a settled arrival).
+    """
+    before = _obs(FREE.scene_id)
+    arrived = {"group": 3, "number": 67, "x": 5, "y": 5}
+    verified = _outcome_result("applied", verified=True)
+    menu_after_warps = _obs("menu.open", **arrived)
+    assert direct.classify(before, menu_after_warps, verified) == direct.INTERRUPTED
+    # The same takeover on the same map is already interrupted.
+    assert direct.classify(before, _obs("menu.open", x=13, y=27), verified) == direct.INTERRUPTED
+    # A settled movement scene on the new map is still the arrival.
+    assert direct.classify(before, _obs(FREE.scene_id, **arrived), verified) == direct.MAP_CHANGED
+
+
 # -- the real executor and verifier across a map load -------------------------------------------
 
 
