@@ -418,3 +418,50 @@ class UiEvidence(_Frozen):
         }
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         return "sha256:" + hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
+def _live_menu_on_window(ui: UiEvidence, window_id: int) -> bool:
+    """A real menu is drawing on ``window_id`` right now (so the slot is not a leftover)."""
+    menu = ui.menu
+    for other in (menu.multichoice, menu.list_menu):
+        if other is not None and other.window_in_use and other.window_id == window_id:
+            return True
+    start = menu.start_menu
+    return bool(start is not None and start.task_active and start.window_id == window_id)
+
+
+def stale_yes_no_window(ui: UiEvidence) -> bool:
+    """The window pair a closed yes/no box left behind: allocated window, two-entry menu, no box.
+
+    ``gWindows`` allocation outlives the box, and the next menu reuses the slot, so a closed
+    prompt can leave ``sYesNoWindowId`` AND a consistent two-entry ``sMenu`` on that window while
+    the screen shows nothing -- reading that pair as a prompt withholds every walk verb on a blank
+    overworld (live-0769 soft-lock after the nurse goodbye box).  What separates a live prompt from
+    a leftover pair is the *owner* of the input, and it has to be positively absent:
+
+    * ``yes_no.task_active`` observed ``False`` -- the yes/no input task is gone.  ``None`` (the
+      task name is unresolved for this ROM profile, or the walk of the task list was incomplete)
+      is unknown evidence and never proves staleness; a real prompt whose task cannot be
+      resolved still holds the gate.
+    * ``text.field_message_task`` observed ``False`` -- a field script yes/no is drawn by the field
+      message box, so no box means no prompt and no menu, whatever the window structures say.
+    * no other live menu (multichoice, list, start) is drawing on the same window id -- the slot
+      may have been recycled by a real menu that owns the screen even though the yes/no structures
+      look stale.
+    """
+    yn, sm = ui.menu.yes_no, ui.menu.menu
+    if not (
+        yn is not None
+        and yn.window_in_use
+        and sm is not None
+        and sm.window_in_use
+        and sm.window_id == yn.window_id
+        and sm.min_cursor_pos == 0
+        and sm.max_cursor_pos == 1
+    ):
+        return False
+    if yn.task_active is not False:
+        return False
+    if ui.text.field_message_task is not False:
+        return False
+    return not _live_menu_on_window(ui, yn.window_id)

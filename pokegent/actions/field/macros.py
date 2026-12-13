@@ -55,6 +55,7 @@ from pokegent.games.gen3.firered.maps import map_constants as K
 from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info
 from pokegent.games.gen3.firered.maps.map_motion import predict_step, traverse_forced
 from pokegent.games.gen3.firered.maps.map_schema import MapState
+from pokegent.games.gen3.firered.reader.ui_schemas import stale_yes_no_window
 from pokegent.games.gen3.moves.learn import confirm_learning
 from pokegent.games.gen3.moves.learn import replace_move as forget_move_macro
 from pokegent.pipeline import Observation
@@ -321,8 +322,12 @@ def _free_field_observation(obs) -> bool:
                 menu.bag is not None and menu.bag.active_hint is True,
                 menu.party is not None and menu.party.active_hint is True,
                 menu.list_menu is not None and menu.list_menu.window_in_use,
-                menu.menu is not None and menu.menu.window_in_use,
-                menu.yes_no is not None and menu.yes_no.window_in_use,
+                menu.menu is not None
+                and menu.menu.window_in_use
+                and not stale_yes_no_window(ui),
+                menu.yes_no is not None
+                and menu.yes_no.window_in_use
+                and not stale_yes_no_window(ui),
                 menu.summary_screen_open,
             )
         )
