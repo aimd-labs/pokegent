@@ -55,7 +55,7 @@ BAG_OPEN_WAIT = 30
 #: The A press hands the frame from ``battle.action`` to ``battle.animation``/reshow and then to
 #: ``battle.bag``, where the menu reads ``settling`` until CB2_BagMenuRun has faded it in. The
 #: executor ends its post-press busy wait on that scene hand-over, so the macro's first
-#: ``battle.bag`` frame is not the verdict (live-0758 aborted on it twice, "the bag did not open
+#: ``battle.bag`` frame is not the verdict (a live run aborted on it twice, "the bag did not open
 #: (battle.bag/settling)", and no ball could be thrown). The fade measured ~35 frames; the bound is
 #: generous, and the wall bound stops a stalled emulator from hanging the run.
 BAG_LIST_WAIT = 120
