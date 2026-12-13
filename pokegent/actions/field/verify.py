@@ -98,10 +98,10 @@ def waterfall_failure_reason(ctx: VerifyContext) -> str | None:
     # face-top tile, north of the row the graph's single +1 edge destination predicted (the
     # graph emits only direction-N climbs: graph.py gates kind="waterfall" to N). Accept
     # arrival ascended strictly north of the source row; keep exact-tile as a fallback.
-    if (
-        after.player.avatar_y >= ctx.args.get("source_y", after.player.avatar_y)
-        and (after.player.avatar_x, after.player.avatar_y) != tuple(destination)
-    ):
+    if after.player.avatar_y >= ctx.args.get("source_y", after.player.avatar_y) and (
+        after.player.avatar_x,
+        after.player.avatar_y,
+    ) != tuple(destination):
         return "waterfall_arrival_mismatch"
     return None
 
@@ -173,12 +173,52 @@ def at_tile(ctx: VerifyContext) -> bool:
     )
 
 
+def _away_from_tile(before: MapState, after: MapState) -> str | None:
+    """Why a press is not a turn: the avatar left its map or its tile under it.
+
+    A turn moves nothing. A press the game read as a step walks a tile and still faces the way it
+    went, and a door warp lands with the facing the press asked for -- both read as ``applied``
+    from the facing byte alone (review on #723). The map and the avatar tile decide.
+    """
+    if before.player is None or after.player is None:
+        return "player block unreadable: a turn cannot be proven"
+    if _key(after) != _key(before):
+        return (
+            f"the map changed under the press "
+            f"({before.identity.name} -> {after.identity.name}): a warp, not a turn"
+        )
+    if (after.player.avatar_x, after.player.avatar_y) != (
+        before.player.avatar_x,
+        before.player.avatar_y,
+    ):
+        return (
+            f"the avatar left its tile "
+            f"({before.player.avatar_x},{before.player.avatar_y} -> "
+            f"{after.player.avatar_x},{after.player.avatar_y}): an unintended step, not a turn"
+        )
+    return None
+
+
+def facing_failure_reason(ctx: VerifyContext) -> str | None:
+    before, after = ctx.before.map, ctx.after.map
+    if before is None or after is None:
+        return "map unreadable: a turn cannot be proven"
+    displaced = _away_from_tile(before, after)
+    if displaced is not None:
+        return displaced
+    player = after.player
+    if player is None or player.facing is None:
+        return "facing byte unreadable: a turn cannot be proven"
+    return None
+
+
 def facing(ctx: VerifyContext) -> bool:
+    """A turn-only action: same map, same tile, and the asked facing."""
+    if facing_failure_reason(ctx) is not None:
+        return False
     after = ctx.after.map
-    return bool(
-        after is not None and after.player is not None
-        and after.player.facing == ctx.args["turn_to"]
-    )  # fmt: skip
+    player = after.player if after is not None else None
+    return player is not None and player.facing == ctx.args["turn_to"]
 
 
 def script_done(ctx: VerifyContext) -> bool:
@@ -484,7 +524,13 @@ def verifier_specs(*, item_catalog: ItemCatalog | None = None) -> list[VerifierS
         VerifierSpec("field.strength_armed", strength_armed, max_frames=90, max_wall_s=10.0),
         VerifierSpec(PC_BOULDER, boulder_progress, max_frames=90, max_wall_s=10.0),
         VerifierSpec(B.PC_AT_TILE, at_tile, max_frames=30, max_wall_s=10.0),
-        VerifierSpec(B.PC_FACING, facing, max_frames=30, max_wall_s=10.0),
+        VerifierSpec(
+            B.PC_FACING,
+            facing,
+            max_frames=30,
+            max_wall_s=10.0,
+            failure_reason=facing_failure_reason,
+        ),  # fmt: skip
         VerifierSpec(B.PC_SCRIPT_DONE, script_done, max_frames=60, max_wall_s=10.0),
         VerifierSpec(B.PC_MENU_OPEN, start_menu_open, max_frames=180, max_wall_s=15.0),
         VerifierSpec("field.bike_on", bike_on, max_frames=180, max_wall_s=15.0),
