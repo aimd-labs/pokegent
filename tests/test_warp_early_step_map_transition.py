@@ -6,10 +6,11 @@ to recognise ``field.map_transition`` only on the final step, so an early fade w
 foreign scene: the action ended ``interrupted`` with ``progressed: false`` and the decider spent
 another turn on an option that had already done its job.
 
-The option here is offered *with* a destination, so the map change is its own purpose: the action
-waits the transition out (no input) and lets the map read prove the landing.  The negative
-controls below keep the wait honest -- an unplanned destination, a fade back to the source map, a
-fade that never ends and an unrelated scene taking over must not be reported as a landing.
+The claim is the *option's*, not the plan's shape: only an option built with a destination
+(``expect_map``) may wait a transition out.  The negative controls below keep that honest -- an
+unplanned destination, a fade back to the source map, a fade that never ends, an unrelated scene
+taking over, an ordinary final step that runs into a transition, and a landing that is on the
+destination map but not on its warp tile must all refuse the landing.
 
 Invented map data only: no ROM tables, names or captured snapshots.
 """
@@ -32,6 +33,8 @@ from pokegent.pipeline import Observation, Perception, PerceptionKind
 from pokegent.state.scenes import SceneResult
 
 WARP_ID = f"warp:{SOURCE[0]}:{SOURCE[1]}:1"
+#: A walk with **no** destination attached: it promises nothing about the map.
+TILE_OPTION_ID = "tile:0:2"
 TRANSITION = "field.map_transition"
 FOREIGN = "field.scripted_movement"
 BATTLE = "battle.intro"
@@ -41,33 +44,54 @@ ENDLESS_FADE_FRAMES = 100_000
 #: measure the wait without importing the fix it is meant to fail on.
 TRANSITION_WAIT_FRAMES = 6
 WAIT_BUDGET = 60 * TRANSITION_WAIT_FRAMES
+_FACING = {"up": "N", "down": "S", "left": "W", "right": "E"}
 
 
-class _EarlyFade:
-    """Two-step plan whose map load starts on the *first* step instead of the last.
+class _Fade:
+    """A walk whose map load starts on a step of our choosing.
 
     Fade length is counted in **frames** the game actually runs, never in observations: the
     wait is only bounded correctly if it is measured in the units the console advances.
     ``landing`` is the map the fade arrives on, ``result_scene`` the scene the detector names
     while it lasts, so the planned / unplanned / foreign split is driven from the same fake.
+    ``option_id`` selects the option the decider picks: the warp (built with a destination) or an
+    ordinary tile walk (built without one).  ``fade_on_step`` is which real step starts the load.
     """
 
-    def __init__(self, *, landing=DEST, fade_frames=37, result_scene=TRANSITION):
+    def __init__(
+        self,
+        *,
+        landing=DEST,
+        fade_frames=37,
+        result_scene=TRANSITION,
+        fade_on_step=1,
+        option_id=WARP_ID,
+        press="up",
+        landing_warp=(2, 2),
+        scene_after_landing="field.free",
+    ):
         ladder = _warp(1, 2, 0, 0, behavior=MB["MB_LADDER"], kind="ladder", trigger="step")
         self.source = _state((ladder,), (((2, 0), 2),))
         self.state = self.source.model_copy(update={"player": _player(2, 2)})
         self.landing = landing
         self.result_scene = result_scene
         self.fade_frames = fade_frames
+        self.fade_on_step = fade_on_step
+        self.option_id = option_id
+        self.press = press
+        self.landing_warp = landing_warp
+        self.scene_after_landing = scene_after_landing
         self.frames = 0
         #: Frame count at which the destination is in RAM; ``None`` until the fade starts.
         self.landed_at = None
         self.warped = False
+        self.steps_taken = 0
         self.advances = 0
         self.taps = []
         #: Set once the transition wait has to advance frames for the first time.
         self.wait_started = False
         self.taps_during_wait = 0
+        self.taps_after_landing = 0
         self.builder = FieldBuilder(field_menu=False)
 
     def bind_settle(self, _settle):
@@ -79,6 +103,21 @@ class _EarlyFade:
     def fade_running(self):
         return self.landed_at is not None and self.frames < self.landed_at
 
+    def landed(self):
+        return self.landed_at is not None and not self.fade_running()
+
+    def _landing_state(self):
+        warps = ()
+        if self.landing_warp is not None:
+            # The destination map's own warp row, so the verifier's arrival-tile check runs.
+            warps = (
+                _warp(
+                    0, self.landing_warp[0], self.landing_warp[1], 0,
+                    behavior=MB["MB_LADDER"], kind="ladder", trigger="step", dest=SOURCE,
+                ),
+            )
+        return _state(warps, identity=self.landing)
+
     def observe(self):
         snap = _execution_snapshot(self.state, sequence=self.frames + 1, frames=self.frames)
         if self.fade_running():
@@ -87,6 +126,8 @@ class _EarlyFade:
                 snap.model_copy(update={"map": None}),
                 SceneResult(scene_id=self.result_scene, confidence=1),
             )
+        if self.landed():
+            return Observation(snap, SceneResult(scene_id=self.scene_after_landing, confidence=1))
         return Observation(snap, SceneResult(scene_id="field.free", confidence=1))
 
     def perceive(self, decision_id, previous=None, recent_failed=(), *, confirm=True):
@@ -116,19 +157,34 @@ class _EarlyFade:
         self.taps.append(buttons)
         if self.wait_started and self.fade_running():
             self.taps_during_wait += 1
+        if self.landed():
+            self.taps_after_landing += 1
         self.frames += hold + wait
-        assert buttons == "up"
+        assert buttons == self.press
         player = self.state.player
-        if player.facing != "N":
+        assert player is not None
+        facing = _FACING[self.press]
+        if player.facing != facing:
             # A turn, not a step: the game only walks on a facing that matches the press.
             self.state = self.state.model_copy(
-                update={"player": player.model_copy(update={"facing": "N"})}
+                update={"player": player.model_copy(update={"facing": facing})}
             )
             return
         if self.warped:
             return
-        # The map load starts here -- on the first step of a two-step plan.
-        self.state = _state((), identity=self.landing)
+        self.steps_taken += 1
+        if self.steps_taken < self.fade_on_step:
+            # An ordinary step: the avatar moves, the map does not change.
+            dx, dy = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[self.press]
+            self.state = self.state.model_copy(
+                update={"player": player.model_copy(update={
+                    "x": player.x + dx, "y": player.y + dy,
+                    "avatar_x": player.avatar_x + dx, "avatar_y": player.avatar_y + dy,
+                })}
+            )
+            return
+        # The map load starts here -- on whichever step the fixture was told to start it.
+        self.state = self._landing_state()
         self.warped = True
         self.landed_at = self.frames + self.fade_frames
 
@@ -144,7 +200,7 @@ class _EarlyFade:
     def decide(self, frame):
         if self.warped:
             return ChoiceResult(option_id="ctl:face:S")
-        return ChoiceResult(option_id=WARP_ID)
+        return ChoiceResult(option_id=self.option_id)
 
 
 def _runner(io, events, **config):
@@ -178,7 +234,7 @@ def _failures(events):
 
 
 def test_an_early_fade_to_the_planned_map_lands_the_warp():
-    io = _EarlyFade()
+    io = _Fade()
     events = MemoryEventLog("synthetic")
 
     _runner(io, events, max_steps=2).run()
@@ -193,7 +249,7 @@ def test_an_early_fade_to_the_planned_map_lands_the_warp():
 @pytest.mark.parametrize("fade_frames", [3, 37, 350])
 def test_the_fade_length_does_not_change_the_outcome(fade_frames):
     """Shorter than one wait, several waits, and long-but-bounded all land the same way."""
-    io = _EarlyFade(fade_frames=fade_frames)
+    io = _Fade(fade_frames=fade_frames)
     events = MemoryEventLog("synthetic")
 
     _runner(io, events, max_steps=2).run()
@@ -204,7 +260,7 @@ def test_the_fade_length_does_not_change_the_outcome(fade_frames):
 
 def test_an_early_fade_to_another_map_fails_instead_of_verifying():
     """Fail-closed: a map change the option did not plan is a failure, not a landing."""
-    io = _EarlyFade(landing=(99, 9))
+    io = _Fade(landing=(99, 9))
     events = MemoryEventLog("synthetic")
 
     _runner(io, events, max_steps=2).run()
@@ -220,7 +276,7 @@ def test_an_early_fade_to_another_map_fails_instead_of_verifying():
 
 def test_a_fade_back_to_the_source_map_is_not_a_landing():
     """The wait must not turn "no map change" into a verified warp."""
-    io = _EarlyFade(landing=SOURCE)
+    io = _Fade(landing=SOURCE)
     events = MemoryEventLog("synthetic")
 
     _runner(io, events, max_steps=2).run()
@@ -232,9 +288,22 @@ def test_a_fade_back_to_the_source_map_is_not_a_landing():
     assert io.taps_during_wait == 0
 
 
+def test_a_landing_on_the_wrong_tile_of_the_destination_map_is_refused():
+    """The destination map alone is not an arrival: the destination warp row decides."""
+    io = _Fade(landing_warp=(0, 4))
+    events = MemoryEventLog("synthetic")
+
+    _runner(io, events, max_steps=2).run()
+
+    assert _first_verified_warp(events) is None, "the arrival tile was never checked"
+    failures = _failures(events)
+    assert failures
+    assert "arrival_tile_mismatch" in failures[0].details["reason"]
+
+
 def test_a_fade_that_never_ends_is_bounded():
     """An endless fade must end as a typed failure, in bounded frames, without input."""
-    io = _EarlyFade(fade_frames=ENDLESS_FADE_FRAMES)
+    io = _Fade(fade_frames=ENDLESS_FADE_FRAMES)
     events = MemoryEventLog("synthetic")
 
     _runner(io, events, max_steps=2).run()
@@ -252,7 +321,7 @@ def test_a_fade_that_never_ends_is_bounded():
 @pytest.mark.parametrize("scene", [FOREIGN, BATTLE])
 def test_an_unrelated_scene_still_interrupts(scene):
     """The wait is for the map transition only; another scene keeps the old behaviour."""
-    io = _EarlyFade(result_scene=scene)
+    io = _Fade(result_scene=scene)
     events = MemoryEventLog("synthetic")
 
     _runner(io, events, max_steps=2).run()
@@ -261,3 +330,41 @@ def test_an_unrelated_scene_still_interrupts(scene):
     assert interruptions, "a foreign scene mid-walk must still interrupt the action"
     assert scene in interruptions[0].details["reason"]
     assert _first_verified_warp(events) is None
+
+
+def test_an_ordinary_final_step_does_not_wait_out_a_transition():
+    """A walk with no destination promises nothing: its last step must not claim the fade.
+
+    This is the control the review asked for.  ``tile:0:2`` is an ordinary two-move walk, and the
+    map load starts on its final step; because the option was built **without** ``expect_map``
+    there is no landing to wait for, so the foreign transition still interrupts at once and no
+    frame is spent waiting.
+    """
+    io = _Fade(fade_on_step=2, option_id=TILE_OPTION_ID, press="left")
+    events = MemoryEventLog("synthetic")
+
+    _runner(io, events, max_steps=1).run()
+
+    interruptions = _interruptions(events)
+    assert interruptions, "a transition an unplanned walk ran into must interrupt"
+    assert TRANSITION in interruptions[0].details["reason"]
+    assert io.wait_started is False, "an option without a destination must not wait out a fade"
+    assert io.taps_during_wait == 0
+
+
+def test_a_battle_that_takes_the_screen_after_the_destination_is_readable():
+    """A takeover on the *destination* map is a landing, and it grants no input.
+
+    The review's second control: the map block stays readable while a battle owns the screen.  The
+    map read proves the warp landed, so the action ends ``left_map`` -> verified, and nothing is
+    pressed afterwards; a battle that takes over *before* the map is readable (the cases above)
+    still interrupts.
+    """
+    io = _Fade(scene_after_landing=BATTLE)
+    events = MemoryEventLog("synthetic")
+
+    _runner(io, events, max_steps=1).run()
+
+    assert _first_verified_warp(events) is not None
+    assert io.landed()
+    assert io.taps_after_landing == 0, "a proved landing must not grant further input"

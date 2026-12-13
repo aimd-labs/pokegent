@@ -3846,11 +3846,13 @@ class FieldMacros:
                 obs = yield Advance(UNKNOWN_WAIT_FRAMES)  # no input: the screen is in a transition
                 continue
             walk.unknown_waits = 0
-            if (final_step or crossing) and obs.scene.scene_id == MAP_TRANSITION:
+            if crossing and obs.scene.scene_id == MAP_TRANSITION:
                 # An input of a crossing option started the very transition the option exists
-                # for -- on the final step, or one step earlier than the plan expected.  The map
+                # for -- on any step, including one earlier than the plan expected.  The map
                 # block is unreadable until the destination is in RAM, so wait (bounded, no
-                # input) and let the read below decide ``left_map``.
+                # input) and let the read below decide ``left_map``.  Only an option that was
+                # *built with a destination* may claim a transition: an ordinary final step
+                # that runs into one keeps the old behaviour and interrupts.
                 walk.transition_waits += 1
                 if walk.transition_waits > TRANSITION_WAITS:
                     return "failed"
@@ -3859,6 +3861,12 @@ class FieldMacros:
             walk.transition_waits = 0
             if obs.scene.scene_id not in _MOVEMENT_SCENES:
                 m = obs.snapshot.map
+                # ``final_step`` is the pre-existing claim: a walk whose last step changed the
+                # readable map has left it, planned or not (an unplanned change fails in
+                # ``_run`` as ``unexpected_map``).  ``crossing`` is the same claim for an option
+                # that plans the change on *any* of its steps; the map read below is what
+                # decides, and the destination/arrival tile stay the verifier's to check, so a
+                # wrong map is a mismatch, never a landing.
                 if (final_step or crossing) and m is not None and _map_key(m) != start_map:
                     walk.state = m
                     return "left_map"
