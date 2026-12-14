@@ -9,7 +9,7 @@ document stayed put — the exact upgrade the digest exists to force would be th
 
 These tests exercise the build/publish path with an invented ROM fixture and stubbed scanners
 (no ROM, no table decoding): the artifacts record which profile they were decoded from, so the
-published manifest can be compared with the artfacts instead of with itself.
+published manifest can be compared with the artifacts instead of with itself.
 """
 
 from __future__ import annotations
