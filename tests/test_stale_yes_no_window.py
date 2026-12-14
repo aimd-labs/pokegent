@@ -29,9 +29,11 @@ from pokegent.actions.field import macros as M
 from pokegent.actions.menu.dialog import detect as dialog_detect
 from pokegent.games.gen3.firered.reader.ui_schemas import (
     MultichoiceInfo,
+    PrinterInfo,
     SMenuInfo,
     YesNoInfo,
     stale_yes_no_window,
+    yes_no_window_open,
 )
 from pokegent.state.scenes import SceneResult
 
@@ -49,6 +51,8 @@ def _yes_no_ui(
     input_ready=None,
     message_task: bool | None = False,
     multichoice=None,
+    consistent=True,
+    printers=(),
 ):
     """An overworld frame whose ``sYesNoWindowId`` names ``window_id``."""
     ui = _ui()
@@ -66,7 +70,7 @@ def _yes_no_ui(
             columns=1,
             rows=2,
             window_in_use=menu_in_use,
-            consistent=True,
+            consistent=consistent,
         )
         if menu_present
         else None
@@ -79,7 +83,7 @@ def _yes_no_ui(
         field_prompt_open=(task_active and in_use) if task_active is not None else None,
     )
     menu = ui.menu.model_copy(update={"yes_no": prompt, "menu": smenu, "multichoice": multichoice})
-    text = ui.text.model_copy(update={"field_message_task": message_task})
+    text = ui.text.model_copy(update={"field_message_task": message_task, "printers": printers})
     field = ui.field.model_copy(update={"forced_movement": False})
     return ui.model_copy(update={"menu": menu, "text": text, "field": field})
 
@@ -181,3 +185,75 @@ def test_another_live_menu_on_the_owner_window_blocks_staleness():
 )
 def test_only_a_matching_pair_with_both_owners_absent_can_be_stale(kwargs):
     assert stale_yes_no_window(_yes_no_ui(task_active=False, **kwargs)) is False
+
+
+#
+
+def _printer(window_id=1, state_name="scroll", waiting_for_button=True):
+    return PrinterInfo(
+        window_id=window_id,
+        state=2,
+        state_name=state_name,
+        waiting_for_button=waiting_for_button,
+        text_speed=0,
+        delay_counter=0,
+        font_id=1,
+        current_char_ptr=0,
+    )
+
+
+def test_an_unresolved_owner_does_not_serve_an_answer():
+    """Ownership nobody proved is not actionable: no answer verb, no walk verb.
+
+    ``sYesNoWindowId`` in use plus a two-entry ``sMenu`` on that window is a structure, not an
+    owner: the task list can be sampled before the task spawns (or the symbol can be unresolved
+    for the profile), and answering then presses through a prompt that never existed.  The field
+    side is withheld too, so the frame is non-actionable rather than handed to either family.
+    """
+    ui = _yes_no_ui(task_active=None, message_task=None)
+
+    claims, _winner = _claims(ui)
+
+    assert stale_yes_no_window(ui) is False
+    assert yes_no_window_open(ui) is False
+    assert "dialog.yes_no" not in claims
+    assert "field.free" not in claims
+    assert _gate(ui) is False
+    assert not [o for o in _served(ui) if o.startswith("ctl:walk:")]
+
+
+def test_an_inconsistent_two_entry_menu_is_not_retired_as_stale():
+    """A two-entry ``sMenu`` whose structure does not hold is not a leftover pair either.
+
+    ``consistent`` is what says the struct still describes its two entries; without it the cursor
+    bounds can be mid-write, so the pair proves neither a prompt nor a leftover.  Retiring the
+    pair here would hand out walk verbs on a frame that is still holding a menu.
+    """
+    retired = _yes_no_ui(task_active=False, message_task=False)
+    mid_write = _yes_no_ui(task_active=False, message_task=False, consistent=False)
+
+    assert stale_yes_no_window(retired) is True
+    assert stale_yes_no_window(mid_write) is False
+    assert _gate(retired) is True
+    assert _gate(mid_write) is False
+    assert [o for o in _served(retired) if o.startswith("ctl:walk:")]
+    assert not [o for o in _served(mid_write) if o.startswith("ctl:walk:")]
+
+
+def test_a_printer_still_drawing_on_the_window_keeps_the_pair():
+    """A printer on the owner window is an active draw, so the pair is not a leftover.
+
+    A finished message box task and a printer that is still putting the prompt on the screen are
+    different states: the box task is per frame, the printer outlives it until the text is done.
+    Reading ``field_message_task is False`` as "no prompt" while a printer is drawing the prompt
+    text spends the pair on a frame that is mid-draw.
+    """
+    drawing = _yes_no_ui(task_active=False, message_task=False, printers=(_printer(),))
+    elsewhere = _yes_no_ui(
+        task_active=False, message_task=False, printers=(_printer(window_id=2),)
+    )
+
+    assert stale_yes_no_window(drawing) is False
+    assert _gate(drawing) is False
+    # control: the same printer on another window says nothing about this pair
+    assert stale_yes_no_window(elsewhere) is True

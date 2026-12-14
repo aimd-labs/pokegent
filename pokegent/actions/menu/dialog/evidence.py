@@ -479,10 +479,13 @@ def classify(snapshot: StateSnapshot, text: DialogText | None = None) -> Verdict
             )
         return v(UNKNOWN_DIALOG, 0.65, reason="yes_no_task_without_menu_corroboration")
     if yes_no_window_open(ui):
-        # The box is drawn on the window ``sYesNoWindowId`` names and carries the two-entry
-        # ``sMenu`` the prompt draws, but no yes/no task is resolvable on this frame.  The
-        # window is the last raw fact left: claim the prompt so the answer verbs are served, instead
-        # of leaving the scene at ``field.free`` where every field verb is withheld.
+        # The prompt is drawn on the window ``sYesNoWindowId`` names and carries the two-entry
+        # ``sMenu``, and something owns it even though no yes/no task is resolvable: a live field
+        # message box, or a printer still putting the prompt text on that window.  That is the
+        # frame between the box starting to draw and ``script_menu.c`` spawning the input task, so
+        # claim the prompt instead of leaving the scene at ``field.free`` where every field verb is
+        # withheld.  An owner that could not be read is NOT this case: ``yes_no_window_open``
+        # stays False and the frame serves neither family.
         return v(YES_NO, 0.9, mechanism="yes_no_window_only", prompt="unreadable")
     if ui.menu.multichoice is not None:
         if yes_no_multichoice(ui, snapshot.rom_profile):

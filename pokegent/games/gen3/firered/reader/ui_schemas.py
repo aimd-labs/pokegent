@@ -420,33 +420,93 @@ class UiEvidence(_Frozen):
         return "sha256:" + hashlib.sha256(canonical.encode("ascii")).hexdigest()
 
 
-def yes_no_window_open(ui: UiEvidence) -> bool:
-    """A yes/no box is drawn on the window ``sYesNoWindowId`` names: in use, two-entry menu.
+YES_NO_OWNED = "owned"
+YES_NO_FREE = "free"
+YES_NO_UNKNOWN = "unknown"
+YES_NO_ABSENT = "absent"  # no pair on the frame at all: nothing owns and nothing is withheld
 
-    ``sYesNoWindowId`` alone is never proof of a prompt -- it stays behind after the box closes --
-    and ``YesNoInfo.field_prompt_open`` needs a resolvable yes/no task, which some frames do not
-    have (unknown symbol for the profile, or the task list sampled between the spawn and the first
-    step of ``Task_YesNoMenu_HandleInput``).  The remaining raw facts are the window and its owner:
-    the window counts only while it is allocated, carries the consistent two-entry ``sMenu`` the
-    prompt draws, and a field message box owns the screen.  A closed box can leave both window
-    facts pointing at a recycled window (live-0769: ``sYesNoWindowId=1`` in use, ``sMenu`` 0..1 on
-    window 1, no message box task and no printer), and claiming that pair serves yes/no against a
-    blank overworld until the run gives up -- so the owner is required whenever it was read.
-    ``field_message_task is None`` means the task could not be resolved and must not veto.
-    """
+
+def _yes_no_pair(ui: UiEvidence) -> tuple[YesNoInfo, SMenuInfo] | None:
+    """The ``sYesNoWindowId`` window and the two-entry ``sMenu`` that would be its prompt."""
     yn, sm = ui.menu.yes_no, ui.menu.menu
-    return bool(
-        yn is not None
-        and yn.window_in_use
-        and not yn.task_active
-        and sm is not None
-        and sm.window_in_use
-        and sm.consistent
-        and sm.window_id == yn.window_id
-        and sm.min_cursor_pos == 0
-        and sm.max_cursor_pos == 1
-        and not stale_yes_no_window(ui)
-    )
+    if (
+        yn is None
+        or not yn.window_in_use
+        or sm is None
+        or not sm.window_in_use
+        or sm.window_id != yn.window_id
+        or sm.min_cursor_pos != 0
+        or sm.max_cursor_pos != 1
+    ):
+        return None
+    return yn, sm
+
+
+def _printer_on_window(ui: UiEvidence, window_id: int) -> bool:
+    """A text printer is putting characters on ``window_id`` right now."""
+    return any(printer.window_id == window_id for printer in ui.text.printers)
+
+
+def yes_no_ownership(ui: UiEvidence) -> str:
+    """Who owns the yes/no window pair: ``owned``, ``free``, or ``unknown``.
+
+    ``sYesNoWindowId`` and ``sMenu`` are structures, not owners.  The window allocation outlives
+    the box and the next menu reuses the slot, so a closed prompt leaves an allocated window
+    carrying a consistent two-entry menu (live-0769: the field gate read that pair as an open
+    prompt and withheld every walk verb on a blank overworld).  Reading the pair the other way --
+    as a leftover whenever the field message box task is ``False`` -- is just as wrong: the box
+    task is per frame and the printer outlives it, so a prompt that is still being drawn can
+    coexist with a finished printer; ``script_menu.c`` also spawns the yes/no input task
+    separately from the box.
+
+    So the pair is retired only on positive evidence that nothing owns it, and the answer path
+    only opens on positive evidence that something does:
+
+    * ``owned`` -- a yes/no input task or its timer is observed live, a field message box task is
+      observed live, a text printer is drawing on the window, or another live menu (multichoice,
+      list, start) is drawing on it.  Any of these is an active draw: no walk verbs.
+    * ``unknown`` -- an owner fact could not be read (``None``: symbol unresolved for the profile,
+      task list sampled before the task spawned, or a printer read that was incomplete), or the
+      two-entry menu is not ``consistent`` (the cursor bounds can be mid-write).  Neither family
+      acts on this frame: no answer, no walk.
+    * ``free`` -- both owner facts observed ``False``, no printer on the window, no other live
+      menu, and a consistent two-entry menu: the leftover pair.  ``absent`` means the frame has
+      no ``sYesNoWindowId``/``sMenu`` pair at all.
+    """
+    pair = _yes_no_pair(ui)
+    if pair is None:
+        return YES_NO_ABSENT
+    yn, sm = pair
+    window_id = yn.window_id
+    # ``input_ready`` is the task timer's own state, so it only counts while the task is live.
+    if yn.task_active is True or yn.field_prompt_open is True:
+        return YES_NO_OWNED
+    if yn.input_ready is True and yn.task_active is not False:
+        return YES_NO_OWNED
+    if ui.text.field_message_task is True:
+        return YES_NO_OWNED
+    if _printer_on_window(ui, window_id) or _live_menu_on_window(ui, window_id):
+        return YES_NO_OWNED
+    if yn.task_active is not False:
+        return YES_NO_UNKNOWN
+    if ui.text.field_message_task is not False:
+        return YES_NO_UNKNOWN
+    if not sm.consistent:
+        return YES_NO_UNKNOWN
+    return YES_NO_FREE
+
+
+def yes_no_window_open(ui: UiEvidence) -> bool:
+    """A prompt is drawn on the window ``sYesNoWindowId`` names, and something owns it.
+
+    ``sYesNoWindowId`` alone is never proof of a prompt: it stays behind after the box closes, and
+    ``YesNoInfo.field_prompt_open`` needs a resolvable yes/no task, which some frames do not have
+    (unknown symbol for the profile, or the task list sampled between the spawn and the first
+    step of ``Task_YesNoMenu_HandleInput``).  What remains is the window and its owner, so this
+    only answers a frame ``yes_no_ownership`` proved ``owned``; an unresolved owner is ambiguous
+    evidence and must not serve yes/no (see ``yes_no_ownership``).
+    """
+    return yes_no_ownership(ui) == YES_NO_OWNED
 
 
 def _live_menu_on_window(ui: UiEvidence, window_id: int) -> bool:
@@ -460,37 +520,17 @@ def _live_menu_on_window(ui: UiEvidence, window_id: int) -> bool:
 
 
 def stale_yes_no_window(ui: UiEvidence) -> bool:
-    """The window pair a closed yes/no box left behind: allocated window, two-entry menu, no box.
+    """The window pair a closed yes/no box left behind: allocated window, two-entry menu, no owner.
 
     ``gWindows`` allocation outlives the box, and the next menu reuses the slot, so a closed
     prompt can leave ``sYesNoWindowId`` AND a consistent two-entry ``sMenu`` on that window while
     the screen shows nothing -- reading that pair as a prompt withholds every walk verb on a blank
     overworld (live-0769 soft-lock after the nurse goodbye box).  What separates a live prompt from
-    a leftover pair is the *owner* of the input, and it has to be positively absent:
+    a leftover pair is the *owner* of the input, and it has to be positively absent: the yes/no
+    input task observed ``False``, the field message box task observed ``False``, no printer
+    drawing on the window, no other live menu on it, and a consistent two-entry menu.
 
-    * ``yes_no.task_active`` observed ``False`` -- the yes/no input task is gone.  ``None`` (the
-      task name is unresolved for this ROM profile, or the walk of the task list was incomplete)
-      is unknown evidence and never proves staleness; a real prompt whose task cannot be
-      resolved still holds the gate.
-    * ``text.field_message_task`` observed ``False`` -- a field script yes/no is drawn by the field
-      message box, so no box means no prompt and no menu, whatever the window structures say.
-    * no other live menu (multichoice, list, start) is drawing on the same window id -- the slot
-      may have been recycled by a real menu that owns the screen even though the yes/no structures
-      look stale.
+    Any fact that could not be read (``None``) is unknown evidence and never proves staleness: the
+    frame stays non-actionable instead of being retired.  See ``yes_no_ownership``.
     """
-    yn, sm = ui.menu.yes_no, ui.menu.menu
-    if not (
-        yn is not None
-        and yn.window_in_use
-        and sm is not None
-        and sm.window_in_use
-        and sm.window_id == yn.window_id
-        and sm.min_cursor_pos == 0
-        and sm.max_cursor_pos == 1
-    ):
-        return False
-    if yn.task_active is not False:
-        return False
-    if ui.text.field_message_task is not False:
-        return False
-    return not _live_menu_on_window(ui, yn.window_id)
+    return yes_no_ownership(ui) == YES_NO_FREE
