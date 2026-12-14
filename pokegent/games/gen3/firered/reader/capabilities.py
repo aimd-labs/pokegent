@@ -27,6 +27,25 @@ class Capability:
     item_id: int | None = None
 
 
+def usable_carriers(party, move_id: int) -> tuple:
+    """Party members that can actually be asked to use ``move_id`` in the field.
+
+    Knowing the move is not enough: FireRed refuses a field move from a fainted
+    member (``hp == 0``), so a party whose only carriers have fainted must not
+    report the capability as available.  A member with no readable ``hp`` is not
+    evidence of a faint -- the snapshot schema makes ``hp`` mandatory, so that
+    only happens for hand-built party doubles -- and is kept.
+    """
+    carriers = []
+    for mon in party:
+        hp = getattr(mon, "hp", None)
+        if hp is not None and hp <= 0:
+            continue
+        if any(mv.move_id == move_id for mv in mon.moves):
+            carriers.append(mon)
+    return tuple(carriers)
+
+
 _FIELD_MOVES = {
     "cut": ("Cut", I.MOVE_CUT, MK.BADGE_CASCADE, "Cascade"),
     "smash": ("Rock Smash", I.MOVE_ROCK_SMASH, MK.BADGE_THUNDER, "Thunder"),
@@ -65,9 +84,7 @@ def field_capability(snapshot: StateSnapshot, kind: str) -> Capability:
         return Capability(kind, known=snapshot.usable, available=snapshot.usable)
     name, move_id, badge, badge_name = entry
     known = snapshot.usable and snapshot.player is not None
-    carriers = tuple(
-        sorted({m.species for m in snapshot.party if any(mv.move_id == move_id for mv in m.moves)})
-    )
+    carriers = tuple(sorted({m.species for m in usable_carriers(snapshot.party, move_id)}))
     badges = snapshot.player.badges if snapshot.player is not None else ()
     return Capability(
         name,
