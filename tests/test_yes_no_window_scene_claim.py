@@ -8,9 +8,11 @@ talk/warp/sign/swap options while every field macro refused to run, because the 
 controls disagreed for 35 frames and the decider got field verbs that could not execute.
 
 One raw fact has to decide both layers: the window ``sYesNoWindowId`` names is in use AND carries
-the consistent two-entry ``sMenu`` the prompt draws.  Then the dialog family claims
-dialog.yes_no (so the answer verbs are served) and the field gate stops calling a bare stale
-``sYesNoWindowId`` a prompt.
+the consistent two-entry ``sMenu`` the prompt draws AND something owns it -- a live yes/no task, a
+live field message box, or a printer drawing the prompt text on that window.  Then the dialog
+family claims dialog.yes_no (so the answer verbs are served) and the field gate stops calling a
+bare stale ``sYesNoWindowId`` a prompt.  A pair whose owner cannot be read is not a prompt either:
+it is ambiguous, and an ambiguous frame serves neither family (no answer, no walk).
 
 Synthetic RAM only: no ROM, no save.
 """
@@ -23,13 +25,13 @@ from pokegent.actions.field import evidence as FE
 from pokegent.actions.field import macros as M
 from pokegent.actions.menu.dialog import evidence as D
 from pokegent.actions.menu.dialog.builder import DialogBuilder
-from pokegent.games.gen3.firered.reader.ui_schemas import SMenuInfo, YesNoInfo
+from pokegent.games.gen3.firered.reader.ui_schemas import PrinterInfo, SMenuInfo, YesNoInfo
 from pokegent.state.scenes import SceneResult
 
 
 def _yes_no_ui(*, window_id=0, in_use=True, menu_window=0, menu_in_use=True, min_cursor=0,
                max_cursor=1, consistent=True, menu_present=True, task_active=None,
-               message_task=None):
+               message_task=None, printers=()):
     """A controllable overworld whose ``sYesNoWindowId`` names ``window_id``."""
     ui = _ui()
     smenu = (
@@ -59,13 +61,27 @@ def _yes_no_ui(*, window_id=0, in_use=True, menu_window=0, menu_in_use=True, min
         field_prompt_open=(task_active and in_use) if task_active is not None else None,
     )
     field = ui.field.model_copy(update={"forced_movement": False, "warp_pending": False})
-    text = ui.text.model_copy(update={"field_message_task": message_task})
+    text = ui.text.model_copy(update={"field_message_task": message_task, "printers": printers})
     return ui.model_copy(
         update={
             "menu": ui.menu.model_copy(update={"menu": smenu, "yes_no": prompt}),
             "field": field,
             "text": text,
         }
+    )
+
+
+def _printer(window_id=0):
+    """A text printer putting the prompt on ``window_id``: an owner the task symbols miss."""
+    return PrinterInfo(
+        window_id=window_id,
+        state=2,
+        state_name="scroll",
+        waiting_for_button=True,
+        text_speed=0,
+        delay_counter=0,
+        font_id=1,
+        current_char_ptr=0,
     )
 
 
@@ -80,8 +96,16 @@ def _free(ui) -> bool:
     )
 
 
-def test_a_corroborated_yes_no_window_is_the_scene():
-    verdict = D.classify(_snap(ui=_yes_no_ui()))
+def test_a_printing_yes_no_window_is_the_scene():
+    """The window-only claim keeps the frames where the prompt text is still being printed.
+
+    The yes/no task is spawned by ``script_menu.c`` after the message box starts drawing, so a
+    frame can carry the two-entry pair, a printer that is putting the prompt on that window, and
+    no resolvable task.  The printer is the owner: the dialog family claims the scene and the
+    field family must not claim the same frames at 0.95.
+    """
+    ui = _yes_no_ui(printers=(_printer(0),))
+    verdict = D.classify(_snap(ui=ui))
     assert verdict is not None
     assert verdict.scene_id == D.YES_NO
     assert not verdict.busy
@@ -89,7 +113,7 @@ def test_a_corroborated_yes_no_window_is_the_scene():
     # field family must not claim the same frames at 0.95: the pair would be scored as
     # contradictory_evidence and the scene would go unknown -- serving no verb at all.
     assert verdict.confidence <= 0.7
-    assert FE.classify(_snap(ui=_yes_no_ui())) is None
+    assert FE.classify(_snap(ui=ui)) is None
 
 
 def test_a_yes_no_task_still_wins_over_the_window_claim():
@@ -101,8 +125,9 @@ def test_a_yes_no_task_still_wins_over_the_window_claim():
 
 
 def test_the_window_only_claim_serves_both_answers():
+    ui = _yes_no_ui(printers=(_printer(0),))
     draft = DialogBuilder().build(
-        SimpleNamespace(snapshot=_snap(ui=_yes_no_ui()), scene=_scene(), goal_id=None,
+        SimpleNamespace(snapshot=_snap(ui=ui), scene=_scene(), goal_id=None,
                         objective_kind=None)
     )
     assert [option.id for option in draft.options] == ["yes", "no"]
@@ -144,8 +169,9 @@ def test_a_recycled_window_pair_without_a_message_box_is_not_a_prompt():
     assert D.classify(_snap(ui=ghost)) is None
     assert _free(ghost)
 
-    # With the owner unknown the pair is still read as a prompt: the frame may not walk, which is
-    # the conservative side of the same rule (a wrong answer is worse than a withheld step).
+    # With the owner unknown neither family acts: the pair is not provably a prompt, so answering
+    # it would press A/B into whatever the script is doing next, and walking past a prompt that
+    # may still be live is just as wrong.  The frame stays non-actionable.
     unknown = _yes_no_ui(window_id=1, menu_window=1, task_active=None, message_task=False)
-    assert D.classify(_snap(ui=unknown)) is not None
+    assert D.classify(_snap(ui=unknown)) is None
     assert not _free(unknown)

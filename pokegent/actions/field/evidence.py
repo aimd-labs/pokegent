@@ -42,7 +42,12 @@ from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info
 from pokegent.games.gen3.firered.maps.map_schema import MapObject, MapState
 from pokegent.games.gen3.firered.reader import ui_symbols as U
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
-from pokegent.games.gen3.firered.reader.ui_schemas import UiEvidence, yes_no_window_open
+from pokegent.games.gen3.firered.reader.ui_schemas import (
+    YES_NO_OWNED,
+    YES_NO_UNKNOWN,
+    UiEvidence,
+    yes_no_ownership,
+)
 
 FREE = "field.free"
 CURRENT = "field.current"
@@ -241,11 +246,13 @@ def classify(snapshot: StateSnapshot) -> Verdict | None:
             )
         return None  # field.scripted_movement / field.map_transition are the dialog family's
 
-    if yes_no_window_open(ui):
-        # A yes/no box is drawn on ``sYesNoWindowId`` and carries the two-entry ``sMenu`` the prompt
-        # draws: the dialog family claims ``dialog.yes_no`` for these frames, but at the 0.7 cap for
-        # an unreadable prompt, so a FIELD claim at 0.95 against it is scored as contradictory
-        # evidence and the scene goes unknown.  The free field must not be claimed while it is up.
+    ownership = yes_no_ownership(ui)
+    if ownership in (YES_NO_OWNED, YES_NO_UNKNOWN):
+        # A yes/no prompt is drawn on ``sYesNoWindowId`` and carries the two-entry ``sMenu``, or the
+        # frame has that pair with an owner nobody could read.  Either way the free field must not
+        # be claimed: for an owned prompt the dialog family outranks this claim, and for an
+        # unresolved owner the frame is ambiguous, so walking past the pair would act on a prompt
+        # that may still be live.
         return None
 
     # script shut down, controls free
