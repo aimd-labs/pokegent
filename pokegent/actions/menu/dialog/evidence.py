@@ -31,6 +31,8 @@ from pokegent.games.gen3.firered.reader.ui_schemas import (
     PrinterInfo,
     TaskInfo,
     UiEvidence,
+    stale_yes_no_window,
+    yes_no_window_open,
 )
 
 # scene ids (references/scenes.yaml)
@@ -477,6 +479,17 @@ def classify(snapshot: StateSnapshot, text: DialogText | None = None) -> Verdict
                 prompt=info.kind.value if info else "unreadable",
             )
         return v(UNKNOWN_DIALOG, 0.65, reason="yes_no_task_without_menu_corroboration")
+    if yes_no_window_open(ui):
+        # The box is drawn on the window ``sYesNoWindowId`` names and carries the two-entry
+        # ``sMenu`` the prompt draws, but no yes/no task is resolvable on this frame.  The
+        # window is the last raw fact left: claim the prompt so the answer verbs are served, instead
+        # of leaving the scene at ``field.free`` where every field verb is withheld.
+        return v(YES_NO, 0.9, mechanism="yes_no_window_only", prompt="unreadable")
+    if stale_yes_no_window(ui):
+        # Retired leftover slot: the yes/no pair is stale (no printer on its window, no live
+        # yes/no task).  Defer to field.free so the walk verbs are served instead of withheld
+        # forever against a blank overworld (live-0794/0795 warden shape).
+        return None
     if ui.menu.multichoice is not None:
         if yes_no_multichoice(ui, snapshot.rom_profile):
             scene = HEAL_OFFER if info is not None and info.kind is PromptKind.HEAL else YES_NO

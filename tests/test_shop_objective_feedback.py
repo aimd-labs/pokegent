@@ -77,3 +77,21 @@ def test_shop_objective_feedback_controls_absent_present_unknown_and_no_objectiv
     assert len(unknown.options) == 1
     assert unknown.options[0].legality is Legality.UNKNOWN
     assert unknown.options[0].id == "pause_and_escalate"
+
+
+def test_money_blocked_buy_list_names_the_money_block_instead_of_a_bare_prompt():
+    """With nothing affordable the frame offered only BACK and said "choose one item"."""
+    draft = ShopBuilder(FakeWorld((offer(4), offer(35)))).buy_list(snapshot(money=200))
+
+    chooseable = [option.id for option in draft.options if option.legality is Legality.LEGAL]
+    assert chooseable == ["back"]
+    assert draft.context["affordable_rows"] == 0
+    summary = draft.context["summary"]
+    assert "Escape Rope" in summary
+    assert "550" in summary
+    assert "200" in summary
+
+    affordable = ShopBuilder(FakeWorld((offer(4), offer(35)))).buy_list(snapshot(money=600))
+    assert affordable.context["affordable_rows"] == 2
+    assert affordable.context["summary"].startswith("Choose one item from the verified mart")
+

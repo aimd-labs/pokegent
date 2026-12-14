@@ -170,6 +170,21 @@ def menu_left(ctx: VerifyContext) -> bool:
     return bool(ctx.args.get("_done"))
 
 
+def bag_item_used(ctx: VerifyContext) -> bool:
+    """The item the bag cursor held was USED, not cancelled.
+
+    ``bag_use`` sets ``_done`` only after it read USE under the cursor and the frame left the
+    context menu without falling back to the bag list, so a cancelled selection never reaches this
+    predicate as a success.  The settled frame is re-read for the same distinction: a bag still on
+    its menu (``context``) or back on its list is not the outcome USE would leave.
+    """
+    _check_abort(ctx)
+    if not ctx.args.get("_done"):
+        return False
+    scene, phase = ctx.scene.scene_id, str(ctx.scene.evidence.get("phase", ""))
+    return not (scene == "battle.bag" and phase in ("context", "list"))
+
+
 def prompt_answered(ctx: VerifyContext) -> bool:
     _check_abort(ctx)
     return bool(ctx.args.get("_done"))
@@ -250,6 +265,7 @@ def verifiers() -> tuple[VerifierSpec, ...]:
         VerifierSpec(R.PC_TEXT, text_advanced, max_frames=120, check_every=2),
         VerifierSpec(R.PC_LEVELUP, text_advanced, max_frames=120, check_every=2),
         VerifierSpec(R.PC_LEFT, menu_left, max_frames=300, check_every=4),
+        VerifierSpec(R.PC_BAG_USE, bag_item_used, max_frames=300, max_wall_s=10.0, check_every=4),
         VerifierSpec(R.PC_ANSWER, prompt_answered, max_frames=300, check_every=4),
         VerifierSpec(R.PC_SAFARI, safari_committed, max_frames=1200, check_every=4),
         VerifierSpec(R.PC_TARGET, target_committed, max_frames=1200, check_every=4),

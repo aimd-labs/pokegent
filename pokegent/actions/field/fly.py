@@ -11,6 +11,7 @@ from pokegent.games.gen3 import mechanics_constants as K
 from pokegent.games.gen3 import mechanics_ids as I
 from pokegent.games.gen3.firered.maps import map_names
 from pokegent.games.gen3.firered.maps.map_schema import MapState
+from pokegent.games.gen3.firered.reader.capabilities import field_move_carriers
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.games.gen3.firered.rom.rom_cache import RomDataError
 from pokegent.local_data import LocalDataError, read_data
@@ -26,8 +27,10 @@ FLY_MAP_TYPES = frozenset({1, 2, 3, 6})  # town/city/route/ocean route
 FLY_OVERHEAD = 60
 FLY_MIN_SAVING = 80
 FLY_MIN_HOPS = 3
-#: Maximum general (non-route) destinations exposed in one field frame.
-FLY_CHOICE_LIMIT = 3
+#: Optional cap for callers that need a subset; ``None`` exposes every visited destination.
+#: The local Fly table is already a small, verified Kanto set, and hiding a visited city makes
+#: an otherwise legal Fly destination look absent (issue #664).
+FLY_CHOICE_LIMIT: int | None = None
 
 
 @dataclass(frozen=True)
@@ -76,9 +79,7 @@ def has_item(snapshot: StateSnapshot, item_id: int) -> bool:
 
 
 def carrier_slots(snapshot: StateSnapshot) -> tuple[int, ...]:
-    return tuple(
-        mon.slot for mon in snapshot.party if any(move.move_id == FLY_MOVE_ID for move in mon.moves)
-    )
+    return tuple(mon.slot for mon in field_move_carriers(snapshot.party, FLY_MOVE_ID))
 
 
 def hm02_carriers(snapshot: StateSnapshot, tables=None) -> tuple[int, ...]:
@@ -188,28 +189,61 @@ def cursor_step(cursor: tuple[int, int], target: tuple[int, int]) -> str | None:
     return None
 
 
+def unavailable_destinations(
+    snapshot: StateSnapshot, state: MapState
+) -> tuple[tuple[FlyDestination, str], ...]:
+    """Typed reasons why a known Fly destination is not currently offerable.
+
+    Only destinations the Fly data knows about are reported; an unknown map is not silently
+    invented. The reason is a stable machine token so a caller can explain the absence without
+    parsing prose. Today the informative case is a visited-flag that is provably clear.
+    """
+    if (
+        snapshot.flags is None
+        or not capability(snapshot, state)["available"]
+        or not can_launch(state)
+    ):
+        return ()
+    here = (state.identity.group, state.identity.number)
+    rows = sorted(
+        (
+            (dest, "not_visited")
+            for dest in DESTINATIONS
+            if dest.map_key != here and not snapshot.flags.is_set(dest.visited_flag)
+        ),
+        key=lambda row: (row[0].mapsec, row[0].name),
+    )
+    return tuple(rows)
+
+
 def offered_destinations(
     snapshot: StateSnapshot,
     state: MapState,
     *,
-    limit: int = FLY_CHOICE_LIMIT,
+    limit: int | None = FLY_CHOICE_LIMIT,
 ) -> tuple[FlyDestination, ...]:
-    """Bounded visited destinations selectable from a verified outdoor map.
+    """Visited destinations selectable from a verified outdoor map.
 
     These are general travel choices, not route steps: nothing here proves the destination
     serves the active objective or saves walking distance.  The current map is excluded and
     the order is stable (region-map section, then name) so a rebuilt frame exposes the same
-    subset.  Opening Fly is legal on any verified outdoor map; the executor then proves the
-    live cursor from RAM and refuses an unreadable cursor instead of guessing a start cell.
+    rows.  The default exposes every visited destination; ``limit`` remains available for a
+    caller that deliberately requests a subset.  Opening Fly is legal on any verified outdoor
+    map; the executor then proves the live cursor from RAM and refuses an unreadable cursor
+    instead of guessing a start cell.
     """
-    if limit < 1 or not capability(snapshot, state)["available"] or not can_launch(state):
+    if (
+        (limit is not None and limit < 1)
+        or not capability(snapshot, state)["available"]
+        or not can_launch(state)
+    ):
         return ()
     here = (state.identity.group, state.identity.number)
     rows = sorted(
         (dest for dest in visited(snapshot) if dest.map_key != here),
         key=lambda dest: (dest.mapsec, dest.name),
     )
-    return tuple(rows[:limit])
+    return tuple(rows if limit is None else rows[:limit])
 
 
 def can_launch(state: MapState) -> bool:

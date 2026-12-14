@@ -1,0 +1,145 @@
+diff --git a/pokegent/actions/battle/builder.py b/pokegent/actions/battle/builder.py
+index bf16e8f..46bb711 100644
+--- a/pokegent/actions/battle/builder.py
++++ b/pokegent/actions/battle/builder.py
+@@ -948,8 +948,27 @@ class BattleBuilder:
+         )
+ 
+     def _bag(self, ctx: BuildContext, view: BattleView, phase: str) -> FrameDraft:
++        options: tuple[Option, ...] = (self._back_option("Close the bag", verb="CANCEL"),)
++        if phase == "context":
++            # The game has an item selected and is asking USE/CANCEL.  Offering only B here was the
++            # whole frame: the model could not confirm what it had picked, and the live trace shows
++            # it pressing B and losing the throw (runs/live-0778 seq 15586, 18.5 s of a battle).
++            options = (
++                Option(
++                    id="bag:use",
++                    label="Use the highlighted item",
++                    description=(
++                        "Press A on the open item menu: USE confirms the item the bag cursor "
++                        "is on, including a ball throw. The bag cursor chooses which item, not "
++                        "this option."
++                    ),
++                    legality=Legality.LEGAL,
++                    executor_ref=R.BAG_USE,
++                    verb="USE",
++                ),
++            ) + options
+         return FrameDraft(
+-            options=(self._back_option("Close the bag", verb="CANCEL"),),
++            options=options,
+             state_fingerprint=self._fp(ctx.scene.scene_id, view, phase=phase),
+             context=self._context(view, {"menu": "bag"}),
+         )
+diff --git a/pokegent/actions/battle/macros.py b/pokegent/actions/battle/macros.py
+index 5c3af4d..9a5a0d8 100644
+--- a/pokegent/actions/battle/macros.py
++++ b/pokegent/actions/battle/macros.py
+@@ -653,6 +653,22 @@ def throw_ball(ctx: StepContext) -> Macro:
+     ctx.args["_done"] = True
+ 
+ 
++def bag_use(ctx: StepContext) -> Macro:
++    """A on the item context menu: USE keeps the item the bag cursor is already on.
++
++    A ``battle.bag`` frame with ``phase == "context"`` means the game has an item selected and is
++    asking USE/CANCEL.  A is the only input that keeps the player's choice; ``back`` presses B and
++    throws the selection away, so the frame must not be the only option there.
++    """
++    obs = _obs0(ctx)
++    before = (scene_of(obs), phase_of(obs))
++    obs = yield from press(obs, "a", NAV_WAIT)
++    if obs is not None and (scene_of(obs), phase_of(obs)) != before:
++        ctx.args["_done"] = True
++        return
++    _abort(ctx, "the item context menu did not react to A")
++
++
+ # -- single presses --------------------------------------------------------------------------------
+ 
+ 
+@@ -879,6 +895,15 @@ def executors() -> tuple[ExecutorSpec, ...]:
+             max_inputs=24,
+             **big,
+         ),
++        ExecutorSpec(
++            R.BAG_USE,
++            ExecutionKind.ATOMIC,
++            bag_use,
++            {},
++            allowed_scenes=frozenset({"battle.bag"}),
++            max_inputs=2,
++            **text,
++        ),
+         ExecutorSpec(
+             R.ADVANCE_TEXT,
+             ExecutionKind.ATOMIC,
+diff --git a/pokegent/actions/battle/refs.py b/pokegent/actions/battle/refs.py
+index eb35f6b..f84e768 100644
+--- a/pokegent/actions/battle/refs.py
++++ b/pokegent/actions/battle/refs.py
+@@ -9,6 +9,7 @@ SWITCH_TO = "battle.switch_to"
+ SEND_OUT = "battle.send_out"
+ USE_ITEM = "battle.use_item"
+ THROW_BALL = "battle.throw_ball"
++BAG_USE = "battle.bag_use"
+ ESCAPE = "battle.attempt_escape"
+ ADVANCE_TEXT = "battle.advance_text"
+ ACKNOWLEDGE = "battle.acknowledge"
+diff --git a/tests/test_battle_bag_context_menu.py b/tests/test_battle_bag_context_menu.py
+new file mode 100644
+index 0000000..c0f0404
+--- /dev/null
++++ b/tests/test_battle_bag_context_menu.py
+@@ -0,0 +1,51 @@
++"""A bag frame with the item context menu open must offer USE, not only "Close the bag".
++
++Live trace (runs/live-0778, seq 15586/15608): after a throw the served frame is
++``battle.bag`` phase ``context`` (conf 0.94, cursor on USE), and the builder offered exactly one
++option, ``back`` ("Close the bag").  The only input the model could take was the one that cancels
++the item it had just picked, which cost 18.5 s of wall clock in a live battle.
++"""
++
++from types import SimpleNamespace as NS
++
++from pokegent.actions.battle.builder import BattleBuilder
++
++
++def _view():
++    return NS(
++        kind="wild",
++        is_trainer=False,
++        bag={4: 2},
++        bag_pocket={4: "poke_balls"},
++        opponent=NS(name="Seaking", level=28, hp_percent=100, status=()),
++        block=NS(active=True, turn=3, lookups=NS(items={})),
++        party=(),
++        tables=None,
++    )
++
++
++def _frame(monkeypatch, phase):
++    builder = BattleBuilder()
++    monkeypatch.setattr(builder, "_context", lambda *a, **kw: {})
++    monkeypatch.setattr(builder, "_fp", lambda *a, **kw: "synthetic")
++    ctx = NS(snapshot=NS(), scene=NS(scene_id="battle.bag"))
++    return builder._bag(ctx, _view(), phase)
++
++
++def test_the_item_context_menu_offers_use(monkeypatch):
++    draft = _frame(monkeypatch, "context")
++    ids = [option.id for option in draft.options]
++    assert "bag:use" in ids, f"the USE entry is missing from the context menu: {ids}"
++
++
++def test_the_use_entry_presses_a_and_is_choosable(monkeypatch):
++    draft = _frame(monkeypatch, "context")
++    use, = [option for option in draft.options if option.id == "bag:use"]
++    assert use.chooseable
++    assert use.executor_ref == "battle.bag_use"
++
++
++def test_list_and_settling_frames_still_only_close(monkeypatch):
++    for phase in ("list", "settling"):
++        ids = [option.id for option in _frame(monkeypatch, phase).options]
++        assert ids == ["back"], f"{phase}: {ids}"
