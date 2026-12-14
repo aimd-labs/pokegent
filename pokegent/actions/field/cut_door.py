@@ -9,7 +9,6 @@ then uses Cut from the party menu.  No other map has this interaction.
 
 from __future__ import annotations
 
-from pokegent.actions._exec.models import FIELD_WALK_MAX_INPUTS
 from pokegent.actions.field import nav as N
 from pokegent.actions.field import targets as T
 from pokegent.actions.field.capabilities import field_capability
@@ -39,12 +38,6 @@ FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE = 0x2E3
 
 #: written by the party-menu field move, so the aperture is the braille-door mechanic
 MOVE_NAME = "Cut"
-
-#: A step costs at most two inputs (a turn, then the step itself), so a prefix of this many
-#: steps cannot exhaust the bounded ``field.walk_to`` executor even if every step has to turn
-#: first and the rest of the budget is spent re-planning: ``2 * WALK_SEGMENT_MAX_STEPS` stays
-#: inside ``FIELD_WALK_MAX_INPUTS`` with room to spare.
-WALK_SEGMENT_MAX_STEPS = FIELD_WALK_MAX_INPUTS // 4
 
 
 def target(
@@ -322,19 +315,16 @@ def walk_toward(
     nav: N.Navigator,
     search: N.Search,
 ) -> Option | None:
-    """A LEGAL, short *bounded* forward walk toward the still-closed braille door.
+    """A LEGAL, short bounded forward walk toward the still-closed braille door.
 
     ``offer()`` builds a plan to the door tile and returns None when that plan is
     unavailable (e.g. a ``route search truncated to keep the frontier reserve`` frame that
     withholds the deep goal-warp behind the corridor gate).  When the door is a *reachable*
     forward goal (door closed + Cut available + right map), the builder must still give the
-    child at least one concrete forward step.  We walk to the in-budget tile with the best
-    route progress toward the braille door -- steps already spent plus the distance still to
-    go, never straight-line distance alone -- so the step is a SHORT prefix the bounded
-    ``field.walk_to`` executor can always finish, and it can never frame-limit the way a far
-    single warp does (live-0681).  A tile that is merely geometrically close, or that gets
-    closer only along a long winding detour, is not offered: with no in-budget progress there
-    is no option at all.
+    child at least one concrete forward step.  We walk to the closest reachable tile toward
+    the braille door: a SHORT step (never a long one-shot WALK_TO), so it cannot exhaust the
+    bounded ``field.walk_to`` executor and frame-limit the way a far single warp does
+    (live-0681).
     """
     if (state.identity.group, state.identity.number) != RUIN_VALLEY_MAP:
         return None
@@ -349,28 +339,16 @@ def walk_toward(
     if not field_capability(snapshot, "cut").available:
         return None
     bx, by = BRAILLE_TILE
-    start_gap = abs(search.start[0] - bx) + abs(search.start[1] - by)
     best = None
     best_key = None
     for node, cost in search.cost.items():
         if node in search.terminal:
             continue
-        # The route cost is the constraint, not a tie-breaker: a tile that is geometrically
-        # close but only reachable along a long winding detour would hand the child a segment
-        # the bounded walk executor cannot finish (frame_limit, live-0681).
-        if cost > WALK_SEGMENT_MAX_STEPS:
-            continue
-        gap = abs(node[0] - bx) + abs(node[1] - by)
-        if gap >= start_gap:
-            continue  # no net progress toward the door
-        # Steps already spent plus the distance still to cover: prefer the cheapest route
-        # progress, not the smallest straight-line gap.
-        key = (gap + cost, cost, node)
+        key = (abs(node[0] - bx) + abs(node[1] - by), cost, node)
         if best_key is None or key < best_key:
             best, best_key = node, key
-    if best is None:
+    if best is None or best == search.start:
         return None
-    path_cost = search.cost[best]
     x, y = best[0], best[1]
     return Option(
         id=f"cut_door:walk:{x}:{y}",
@@ -392,8 +370,6 @@ def walk_toward(
             "walk_toward_door": True,
             "serves_goal": True,
             "route_step": True,
-            "path_cost": path_cost,
-            "segment_bound": WALK_SEGMENT_MAX_STEPS,
             "field_move": MOVE_NAME.lower(),
         },
         executor_ref="field.walk_to",

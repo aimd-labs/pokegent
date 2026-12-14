@@ -31,9 +31,6 @@ from dataclasses import dataclass, replace
 
 from pokegent.actions._exec.menu_executor import select_menu_entry
 from pokegent.actions._exec.models import (
-    FIELD_WALK_MAX_FRAMES,
-    FIELD_WALK_MAX_INPUTS,
-    FIELD_WALK_SETTLE_FRAMES,
     Advance,
     ExecutionKind,
     Interrupt,
@@ -531,11 +528,7 @@ class FieldMacros:
     # -- registration ---------------------------------------------------------------------------
 
     def specs(self) -> list[ExecutorSpec]:
-        walk_budget = dict(
-            max_inputs=FIELD_WALK_MAX_INPUTS,
-            max_frames=FIELD_WALK_MAX_FRAMES,
-            settle_frames=FIELD_WALK_SETTLE_FRAMES,
-        )
+        walk_budget = dict(max_inputs=500, max_frames=9000, settle_frames=900)
         allowed = frozenset(
             {
                 *_MOVEMENT_SCENES,
