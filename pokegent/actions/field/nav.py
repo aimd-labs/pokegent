@@ -283,7 +283,7 @@ class Navigator:
             return None
         if self._edge_blocked(x, y, nx, ny, d):
             return None
-        if e != 0 and map_elev not in (0, 15) and map_elev != e:
+        if map_elev not in (0, 15) and map_elev != e:
             return None
         category = self.blocker_category(nx, ny, e)
         if category is not None:
