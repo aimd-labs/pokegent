@@ -2969,7 +2969,7 @@ class FieldBuilder:
         if (
             snapshot.player is not None
             and fly.THUNDER_BADGE in snapshot.player.badges
-            and fly.carrier_slots(snapshot)
+            and any(mv.move_id == fly.FLY_MOVE_ID for mon in snapshot.party for mv in mon.moves)
         ):
             caps.add("fly")
         flags = snapshot.flags
@@ -3311,7 +3311,6 @@ class FieldBuilder:
                     {
                         "requirement": requirement,
                         "carrier": list(capability.carrier_species),
-                        "carrier_fainted": list(capability.fainted_species),
                         "capability_known": capability.known,
                         "capability": "ready" if capability.available else "missing",
                     }

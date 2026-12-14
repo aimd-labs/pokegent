@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pokegent.actions.field import fly
-from pokegent.actions.field.capabilities import can_use_field_move, field_capability
+from pokegent.actions.field.capabilities import field_capability
 from pokegent.actions.field.surf.rules import surf_capability
 from pokegent.games.gen3 import mechanics_constants as K
 from pokegent.games.gen3 import mechanics_ids as I
@@ -42,22 +42,20 @@ def _section_readable(snapshot: StateSnapshot, section: str) -> bool:
 
 def _move_parts(
     snapshot: StateSnapshot, key: str
-) -> tuple[str, int | None, str | None, bool, bool, bool] | None:
-    """Owning facts for one field-move key: name, badge, name, known, carrier, carrier fainted."""
+) -> tuple[str, int | None, str | None, bool, bool] | None:
+    """Owning facts for one field-move key: name, badge, badge name, known, carrier present."""
     if key in _FIELD_MOVE_KINDS:
         capability = field_capability(snapshot, _FIELD_MOVE_KINDS[key])
     elif key == "surf":
         capability = surf_capability(snapshot)
     elif key == "fly":
         # Fly's indoor/map/visited gates are launch facts, not a missing badge or carrier.
-        able = fly.carrier_slots(snapshot)
         return (
             "Fly",
             fly.THUNDER_BADGE,
             "Thunder",
             snapshot.usable and snapshot.player is not None,
-            bool(able),
-            bool(fly.carrier_slots(snapshot, include_fainted=True)) and not able,
+            bool(fly.carrier_slots(snapshot)),
         )
     else:
         return None
@@ -67,7 +65,6 @@ def _move_parts(
         capability.badge_name,
         capability.known,
         bool(capability.carrier_species),
-        bool(capability.fainted_species),
     )
 
 
@@ -76,7 +73,7 @@ def missing_field_move_fact(snapshot: StateSnapshot, key: str) -> dict[str, obje
     parts = _move_parts(snapshot, key)
     if parts is None:
         return None
-    name, badge, badge_name, known, has_carrier, carrier_fainted = parts
+    name, badge, badge_name, known, has_carrier = parts
     if not known:
         return None
     if not _section_readable(snapshot, "party") or not _section_readable(snapshot, "player"):
@@ -85,16 +82,12 @@ def missing_field_move_fact(snapshot: StateSnapshot, key: str) -> dict[str, obje
     has_badge = badge is not None and badge in badges
     if has_carrier and has_badge:
         return None
-    fact: dict[str, object] = {
+    return {
         "move": name,
         "badge": badge_name,
         "carrier_missing": not has_carrier,
         "badge_missing": not has_badge,
     }
-    if carrier_fainted:
-        # The party *does* know the move; the member that knows it cannot use it right now.
-        fact["carrier_fainted"] = True
-    return fact
 
 
 def from_snapshot(
@@ -109,9 +102,7 @@ def from_snapshot(
     if surf_capability(snapshot).available:
         caps.add("surf")
     badges = frozenset(snapshot.player.badges if snapshot.player else ())
-    moves = frozenset(
-        move.move_id for mon in snapshot.party if can_use_field_move(mon) for move in mon.moves
-    )
+    moves = frozenset(move.move_id for mon in snapshot.party for move in mon.moves)
     for key, (move, badge, _label) in _MOVE_CAPABILITIES.items():
         if move in moves and badge in badges:
             caps.add(key)

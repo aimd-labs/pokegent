@@ -8,7 +8,6 @@ proves a capability; it never teaches a move or changes the game.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 from pokegent.games.gen3 import mechanics_constants as MK
 from pokegent.games.gen3 import mechanics_ids as I
@@ -25,8 +24,6 @@ class Capability:
     known: bool = False
     available: bool = False
     carrier_species: tuple[int, ...] = ()
-    #: Species that know the move but cannot use it now (fainted or still an egg).
-    fainted_species: tuple[int, ...] = ()
     item_id: int | None = None
 
 
@@ -36,6 +33,26 @@ _FIELD_MOVES = {
     "strength": ("Strength", I.MOVE_STRENGTH, MK.BADGE_RAINBOW, "Rainbow"),
     "flash": ("Flash", I.MOVE_FLASH, MK.BADGE_BOULDER, "Boulder"),
 }
+
+
+def field_move_carriers(party, move_id: int) -> tuple:
+    """Party members the ROM will actually let use ``move_id`` in the field.
+
+    FireRed asks whether a party member *knows* the move, not whether it is
+    standing: ``ScrCmd_checkpartymove`` (``src/scrcmd.c``) skips eggs and
+    ``PartyHasMonWithSurf`` (``src/field_player_avatar.c``) never reads HP, so a
+    fainted carrier is still eligible -- removing it would strand the agent or
+    send it on a pointless healing detour.  An egg is not eligible even when the
+    move id sits in its slots, which is the case the three callers used to miss.
+    Badge and launch-geometry checks stay with the callers.
+    """
+    carriers = []
+    for mon in party:
+        if getattr(mon, "is_egg", False):
+            continue
+        if any(mv.move_id == move_id for mv in mon.moves):
+            carriers.append(mon)
+    return tuple(carriers)
 
 
 class FireRedCapabilities:
@@ -50,32 +67,6 @@ class FireRedCapabilities:
 
     def has_field_move(self, snapshot: StateSnapshot, kind: str) -> bool:
         return self.field(snapshot, kind).available
-
-
-def can_use_field_move(member: Any) -> bool:
-    """Whether the game will let this party member use a field move right now.
-
-    A fainted member has no party action that uses an HM, so it is not a carrier: live-0790 offered
-    ``surf:9:10`` as LEGAL while the only Surf user was a fainted Lapras.  An egg cannot use moves
-    either.  Unknown HP stays a carrier — a missing signal is not evidence of absence.
-    """
-    if getattr(member, "is_egg", False) is True:
-        return False
-    hp = getattr(member, "hp", None)
-    return not (isinstance(hp, int) and hp <= 0)
-
-
-def field_move_carriers(
-    snapshot: StateSnapshot, move_id: int
-) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """``(able, unable)`` species that know ``move_id``, split by whether they can use it now."""
-    able: set[int] = set()
-    unable: set[int] = set()
-    for member in snapshot.party:
-        if not any(move.move_id == move_id for move in member.moves):
-            continue
-        (able if can_use_field_move(member) else unable).add(member.species)
-    return tuple(sorted(able)), tuple(sorted(unable - able))
 
 
 def field_capability(snapshot: StateSnapshot, kind: str) -> Capability:
@@ -94,7 +85,7 @@ def field_capability(snapshot: StateSnapshot, kind: str) -> Capability:
         return Capability(kind, known=snapshot.usable, available=snapshot.usable)
     name, move_id, badge, badge_name = entry
     known = snapshot.usable and snapshot.player is not None
-    carriers, fainted = field_move_carriers(snapshot, move_id)
+    carriers = tuple(sorted({m.species for m in field_move_carriers(snapshot.party, move_id)}))
     badges = snapshot.player.badges if snapshot.player is not None else ()
     return Capability(
         name,
@@ -104,7 +95,6 @@ def field_capability(snapshot: StateSnapshot, kind: str) -> Capability:
         known=known,
         available=known and bool(carriers) and badge in badges,
         carrier_species=carriers,
-        fainted_species=fainted,
     )
 
 

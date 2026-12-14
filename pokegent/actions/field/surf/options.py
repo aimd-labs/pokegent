@@ -201,12 +201,7 @@ def _start_options(
             missing.append("a readable party")
         else:
             if not cap.carrier_species:
-                if cap.fainted_species:
-                    missing.append(
-                        "a conscious Pokemon that knows Surf (the one that knows it has fainted)"
-                    )
-                else:
-                    missing.append("a Pokemon that knows Surf")
+                missing.append("a Pokemon that knows Surf")
             if cap.badge not in (snapshot.player.badges if snapshot.player else ()):
                 missing.append("the Soul Badge")
         tile_hit = any(_tile_only_via(state, body, t) for t in tiles) if tiles else False
@@ -220,7 +215,6 @@ def _start_options(
             },
             "needs": {"move": cap.name, "badge": cap.badge_name},
             "carrier": list(cap.carrier_species),
-            "carrier_fainted": list(cap.fainted_species),
             "capability": "ready" if cap.available else "missing",
             "missing": missing,
             "water_tiles": len(body.tiles),

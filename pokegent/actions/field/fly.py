@@ -6,12 +6,12 @@ import logging
 from dataclasses import dataclass
 from typing import Iterable
 
-from pokegent.actions.field.capabilities import can_use_field_move
 from pokegent.actions.menu.system_flow.moves import HM_MOVE_IDS
 from pokegent.games.gen3 import mechanics_constants as K
 from pokegent.games.gen3 import mechanics_ids as I
 from pokegent.games.gen3.firered.maps import map_names
 from pokegent.games.gen3.firered.maps.map_schema import MapState
+from pokegent.games.gen3.firered.reader.capabilities import field_move_carriers
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.games.gen3.firered.rom.rom_cache import RomDataError
 from pokegent.local_data import LocalDataError, read_data
@@ -78,14 +78,8 @@ def has_item(snapshot: StateSnapshot, item_id: int) -> bool:
     )
 
 
-def carrier_slots(snapshot: StateSnapshot, *, include_fainted: bool = False) -> tuple[int, ...]:
-    """Party slots that know Fly and can use it now (a fainted member cannot Fly)."""
-    return tuple(
-        mon.slot
-        for mon in snapshot.party
-        if any(move.move_id == FLY_MOVE_ID for move in mon.moves)
-        and (include_fainted or can_use_field_move(mon))
-    )
+def carrier_slots(snapshot: StateSnapshot) -> tuple[int, ...]:
+    return tuple(mon.slot for mon in field_move_carriers(snapshot.party, FLY_MOVE_ID))
 
 
 def hm02_carriers(snapshot: StateSnapshot, tables=None) -> tuple[int, ...]:
