@@ -107,6 +107,16 @@ class BattleReader:
             errors.append(f"{what}: {exc}")
             return None
 
+    def _last_outcome(self) -> int:
+        """``gBattleOutcome`` read out of battle: how the LAST battle ended (0 = unknown).
+
+        The ROM leaves the label there until the next battle starts, so a frame that already
+        shows the overworld still carries it. Nothing else in the battle block is valid out
+        here (m21 trap), which is why this is a dedicated field and not ``outcome``.
+        """
+        raw = self._read([], "gBattleOutcome", self._addr("gBattleOutcome"), 1)
+        return raw[0] if raw else 0
+
     # -- public -----------------------------------------------------------------------------
 
     def read(self, ui: UiEvidence | None, core: StateSnapshot | None = None) -> S.BattleBlock:
@@ -114,10 +124,13 @@ class BattleReader:
         lookups for the party and bag; without it the lookups are empty."""
         if ui is None or not ui.valid or ui.main.in_battle is None:
             return S.BattleBlock(
-                active=False, valid=False, read_errors=("battle gate unknown: no UI evidence",)
+                active=False,
+                valid=False,
+                read_errors=("battle gate unknown: no UI evidence",),
+                last_outcome=self._last_outcome(),
             )
         if not ui.main.in_battle:
-            return S.BattleBlock(active=False)
+            return S.BattleBlock(active=False, last_outcome=self._last_outcome())
         ev = ui.battle
         if ev is None or not ev.valid or ev.type_flags is None or ev.battlers_count is None:
             return S.BattleBlock(
@@ -283,6 +296,7 @@ class BattleReader:
             weather=S.weather_names(weather),
             sides=sides,
             outcome=outcome,
+            last_outcome=outcome,
             script_ptr=script_ptr,
             script_op=script_op,
             dex_registration_state=dex_registration_state,

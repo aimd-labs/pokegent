@@ -13,6 +13,7 @@ from pokegent.actions._exec.contracts import (
 )
 from pokegent.actions.items import EffectClass, ItemOptionBuilder
 from pokegent.actions.menu.start_party import refs as R
+from pokegent.actions.menu.start_party.detect import scripted_choose_menu
 from pokegent.actions.menu.start_party.facts import _tables_from_env, party_facts
 from pokegent.games.gen3.firered.reader.menu_decoders import (
     decode_party_action,
@@ -172,6 +173,23 @@ def _expected(
             ),
         )
     if scene == R.PARTY_LIST and key != "party:cancel":
+        ui = snapshot.ui
+        party_menu = ui.menu.party if ui is not None and ui.valid else None
+        if scripted_choose_menu(party_menu, snapshot.party) and key.startswith("party:"):
+            # The scripted list closes on selection and never opens a submenu, so the only honest
+            # post-state is "this list is gone and this member is still the one it was asked for".
+            mon = next(
+                (member for member in snapshot.party if f"party:{member.personality:08x}" == key),
+                None,
+            )
+            if mon is not None:
+                return (
+                    ExpectedState(
+                        kind="menu_closed_member",
+                        surface=R.PARTY_LIST,
+                        personality=mon.personality,
+                    ),
+                )
         return (
             ExpectedState(
                 kind="menu_open_cursor",
@@ -279,6 +297,14 @@ def _cant_use_here(snapshot: StateSnapshot, key: str) -> str | None:
     # entry is directed there instead of being a legal action.
     if key == "party_action:field_move:70":
         return "use_strength_beside_the_boulder"
+    # Same class, live-0746: Cut (move 15) is target-dependent too.  Confirm inside a Pokemon
+    # Center closes the party and the ROM answers the overworld cut interaction with a scripted
+    # message the ``select`` selector cannot dismiss -> 1832 frames to E_WAIT_TIMEOUT_FRAMES, three
+    # identical attempts, run ended.  Cut targets are owned by the field family (``cut:<id>`` from
+    # ``field.free`` is offered only when a cuttable tree is adjacent, so no dialog is ever left
+    # dangling), so direct the party-action entry there.
+    if key == "party_action:field_move:15":
+        return "use_cut_beside_the_tree"
     return None
 
 
@@ -340,6 +366,14 @@ class StartPartyBuilder:
             selected = ui.menu.party.slot_id2 if ui and ui.menu.party else None
         choose_task = any(t.func.name == "Task_HandleChooseMonInput"
                           for t in (ctx.snapshot.ui.tasks.active if ctx.snapshot.ui else ()))
+        if not choose_task and scene == R.PARTY_LIST:
+            # The scripted ``ChoosePartyMon`` list (``PARTY_MENU_TYPE_CHOOSE_SINGLE_MON`` with
+            # ``PARTY_ACTION_CHOOSE_AND_CLOSE``) closes on selection and never grows an action
+            # menu, so its rows stay chooseable on the frames where the reader has not resolved
+            # the cursor task yet (live-0757/0758: the list was served as a bare ``cancel``).
+            ui = ctx.snapshot.ui
+            party_menu = ui.menu.party if ui is not None and ui.valid else None
+            choose_task = scripted_choose_menu(party_menu, ctx.snapshot.party)
         options: list[Option] = []
         give_items: tuple[tuple[int, int], ...] = ()
         if scene == R.PARTY_HELD_ITEM:

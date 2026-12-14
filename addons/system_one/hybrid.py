@@ -9,7 +9,6 @@ from typing import Any
 
 from pokegent.actions._exec.models import ActionStatus
 from pokegent.events import EventSink, EventType
-from pokegent.frozen import freeze
 from pokegent.options.models import (
     OBJECTIVE_RELATION_NOT_SERVING,
     AgentHandoffTimeout,
@@ -29,6 +28,13 @@ ROUTE_STEP_ESCALATION = "multiple_route_steps"
 
 #: Escalation reason used when System One's pick would confirm an irreversible action.
 IRREVERSIBLE_ESCALATION = "irreversible_option"
+
+#: Escalation reason for a provider pick of a party-menu field move (``ctl:field_move:*``).
+#: The field-move verifier proves a usable non-menu state after the attempt, not that the
+#: requested effect happened or that the game refused it, so a model pick is no evidence the
+#: move did anything: those picks stay agent-owned. Bounded walking/face/press controls keep
+#: the fast path, because the pixels and RAM their verifier reads do prove the effect.
+FIELD_MOVE_CONTROL_ESCALATION = "field_move_control"
 
 #: Option-id prefixes that name a movement target the route can substitute for a pick.
 NAVIGATION_ID_PREFIXES = frozenset({"warp", "edge", "fly", "tile"})
@@ -155,18 +161,16 @@ def _irreversible(option: Option) -> bool:
 
 
 def _planner_frame(frame: DecisionFrame) -> DecisionFrame:
-    """The frame System One sees: the planner's options, without core controls (#673).
+    """The frame System One decides on: planner options alongside the core controls.
 
-    Core controls are for the agent. Hiding them keeps the System One prompt and behaviour
-    unchanged; a frame that offers nothing else escalates to the agent instead.
+    Core controls (#673) are the always-available walking/press/field-move verbs and
+    they persist in the served frame even when the served navigation resolved a route.
+    The Icefall Cave 1F regression: after one ``ctl:walk`` the resolved exit-warp nav
+    stripped ``ctl:*`` and ``context.controls`` from every later frame, stranding the
+    player. A frame that offers only controls still escalates to the agent in
+    :meth:`HybridDecider.decide`, so hiding nothing here never rusts System One.
     """
-    if not any(option.facts.get("core_control") is True for option in frame.options):
-        return frame
-    context = {key: value for key, value in frame.context.items() if key != "controls"}
-    return frame.model_copy(update={
-        "options": tuple(o for o in frame.options if o.facts.get("core_control") is not True),
-        "context": freeze(context),
-    })  # fmt: skip
+    return frame
 
 
 def _route_step_choice(result: ChoiceResult, step: Option) -> ChoiceResult:
@@ -338,7 +342,12 @@ class HybridDecider:
         system_result: ChoiceResult | None = None
         system_error: Exception | None = None
         planner_frame = _planner_frame(frame)
-        no_planner_option = not planner_frame.chooseable()
+        # A controls-only frame must still escalate: the always-available walking verbs
+        # are not a decision the model owes us, so chooseable planner options are judged
+        # excluding the core controls (#673).
+        no_planner_option = not any(
+            o.facts.get("core_control") is not True for o in planner_frame.chooseable()
+        )
         try:
             if not force_agent and not no_planner_option:
                 system_result = self.system1.decide(planner_frame)
@@ -355,6 +364,9 @@ class HybridDecider:
         confidence = system_claim.confidence if system_claim is not None else None
         # Confidence is not evidence about an irreversible action; the post-veto choice decides.
         irreversible = self._irreversible_choice(frame, served)
+        # Same reason for the party-menu field moves: nothing proves the effect, so only the
+        # agent may pick one (see FIELD_MOVE_CONTROL_ESCALATION).
+        field_move_control = self._field_move_control_choice(frame, served)
         # The decision's own exception is the availability evidence; no health probe. Only a
         # breaker-open failure is circuit-open: an unavailable provider (connection/429/5xx) is
         # an outage, not a breaker. ``SyncDecider.health()`` stays for status calls only.
@@ -379,6 +391,7 @@ class HybridDecider:
             or circuit_open
             or stuck
             or irreversible
+            or field_move_control
             or veto_reason is not None
             or low_confidence
         )
@@ -418,6 +431,8 @@ class HybridDecider:
                 if system_error
                 else IRREVERSIBLE_ESCALATION
                 if irreversible
+                else FIELD_MOVE_CONTROL_ESCALATION
+                if field_move_control
                 else veto_reason
                 if veto_reason is not None
                 else "low_confidence"
@@ -745,6 +760,24 @@ class HybridDecider:
             (option for option in frame.chooseable() if option.id == result.option_id), None
         )
         return chosen is not None and _irreversible(chosen)
+
+    @staticmethod
+    def _field_move_control_choice(frame: DecisionFrame, result: ChoiceResult | None) -> bool:
+        """Whether System One's pick is a party-menu field move control.
+
+        ``ctl:field_move:*`` runs a field move whose verifier only proves a usable non-menu
+        state afterwards, so a pick is no evidence the move did anything. Until the effect
+        (or the game's refusal) is verified, that choice stays agent-owned; picks of anything
+        else, including the proven walking controls, are unchanged.
+        """
+        if result is None:
+            return False
+        chosen = next(
+            (option for option in frame.chooseable() if option.id == result.option_id), None
+        )
+        if chosen is None or chosen.facts.get("core_control") is not True:
+            return False
+        return chosen.facts.get("control") == "field_move"
 
     def _emit_handoff_expired(
         self, frame: DecisionFrame, reason: str, ownership: str, exc: Exception
