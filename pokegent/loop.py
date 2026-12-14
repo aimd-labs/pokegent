@@ -49,6 +49,7 @@ from pokegent.actions._exec.observation import (
     observation_from_frame,
     write_observation,
 )
+from pokegent.actions.battle.state import BattleEpisode
 from pokegent.actions.field import bike
 from pokegent.actions.field.builder import ENTER_WARP, FieldBuilder
 from pokegent.actions.menu.system_flow.evidence_endgame import null_save_reset
@@ -627,8 +628,8 @@ class Runner:
         self._decision_seq = 0
         self._previous: SceneResult | None = None
         self._entered: str | None = None
-        #: a battle episode is open and still owes its one outcome row
-        self._battle_outcome_pending: bool = False
+        #: the battle episode that is open and still owes its one outcome row
+        self._battle_episode: BattleEpisode | None = None
         self._frame_no: int | None = None
         self._last_snapshot = None
         self.history = DecisionHistory(self.config.decision_history)
@@ -1253,8 +1254,30 @@ class Runner:
 
     # -- scene bookkeeping ------------------------------------------------------------------------
 
+    def _track_battle_episode(self, perception: Perception) -> None:
+        """Keep the open battle episode current, one frame at a time.
+
+        A battle scene enters the episode (or, while one is already open, means a new battle has
+        started and the old debt is dropped). Any other scene is where the exit is read, and it is
+        read on every frame rather than only when the scene changes: the debt must not outlive the
+        window in which its byte still belongs to it.
+        """
+        family = perception.scene.scene_id.split(".", 1)[0]
+        if family == "battle":
+            if self._battle_episode is not None and self._battle_episode.in_battle:
+                return
+            self._battle_episode = BattleEpisode(
+                ident=perception.snapshot.snapshot_seq, in_battle=True
+            )
+            return
+        if self._battle_episode is None:
+            return
+        self._battle_episode.in_battle = False
+        self._close_battle_episode(perception.scene.scene_id, perception)
+
     def _note_scene(self, perception: Perception) -> None:
         scene = perception.scene
+        self._track_battle_episode(perception)
         if scene.scene_id != self._entered:
             family = scene.scene_id.split(".", 1)[0]
             previous_family = self._entered.split(".", 1)[0] if self._entered is not None else None
@@ -1263,36 +1286,21 @@ class Runner:
                 # family. Do not suppress the next battle decision because a
                 # prior action was interrupted by a dialog transition.
                 self._recent_failed.clear()
-            if family == "battle" and previous_family != "battle":
-                # A battle episode: it owes exactly one outcome row.
-                self._battle_outcome_pending = True
-            elif (
-                previous_family == "battle"
-                and family != "battle"
-                and self._battle_outcome_pending
-            ):
-                # ``battle.ended`` is recorded only when a decision frame lands on it, and the
-                # ending messages can scroll past between two decisions (live-0764 entered 18
-                # battles and never sampled one). The exit frame still carries ``gBattleOutcome``,
-                # so close the episode here rather than losing the battle from the ledger.
-                self._battle_outcome_pending = False
-                from pokegent.actions.battle.reader import battle_of
-
-                block = battle_of(perception.snapshot)
-                self._emit_battle_outcome(
-                    scene.scene_id,
-                    block.last_outcome if block is not None else 0,
-                    after_battle=True,
-                )
             self._entered = scene.scene_id
             if scene.scene_id == "battle.ended":
                 from pokegent.actions.battle.reader import battle_of
 
                 block = battle_of(perception.snapshot)
-                if self._emit_battle_outcome(
-                    scene.scene_id, block.outcome if block is not None else 0, after_battle=False
-                ):
-                    self._battle_outcome_pending = False
+                episode = self._battle_episode
+                if episode is not None and block is not None and not episode.spent:
+                    # Both emission paths share the latch: an episode that produced its row keeps
+                    # it, so a message frame followed by another ``battle.ended`` is not a second
+                    # battle. A frame with no settled outcome records nothing and does not spend
+                    # the debt -- the exit frame still carries the label.
+                    if self._emit_battle_outcome(
+                        scene.scene_id, block.outcome, after_battle=False
+                    ):
+                        episode.spent = True
             self._emit(
                 EventType.SCENE_ENTERED,
                 scene_id=scene.scene_id,
@@ -1305,6 +1313,39 @@ class Runner:
             )
         if perception.kind not in (PerceptionKind.UNKNOWN, PerceptionKind.UNSUPPORTED):
             self._previous = scene
+
+    def _close_battle_episode(self, scene_id: str, perception: Perception) -> None:
+        """Close the open battle episode from the exit frame's carried ``gBattleOutcome``.
+
+        Only a positively corroborated exit closes it. A frame without UI evidence reports
+        ``valid=False`` and says nothing either way, and a block that still claims a battle is not
+        an exit at all; both leave the debt open (the frame is counted, and past
+        :data:`BATTLE_EPISODE_MAX_UNRESOLVED` the episode is dropped rather than closed by a byte
+        the next battle will overwrite). A frame older than the battle means the state was
+        restored, so the episode is dropped too: its outcome is not in this timeline any more.
+        """
+        from pokegent.actions.battle.reader import battle_of
+
+        episode = self._battle_episode
+        if episode is None:
+            return
+        if not episode.describes(perception.snapshot.snapshot_seq):
+            self._battle_episode = None
+            return
+        if episode.spent:
+            # ``battle.ended`` already recorded this battle; the exit frame owes nothing.
+            self._battle_episode = None
+            return
+        block = battle_of(perception.snapshot)
+        if block is None or not block.valid or block.active:
+            if episode.withhold():
+                self._battle_episode = None
+            return
+        # A corroborated exit: record the carried label once and spend the debt. Without a settled
+        # label there is nothing to record, and keeping the debt open would hand it to a later
+        # battle, so the episode is closed either way.
+        self._emit_battle_outcome(scene_id, block.last_outcome, after_battle=True)
+        self._battle_episode = None
 
     #: ``OUTCOME_NAMES`` label -> the event a settled battle outcome is recorded as.
     _OUTCOME_EVENTS: dict[str, EventType] = {
