@@ -360,42 +360,27 @@ class Executor:
         *,
         initial: Observation | None = None,
         leaving: str | None = None,
-        expected: frozenset[str] | None = None,
     ) -> WaitOutcome:
         """Bounded wait until the game takes input again (or the snapshot is unusable).
 
-        ``leaving`` names the scene the step was *issued in*, not the scene it landed in: reading it
-        from the post-input observation cannot see a takeover that the input itself caused.
-        ``expected`` names the scenes the action itself may enter on purpose (a map load, the menu
-        it opens); those stay part of the step and are waited out while the game is busy.
-
-        Any other scene that shows up while the game still reports busy is a handoff — a wild
-        encounter, a dialog, a warp — and that is *not* settlement.  The outcome comes back
-        unsatisfied with reason ``"scene_changed"`` and the takeover frame in ``last``, so the
-        caller ends the step as an interrupt instead of either claiming the step settled on a busy
-        frame or reporting the takeover as ``E_WAIT_TIMEOUT_FRAMES`` (live-0753: 9).
+        ``leaving`` names the scene the step started in.  If the scene changes while the game
+        still reports busy, something else took over — a wild encounter, a dialog, a warp — and
+        that is a handoff, not a stall: stop waiting and let the action's postcondition and
+        failure reason describe what happened.  Without it, an encounter intro that outlasts the
+        settle budget reported the successful step as ``E_WAIT_TIMEOUT_FRAMES`` (live-0753: 9).
         """
 
         def settled(obs: Observation) -> bool:
             if not obs.scene.busy:
                 return True
-            if leaving is None or obs.scene.scene_id == leaving:
-                return False
-            if expected is not None and obs.scene.scene_id in expected:
-                return False
-            return True
+            return leaving is not None and obs.scene.scene_id != leaving
 
-        outcome = self.wait_until(
+        return self.wait_until(
             settled,
             max_frames=max_frames or self.busy_wait_frames,
             max_wall_s=max_wall_s if max_wall_s is not None else self.busy_wait_wall_s,
             initial=initial,
         )
-        if outcome.satisfied and outcome.last is not None and outcome.last.scene.busy:
-            return WaitOutcome(
-                False, "scene_changed", outcome.frames, outcome.wall_s, outcome.last
-            )
-        return outcome
 
     def _need_perceiver(self) -> Perceives:
         if self.perceiver is None:
@@ -703,11 +688,6 @@ class Executor:
             while step is not None:
                 if last_obs is not None:
                     capture_dialog_page(last_obs)
-                # The scene this step is issued in: the wait must compare against where the step
-                # started, because the input itself is what usually causes a takeover.
-                step_scene = (
-                    last_obs.scene.scene_id if last_obs is not None else ctx.scene.scene_id
-                )
                 if isinstance(step, Tap):
                     inputs += 1
                     if inputs > input_limit:
@@ -832,24 +812,12 @@ class Executor:
                         spec.settle_frames,
                         spec.settle_wall_s,
                         initial=last_obs,
-                        leaving=step_scene,
-                        expected=allowed,
+                        leaving=last_obs.scene.scene_id,
                     )
                     spent += waited.frames
                     last_obs = waited.last or last_obs
                     capture_dialog_page(last_obs)
                     if not waited.satisfied:
-                        if waited.reason == "scene_changed":
-                            # Something the action does not expect took the step over (encounter
-                            # intro, dialog, warp) and the game is still refusing input.  That is
-                            # an interrupt naming the takeover — not a settled step, and not a
-                            # stall: live-0753 reported the successful step as a wait timeout.
-                            raise _Stop(
-                                ActionStatus.INTERRUPTED,
-                                ErrorCode.E_INTERRUPTED_SCENE,
-                                f"scene changed to {last_obs.scene.scene_id!r} while the step "
-                                "was still busy",
-                            )
                         raise _Stop(
                             ActionStatus.TIMED_OUT,
                             waited.error_code,
