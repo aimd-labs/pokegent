@@ -7,6 +7,7 @@ from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext
 from pokegent.actions.menu.shop import evidence as E
 from pokegent.actions.menu.shop import refs as R
 from pokegent.actions.menu.shop import symbols as S
+from pokegent.actions.menu.system_flow import refs as SREF
 from pokegent.games.gen3.firered.reader.ui_symbols import KEY_BITS
 
 HOLD, RELEASE = 4, 2
@@ -248,6 +249,12 @@ def _sell_failure_cleanup(actor, perceiver, _ctx: StepContext) -> None:
         ):
             # Quantity and confirmation callbacks retain the Bag/ListMenu owner. B cancels
             # either one without committing a sale and eventually restores list input.
+            button = "b"
+
+        # A stray START/system menu during sell (e.g. START opened mid-transaction) closes
+        # with B, which returns the screen to the field/clerk so the sell cleanup can resume
+        # on the next loop iteration instead of spinning until its budget runs out.
+        if button is None and result is not None and result.scene_id == SREF.MENU_OPEN:
             button = "b"
 
         if button is None:
