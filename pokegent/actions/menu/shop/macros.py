@@ -10,6 +10,7 @@ from pokegent.actions.menu.shop import symbols as S
 from pokegent.games.gen3.firered.reader.ui_symbols import KEY_BITS
 
 HOLD, RELEASE = 4, 2
+SELL_CONFIRM_SETTLE_FRAMES = 240
 
 
 class CursorMismatch(RuntimeError):
@@ -434,8 +435,24 @@ def _sell_quantity(ctx: StepContext):
     )
 
 
+def _confirm_settled(observation) -> bool:
+    """True only once the confirmation dialog has stopped printing and owns input.
+
+    ``live-0790`` seq 5031-5032: the ``yes`` press went out on the frame the dialog appeared, the
+    press was swallowed (A skips a text print, it does not accept the trade) and nothing committed
+    for 365 frames, while the next action needed two presses just to close the still-open dialog.
+    """
+    result = E.classify(observation.snapshot)
+    return result is not None and result.scene_id == R.SELL_CONFIRM and not result.busy
+
+
 def _sell_confirm(ctx: StepContext):
-    snapshot = ctx.snapshot
+    settled = yield WaitUntil(
+        _confirm_settled,
+        max_frames=SELL_CONFIRM_SETTLE_FRAMES,
+        failure_reason="sell confirmation dialog did not settle before the yes press",
+    )
+    snapshot = settled.snapshot if settled is not None else ctx.snapshot
     current = _menu_cursor(snapshot)
     if current is None:
         raise CursorMismatch("sell confirmation cursor is unreadable")
