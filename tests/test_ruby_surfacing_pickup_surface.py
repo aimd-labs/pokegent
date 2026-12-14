@@ -46,12 +46,17 @@ def test_npc_kind_key_item_pickup_carries_approach_coordinates() -> None:
     assert (target.x, target.y) == (source.x, source.y)
 
 
-def test_item_ball_key_item_pickup_carries_approach_coordinates() -> None:
+def test_item_ball_key_item_pickup_resolves_stand_adjacent() -> None:
+    # An item_ball's own tile is blocked, so the resolved target keeps the ball's
+    # local id as ``npc`` and drops x/y: the adapter then routes to a stand tile via
+    # the planner's adjacent-tile matcher instead of treating the ball tile as a wall
+    # (see resolve_collect_navigation).
     source = _source(kind="item_ball", x=29, y=11)
     target = _resolve("collect", ResolvedTarget(item=RUBY),
                       collect_sources=lambda snapshot, item: (source,))
     assert target is not None
-    assert (target.x, target.y) == (source.x, source.y)
+    assert target.npc == source.object_id
+    assert (target.x, target.y) == (None, None)
 
 
 # Live Ruby is item 373 gifted by NPC local_id=1 at tile (7,7) on map (1,102).

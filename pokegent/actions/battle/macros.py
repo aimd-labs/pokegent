@@ -30,7 +30,7 @@ from __future__ import annotations
 from collections.abc import Callable, Generator
 from typing import Any
 
-from pokegent.actions._exec.models import Advance, ExecutionKind, Tap
+from pokegent.actions._exec.models import Advance, ExecutionKind, Tap, WaitUntil
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext
 from pokegent.actions.battle import refs as R
 from pokegent.actions.battle import state as S
@@ -52,6 +52,20 @@ PARTY_OPEN_WAIT = 80
 #: A on SHIFT / SEND OUT: callbacks at +11, party swap (invalid frame) at about +37, battle at +44
 PARTY_CONFIRM_WAIT = 64
 BAG_OPEN_WAIT = 30
+#: The A press hands the frame from ``battle.action`` to ``battle.animation``/reshow and then to
+#: ``battle.bag``, where the menu reads ``settling`` until CB2_BagMenuRun has faded it in. The
+#: executor ends its post-press busy wait on that scene hand-over, so the macro's first
+#: ``battle.bag`` frame is not the verdict (a live run aborted on it twice, "the bag did not open
+#: (battle.bag/settling)", and no ball could be thrown). The fade measured ~35 frames; the bound is
+#: generous, and the wall bound stops a stalled emulator from hanging the run.
+BAG_LIST_WAIT = 120
+BAG_LIST_WALL_S = 10.0
+
+#: Bound for the item context menu to close after A on USE.  A committed USE leaves the bag (the
+#: throw animation, the item text, or the target picker) within a few frames; a menu that is still
+#: on ``context`` after this bound did not act on the press.
+BAG_USE_WAIT = 60
+BAG_USE_WALL_S = 5.0
 
 #: Post-step busy wait after a press that commits a turn or advances a text (``settle_frames`` /
 #: ``settle_wall_s`` of the specs below). Measured (the runtime contracts section
@@ -164,11 +178,7 @@ def party_slot(obs: Observation) -> int | None:
 
 
 def submenu_cursor(obs: Observation) -> tuple[int, int] | None:
-    ui = obs.snapshot.ui
-    m = ui.menu.menu if ui else None
-    if m is None or not m.window_in_use or not m.consistent:
-        return None
-    return m.cursor_pos, m.max_cursor_pos
+    return S.menu_cursor(obs.snapshot)
 
 
 def bag_pocket(obs: Observation) -> int | None:
@@ -541,6 +551,13 @@ def send_out(ctx: StepContext) -> Macro:
 # -- bag: USE_BATTLE_ITEM / THROW_BALL -------------------------------------------------------------
 
 
+def _bag_faded_in(obs: Observation) -> bool:
+    """True once the frame is no longer the bag's own fade-in (``settling`` / the battle reshow)."""
+    if is_scene(obs, "battle.bag"):
+        return phase_of(obs) != "settling"
+    return not is_scene(obs, "battle.animation")
+
+
 def _open_bag(
     ctx: StepContext, obs: Observation
 ) -> Generator[Any, Observation, Observation | None]:
@@ -548,6 +565,13 @@ def _open_bag(
         obs = yield from _select_action(ctx, obs, ACTION_BAG, wait=BAG_OPEN_WAIT)
         if obs is None:
             return None
+    if not _bag_faded_in(obs):
+        obs = yield WaitUntil(
+            _bag_faded_in,
+            max_frames=BAG_LIST_WAIT,
+            max_wall_s=BAG_LIST_WALL_S,
+            failure_reason="the bag did not open (still fading in)",
+        )
     if not is_scene(obs, "battle.bag") or phase_of(obs) != "list":
         _abort(ctx, f"the bag did not open ({scene_of(obs)}/{phase_of(obs)})")
         return None
@@ -628,6 +652,53 @@ def throw_ball(ctx: StepContext) -> Macro:
     if obs is None:
         return
     yield from press(obs, "a", NAV_WAIT)  # USE
+    ctx.args["_done"] = True
+
+
+def _context_menu_closed(obs: Observation) -> bool:
+    return not (is_scene(obs, "battle.bag") and phase_of(obs) == "context")
+
+
+def bag_use(ctx: StepContext) -> Macro:
+    """A on the item context menu: USE keeps the item the bag cursor is already on.
+
+    The builder offers this option only for a frame whose menu cursor reads USE; this macro
+    rechecks the same evidence on the frame it was handed, because A means whatever the cursor
+    points at *now*: on CANCEL it is a cancellation, and with unreadable menu evidence nothing is
+    known about what A would do.  Both cases end without a tap.  After the press, a bag frame back
+    on the list is the selection being thrown away, not a USE, so it is not reported as one.
+    """
+    obs = _obs0(ctx)
+    scene, phase = scene_of(obs), phase_of(obs)
+    if not (is_scene(obs, "battle.bag") and phase == "context"):
+        where = f"{inner_scene_of(obs)}/{phase or '?'}"
+        _abort(ctx, f"bag_use needs the item context menu, not {where}")
+        return
+    cursor = submenu_cursor(obs)
+    if cursor != S.BAG_CONTEXT_USE_CURSOR:
+        _abort(ctx, f"the item context menu does not have USE under the cursor ({cursor!r})")
+        return
+    obs = yield from press(obs, "a", NAV_WAIT)
+    if obs is None:
+        _abort(ctx, "no frame after A on the item context menu")
+        return
+    if (scene_of(obs), phase_of(obs)) == (scene, phase):
+        obs = yield WaitUntil(
+            _context_menu_closed,
+            max_frames=BAG_USE_WAIT,
+            max_wall_s=BAG_USE_WALL_S,
+            failure_reason="the item context menu did not react to A",
+        )
+    if is_scene(obs, "battle.bag") and phase_of(obs) == "list":
+        _abort(
+            ctx,
+            "the item context menu fell back to the bag list: the selection was cancelled, "
+            "not used",
+        )
+        return
+    if is_scene(obs, "battle.bag") and phase_of(obs) == "context":
+        _abort(ctx, "the item context menu did not react to A")
+        return
     ctx.args["_done"] = True
 
 
@@ -856,6 +927,15 @@ def executors() -> tuple[ExecutorSpec, ...]:
             allowed_scenes=_MENUS,
             max_inputs=24,
             **big,
+        ),
+        ExecutorSpec(
+            R.BAG_USE,
+            ExecutionKind.ATOMIC,
+            bag_use,
+            {},
+            allowed_scenes=frozenset({"battle.bag"}),
+            max_inputs=2,
+            **text,
         ),
         ExecutorSpec(
             R.ADVANCE_TEXT,
