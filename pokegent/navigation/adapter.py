@@ -1415,7 +1415,9 @@ class NavigationAdapter:
                 (value for value in needed.values() if value.move_id == facts.get("move_id")),
                 None,
             )
-            if capability is None or capability.carrier_species:
+            if capability is None or capability.carrier_species or capability.fainted_species:
+                # The party knows the move (even if the only user has fainted): teaching an HM
+                # cannot fix that, and "no party member knows it" would be a false claim.
                 marked.append(option)
                 continue
             compatible = facts.get("compatible", ())

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pokegent.actions.field import nav as N
 from pokegent.actions.field import targets as T
-from pokegent.actions.field.capabilities import field_capability
+from pokegent.actions.field.capabilities import can_use_field_move, field_capability
 from pokegent.games.gen3 import mechanics_ids as I
 from pokegent.games.gen3.firered.maps.map_schema import MapState
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
@@ -70,9 +70,9 @@ def target(
 
 
 def carrier_slot(snapshot: StateSnapshot) -> int | None:
-    """The first party member that knows Cut with PP left; None when no carrier is proven."""
+    """First party member that knows Cut with PP left and can use it; None when none is proven."""
     for member in snapshot.party:
-        if getattr(member, "is_egg", False):
+        if not can_use_field_move(member):
             continue
         for move in member.moves:
             if int(move.move_id) != I.MOVE_CUT:

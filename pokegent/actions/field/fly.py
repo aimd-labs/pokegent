@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 from typing import Iterable
 
+from pokegent.actions.field.capabilities import can_use_field_move
 from pokegent.actions.menu.system_flow.moves import HM_MOVE_IDS
 from pokegent.games.gen3 import mechanics_constants as K
 from pokegent.games.gen3 import mechanics_ids as I
@@ -77,9 +78,13 @@ def has_item(snapshot: StateSnapshot, item_id: int) -> bool:
     )
 
 
-def carrier_slots(snapshot: StateSnapshot) -> tuple[int, ...]:
+def carrier_slots(snapshot: StateSnapshot, *, include_fainted: bool = False) -> tuple[int, ...]:
+    """Party slots that know Fly and can use it now (a fainted member cannot Fly)."""
     return tuple(
-        mon.slot for mon in snapshot.party if any(move.move_id == FLY_MOVE_ID for move in mon.moves)
+        mon.slot
+        for mon in snapshot.party
+        if any(move.move_id == FLY_MOVE_ID for move in mon.moves)
+        and (include_fainted or can_use_field_move(mon))
     )
 
 

@@ -108,6 +108,12 @@ def _field_prerequisites(facts: Mapping[str, Any]) -> str:
             if isinstance(name, str) and name:
                 return f"unmet (needs {name} in the Bag)"
         needs = facts.get("needs")
+        if facts.get("carrier_fainted"):
+            # The party knows the move; the member that knows it is fainted, not missing.
+            move = needs.get("move") if isinstance(needs, Mapping) else None
+            if isinstance(move, str) and move:
+                return f"unmet (the party's {_word(move)[:40]} user has fainted)"
+            return "unmet (the party's field-move user has fainted)"
         if isinstance(needs, Mapping):
             move, badge = needs.get("move"), needs.get("badge")
             requirements = [str(x) for x in (move, badge) if isinstance(x, str) and x]
@@ -914,6 +920,10 @@ def _r_field_move_gap(f: Mapping[str, Any]) -> list[str]:
     move, badge = _word(move)[:40], _word(badge)[:40]
     carrier = gap.get("carrier_missing") is True
     missing_badge = gap.get("badge_missing") is True
+    if gap.get("carrier_fainted") is True:
+        owner = f"the party's {move} user has fainted"
+        state = "not obtained" if missing_badge else "obtained"
+        return [f"{owner}; {badge} Badge {state}"]
     if carrier and missing_badge:
         return [f"no party member knows {move}; {badge} Badge not obtained"]
     if carrier:
