@@ -178,6 +178,27 @@ def test_a_frame_older_than_the_battle_cannot_close_it():
     assert events.of_type(EventType.BATTLE_WON) == []
 
 
+def test_a_failed_outcome_read_does_not_close_the_episode():
+    # The reader returns 0 for last_outcome when the byte could not be read; that zero is not a
+    # settled outcome, and the episode must still be there when the real label shows up.
+    runner, events = _runner()
+    runner._note_scene(_perception("battle.entering", active=True, seq=0))
+    runner._note_scene(_exit_frame(1, 0))
+    runner._note_scene(_exit_frame(2, WON))
+
+    rows = events.of_type(EventType.BATTLE_WON, EventType.BATTLE_LOST)
+    assert [row.details["battle_outcome"] for row in rows] == ["won"]
+
+
+def test_consecutive_battles_report_once_each():
+    runner, events = _runner()
+    for seq, label, event in ((0, LOST, EventType.BATTLE_LOST), (3, WON, EventType.BATTLE_WON)):
+        runner._note_scene(_perception("battle.entering", active=True, seq=seq))
+        runner._note_scene(_exit_frame(seq + 1, label))
+        assert len(events.of_type(event)) == 1
+    assert len(events.of_type(EventType.BATTLE_WON, EventType.BATTLE_LOST)) == 2
+
+
 def test_an_unresolved_episode_does_not_take_the_next_battles_label():
     runner, events = _runner()
     runner._note_scene(_perception("battle.entering", active=True, seq=0))

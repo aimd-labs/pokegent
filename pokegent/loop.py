@@ -1314,6 +1314,9 @@ class Runner:
         if perception.kind not in (PerceptionKind.UNKNOWN, PerceptionKind.UNSUPPORTED):
             self._previous = scene
 
+    #: ``gBattleOutcome`` value the reader returns when it could not read a settled outcome.
+    _NO_OUTCOME = 0
+
     def _close_battle_episode(self, scene_id: str, perception: Perception) -> None:
         """Close the open battle episode from the exit frame's carried ``gBattleOutcome``.
 
@@ -1337,13 +1340,17 @@ class Runner:
             self._battle_episode = None
             return
         block = battle_of(perception.snapshot)
-        if block is None or not block.valid or block.active:
+        if (
+            block is None
+            or not block.valid
+            or block.active
+            or block.last_outcome == self._NO_OUTCOME
+        ):
+            # No corroborated exit with a settled label: the frame is counted, and the debt is
+            # kept only while a label can still arrive for it.
             if episode.withhold():
                 self._battle_episode = None
             return
-        # A corroborated exit: record the carried label once and spend the debt. Without a settled
-        # label there is nothing to record, and keeping the debt open would hand it to a later
-        # battle, so the episode is closed either way.
         self._emit_battle_outcome(scene_id, block.last_outcome, after_battle=True)
         self._battle_episode = None
 
