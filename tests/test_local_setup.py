@@ -63,7 +63,6 @@ def test_cache_rejects_changed_named_index(tmp_path, monkeypatch):
     index.write_text('{"group_order":["Demo"],"groups":{"Demo":["Room"]}}')
     monkeypatch.setenv('POKEGENT_MAP_GROUPS', str(index))
     monkeypatch.setattr(rom_cache, '_generator_fingerprint', lambda: 'invented-generator')
-    monkeypatch.setattr(rom_cache, '_profile_document_sha256', lambda: 'invented-profile-document')
     target = tmp_path / 'cache'
     target.mkdir(mode=0o700)
     for name in rom_cache.CACHE_FILES:
@@ -77,9 +76,9 @@ def test_cache_rejects_changed_named_index(tmp_path, monkeypatch):
         'map_index_sha256': hashlib.sha256(index.read_bytes()).hexdigest(),
     }
     (target / 'manifest.json').write_text(json.dumps(manifest))
-    assert rom_cache._valid_cache(target, 'invented-rom')
+    assert rom_cache._valid_cache(target, 'invented-rom', 'invented-profile-document')
     index.write_text('{"group_order":["Demo"],"groups":{"Demo":["OtherRoom"]}}')
-    assert not rom_cache._valid_cache(target, 'invented-rom')
+    assert not rom_cache._valid_cache(target, 'invented-rom', 'invented-profile-document')
 
 
 def test_puzzle_lookup_memoizes_index_and_refuses_changed_inputs(
@@ -100,7 +99,6 @@ def test_puzzle_lookup_memoizes_index_and_refuses_changed_inputs(
     monkeypatch.setenv('POKEGENT_ROM_DATA_CACHE', str(cache))
     monkeypatch.setenv('FIRERED_ROM_PATH', str(rom))
     monkeypatch.setattr(rom_cache, '_generator_fingerprint', lambda: 'invented-generator')
-    monkeypatch.setattr(rom_cache, '_profile_document_sha256', lambda: 'invented-profile-document')
 
     target = rom_cache.rom_cache_dir(rom)
     target.mkdir(parents=True)
@@ -132,9 +130,9 @@ def test_puzzle_lookup_memoizes_index_and_refuses_changed_inputs(
     validations = []
     valid_cache = rom_cache._valid_cache
 
-    def counted_validation(directory, sha1):
-        validations.append((directory, sha1))
-        return valid_cache(directory, sha1)
+    def counted_validation(directory, sha1, profile_sha256):
+        validations.append((directory, sha1, profile_sha256))
+        return valid_cache(directory, sha1, profile_sha256)
 
     monkeypatch.setattr(rom_cache, '_valid_cache', counted_validation)
     state = SimpleNamespace(identity=SimpleNamespace(group=0, number=0))
@@ -370,11 +368,11 @@ def test_old_or_missing_index_manifest_rejected(tmp_path, monkeypatch):
                 'sha256': rom_cache._artifact_digests(tmp_path), 'map_index_sha256': None}
     path = tmp_path / 'manifest.json'
     path.write_text(json.dumps(manifest))
-    assert not rom_cache._valid_cache(tmp_path, 'demo')
+    assert not rom_cache._valid_cache(tmp_path, 'demo', 'demo-profile')
     manifest['format_version'] = rom_cache.CACHE_FORMAT_VERSION
     del manifest['map_index_sha256']
     path.write_text(json.dumps(manifest))
-    assert not rom_cache._valid_cache(tmp_path, 'demo')
+    assert not rom_cache._valid_cache(tmp_path, 'demo', 'demo-profile')
 
 
 def test_failed_publication_preserves_competing_winner(setup_inputs, monkeypatch):
@@ -491,7 +489,12 @@ def test_selected_index_changes_invalidate_memoized_cache(tmp_path, monkeypatch)
     manifest = json.loads(manifest_path.read_text())
     manifest['map_index_sha256'] = hashlib.sha256(index.read_bytes()).hexdigest()
     manifest_path.write_text(json.dumps(manifest))
+    from types import SimpleNamespace
+
     monkeypatch.setattr(rom_cache, 'rom_cache_dir', lambda rom: target)
+    monkeypatch.setattr(rom_cache, 'load_profile_input',
+                        lambda *args, **kwargs: SimpleNamespace(
+                            sha256='invented-profile-document'))
     manifest['sha1'] = target.name
     manifest_path.write_text(json.dumps(manifest))
     assert rom_cache.existing_cache_path('demo') == target
