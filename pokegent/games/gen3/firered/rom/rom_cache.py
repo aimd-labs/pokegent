@@ -15,18 +15,27 @@ import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
 from pokegent.games.gen3.firered.rom.rom_data import (
     ROM_PATH_ENV,
+    ProfileSet,
     default_profiles_path,
     require_supported,
 )
 
 CACHE_ENV = "POKEGENT_ROM_DATA_CACHE"
-CACHE_FORMAT_VERSION = 5
+# A replacement of the profile document while a build runs is retried from a fresh snapshot;
+# a document that keeps moving is refused rather than published under a digest it cannot honour.
+_PROFILE_INPUT_ATTEMPTS = 3
+# 6: the manifest digest is the profile snapshot the artifacts were decoded from, and a build
+#    that outlived its input is refused. Caches published by 5 can carry a digest from a different
+#    document than their artifacts, so they are rebuilt once rather than trusted.
+CACHE_FORMAT_VERSION = 6
 CACHE_FILES = (
     "regions.json",
     "regions.PROVENANCE.txt",
@@ -212,7 +221,9 @@ def _profile_document_sha256() -> str:
     ``gEvolutionTable`` move is the worked example) changes what every table means without touching
     a single ``.py`` file, so a cache built before the edit must not survive the upgrade. Read on
     every call — the document is small, and any cache here would hide exactly the change it exists
-    to detect; ``POKEGENT_ROM_PROFILES`` is honoured through ``default_profiles_path``.
+    to detect; ``POKEGENT_ROM_PROFILES`` is honoured through ``default_profiles_path``. This is the
+    *validation* read (is the cache built from the input in place now); a build records the digest
+    of the snapshot its artifacts were decoded from, see ``_profile_input_snapshot``.
 
     The document bytes, not a parsed model: this marker only has to answer "is this the same input
     the cache was built from", and a comment or a re-indent costs a rebuild but never a wrong table.
@@ -221,6 +232,50 @@ def _profile_document_sha256() -> str:
     invite a shared value.
     """
     return hashlib.sha256(default_profiles_path().read_bytes()).hexdigest()
+
+
+class ProfileInputChanged(RomDataError):
+    """The profile document changed while artifacts were being decoded from it (#687)."""
+
+
+@dataclass(frozen=True)
+class _ProfileInput:
+    """One read of the profile document: the digest and the parse of the *same* bytes."""
+
+    digest: str
+    profiles: ProfileSet
+
+
+def _profile_input_snapshot() -> _ProfileInput:
+    """Read the profile document once and parse the bytes that were hashed (#687, #746 review).
+
+    The decoder's addresses and the manifest's digest must come from one document. Reading them at
+    different times let a replacement in between stamp artifacts decoded from the old profile with
+    the digest of the new one — and ``_valid_cache`` then accepted them, so the upgrade the digest
+    exists to force was the one it missed. Everything downstream (identification, validation, every
+    extractor, the recorded digest) is bound to this one snapshot.
+    """
+    import yaml
+
+    from pokegent.games.gen3.firered.rom.rom_data import ProfileError, parse_profiles
+
+    path = default_profiles_path()
+    try:
+        document = path.read_bytes()
+        parsed = yaml.safe_load(document.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise ProfileError(f"cannot load ROM profiles from {path}: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ProfileError(f"{path}: expected a mapping at the top level")
+    return _ProfileInput(hashlib.sha256(document).hexdigest(), parse_profiles(parsed))
+
+
+def _input_still_current(digest: str) -> bool:
+    """True when the document on disk is still the one a build snapshotted."""
+    try:
+        return _profile_document_sha256() == digest
+    except OSError:
+        return False
 
 
 def _valid_cache(directory: Path, sha1: str) -> bool:
@@ -247,22 +302,26 @@ def _valid_cache(directory: Path, sha1: str) -> bool:
         return False
 
 
-def _validated_image(rom: str | os.PathLike[str]) -> tuple[Path, bytes, object, str]:
+def _validated_image(rom: str | os.PathLike[str]) -> tuple[Path, bytes, object, str, _ProfileInput]:
     rom_path = Path(rom).expanduser().resolve()
     if not rom_path.is_file():
         raise RomDataError(f"ROM file is missing: {rom_path}")
     image = rom_path.read_bytes()
     from pokegent.games.gen3.firered.rom.rom_data import UnsupportedRomError, identify_rom_image
 
-    identification = identify_rom_image(image)
+    snapshot = _profile_input_snapshot()
+    identification = identify_rom_image(image, snapshot.profiles)
     try:
-        profile = require_supported(identification)
+        profile = require_supported(identification, snapshot.profiles)
     except UnsupportedRomError as exc:
         raise RomDataError(
             "unsupported FireRed ROM: checksum and header must match a known supported revision; "
             f"{exc}"
         ) from exc
-    return rom_path, image, profile, identification.sha1
+    sha1 = identification.sha1
+    if sha1 is None:  # a supported identification always carries the digest
+        raise RomDataError("supported ROM identification is missing its SHA-1")
+    return rom_path, image, profile, sha1, snapshot
 
 
 @contextmanager
@@ -425,6 +484,7 @@ def _build_unlocked(
     profile,
     sha1: str,
     target: Path,
+    profile_digest: str,
 ) -> Path:
     """Build into a sibling temporary directory and publish it atomically."""
     total_started = time.perf_counter()
@@ -483,7 +543,9 @@ def _build_unlocked(
         manifest = {
             "format_version": CACHE_FORMAT_VERSION,
             "generator_sha256": _generator_fingerprint(),
-            "profile_document_sha256": _profile_document_sha256(),
+            # The digest of the document these artifacts were decoded from, not of whatever is
+            # on disk now: a build that started before a replacement must never inherit its name.
+            "profile_document_sha256": profile_digest,
             "map_index_sha256": _map_index_digest(),
             "sha1": sha1,
             "profile": profile.profile_id,
@@ -501,6 +563,11 @@ def _build_unlocked(
             os.fsync(directory_fd)
         finally:
             os.close(directory_fd)
+        if not _input_still_current(profile_digest):
+            raise ProfileInputChanged(
+                "the ROM profile document changed while this cache was decoded; refusing to "
+                "publish artifacts that were read from the previous document"
+            )
         backup = None
         if target.exists():
             backup = parent / f".{target.name}.old-{os.getpid()}"
@@ -521,24 +588,43 @@ def build(
     destination: str | os.PathLike[str] | None = None,
 ) -> Path:
     """Build all runtime ROM data for *rom* and return its cache directory."""
-    selected = rom or os.environ.get(ROM_PATH_ENV)
-    if not selected:
-        raise RomDataError(f"ROM data cache is missing and {ROM_PATH_ENV} is not set")
-    rom_path, image, profile, sha1 = _validated_image(selected)
-    target = Path(destination).expanduser() if destination else cache_root() / sha1
-    with _cache_lock(target.parent, sha1):
-        return _build_unlocked(rom_path, image, profile, sha1, target)
+    return _build_and_publish(
+        rom,
+        lambda sha1: Path(destination).expanduser() if destination else cache_root() / sha1,
+        reuse_existing=False,
+    )
 
 
 def ensure(rom: str | os.PathLike[str] | None = None) -> Path:
     """Return an existing cache or build it, with an actionable failure."""
+    return _build_and_publish(rom, lambda sha1: cache_root() / sha1, reuse_existing=True)
+
+
+def _build_and_publish(
+    rom: str | os.PathLike[str] | None,
+    target_of: Callable[[str], Path],
+    *,
+    reuse_existing: bool,
+) -> Path:
+    """Decode from one profile snapshot, and publish only while it is still the input."""
     selected = rom or os.environ.get(ROM_PATH_ENV)
     if not selected:
         raise RomDataError(f"ROM data cache is missing and {ROM_PATH_ENV} is not set")
-    rom_path, image, profile, sha1 = _validated_image(selected)
-    target = cache_root() / sha1
-    with _cache_lock(target.parent, sha1):
-        _recover_stale(target, sha1)
-        if _valid_cache(target, sha1):
-            return target
-        return _build_unlocked(rom_path, image, profile, sha1, target)
+    for _attempt in range(_PROFILE_INPUT_ATTEMPTS):
+        rom_path, image, profile, sha1, snapshot = _validated_image(selected)
+        target = target_of(sha1)
+        with _cache_lock(target.parent, sha1):
+            if reuse_existing:
+                _recover_stale(target, sha1)
+                if _valid_cache(target, sha1):
+                    return target
+            if not _input_still_current(snapshot.digest):
+                continue  # replaced while waiting for the lock: re-read it, never decode stale
+            try:
+                return _build_unlocked(rom_path, image, profile, sha1, target, snapshot.digest)
+            except ProfileInputChanged:
+                continue
+    raise RomDataError(
+        "the ROM profile document kept changing while the cache was decoded, so no cache was "
+        f"published after {_PROFILE_INPUT_ATTEMPTS} attempts; retry when the profile is settled"
+    )
