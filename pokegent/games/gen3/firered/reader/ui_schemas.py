@@ -459,6 +459,11 @@ def _live_menu_on_window(ui: UiEvidence, window_id: int) -> bool:
     return bool(start is not None and start.task_active and start.window_id == window_id)
 
 
+def _printer_on_window(ui: UiEvidence, window_id: int) -> bool:
+    """A text printer is drawing on ``window_id`` right now (so the slot is not a leftover)."""
+    return any(p.window_id == window_id for p in ui.text.printers)
+
+
 def stale_yes_no_window(ui: UiEvidence) -> bool:
     """The window pair a closed yes/no box left behind: allocated window, two-entry menu, no box.
 
@@ -491,6 +496,13 @@ def stale_yes_no_window(ui: UiEvidence) -> bool:
         return False
     if yn.task_active is not False:
         return False
+    if ui.text.field_message_task is True and not _printer_on_window(ui, yn.window_id):
+        # A field script yes/no is drawn by the field message box printer on window 0. If no
+        # printer is drawing on the pair's window and no yes/no task owns it, the box fact is
+        # stale and this pair is a leftover slot, not a live prompt.
+        return not _live_menu_on_window(ui, yn.window_id)
     if ui.text.field_message_task is not False:
+        # None (task name unknown): never proves staleness. True with a printer on the pair's
+        # window means the field box owns this slot -> not stale.
         return False
     return not _live_menu_on_window(ui, yn.window_id)

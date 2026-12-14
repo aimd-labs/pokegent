@@ -204,10 +204,13 @@ def classify(snapshot: StateSnapshot) -> Verdict | None:
     if cb != CONTROLLABLE_CALLBACK:
         return None  # map-load callbacks, menus, party, bag ...: someone else's screen
 
-    # a UI task, a text printer or a quest-log playback owns the screen: not ours
+    # a UI task, a text printer that is actively drawing, or a quest-log playback owns the
+    # screen: not ours. A printer that has finished drawing and is merely waiting for A/B is
+    # the dialog family's domain (it claims via yes_no_window_open / script.native below), so it
+    # must not withhold field.free after stale_yes_no_window has retired a leftover pair.
     if _task_kinds(ui):
         return None
-    if ui.text.printers or ui.text.any_active:
+    if ui.text.printing:
         return None
     if ui.menu.quest_log_state in _QUEST_LOG_PLAYBACK:
         return None
