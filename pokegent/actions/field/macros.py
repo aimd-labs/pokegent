@@ -76,6 +76,7 @@ STEP_HOLD, STEP_WAIT = 6, 1  # 1..16: exactly one tile
 BIKE_STEP_MAX_HOLD = 24
 BIKE_EDGE_MAX_HOLD = 32
 PRESS_A_HOLD, PRESS_A_WAIT = 4, 2
+PRESS_A_MAX_HOLD = 24  # the tail of a step still discards a 6-frame press (live-0789: talk:3)
 DOOR_HOLD = 6  # facing north in front of a warp door: the press starts the door warp
 ARROW_HOLD = 4
 ARROW_MAX_HOLD = 70  # bounded fallback for directional warps that do not start immediately
@@ -3448,7 +3449,17 @@ class FieldMacros:
             elif final == "talk" and press_a:
                 walk.phase = "interact"
                 if not interaction_started:
-                    walk.obs = yield Tap("a", hold_frames=PRESS_A_HOLD, wait_frames=PRESS_A_WAIT)
+                    # Gen3 reads buttons once per main loop: a press that lands while the last
+                    # step is still settling is dropped and never repeated, so the talk reports
+                    # ``field.interaction_started not met`` (live-0789: talk:3, 65 frames, one
+                    # input).  Hold A until the script owns the screen instead.
+                    walk.obs = yield Tap(
+                        "a",
+                        hold_frames=PRESS_A_HOLD,
+                        wait_frames=PRESS_A_WAIT,
+                        until=took_over,
+                        max_hold_frames=PRESS_A_MAX_HOLD,
+                    )
                     yield from self._wait_out_unknown(walk)
             elif final == "cut_door":
                 # The final turn is already read back; the party menu owns the field move.
