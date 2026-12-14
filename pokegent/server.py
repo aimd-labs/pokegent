@@ -246,6 +246,9 @@ class ExternalDecider:
         self._condition = threading.Condition()
         self._frame: dict[str, Any] | None = None
         self._choice: str | None = None
+        self._choice_at: float | None = None
+        self._choice_model = ""
+        self._frame_published_at: float | None = None
         self._decided_frame: DecisionFrame | None = None
         self._outcome: dict[str, Any] | None = None
         self._feedback: list[dict[str, Any]] | None = None
@@ -648,9 +651,12 @@ class ExternalDecider:
                     served_frame, frame, handoff, deadline, time.monotonic()
                 )
             self._frame = served_frame
+            self._frame_published_at = time.monotonic()
             self._interrupt_requested.clear()
             self._macro_running = False
             self._choice = None
+            self._choice_at = None
+            self._choice_model = ""
             self._stale_decision = False
             self._outcome = None
             self._status = "waiting_for_choice"
@@ -750,6 +756,7 @@ class ExternalDecider:
                         self._sequence += 1
                         self._capture_identity = _capture_identity(frame)
                         self._frame["frame_id"] = f"external-{self._sequence}"
+                        self._frame_published_at = time.monotonic()
                         self._frame[_CAPTURE_IDENTITY_KEY] = dict(self._capture_identity)
                         self._frame.pop(_CAPTURE_EVIDENCE_KEY, None)
                         self._frame["objective"] = updated_payload["state"].get("objective")
@@ -780,6 +787,12 @@ class ExternalDecider:
                             self._condition.acquire()
                 self._condition.wait(min(remaining, 0.1) if remaining is not None else 0.1)
             choice = self._choice
+            decided_in_ms = 0.0
+            if self._choice_at is not None and self._frame_published_at is not None:
+                decided_in_ms = round(
+                    max(0.0, self._choice_at - self._frame_published_at) * 1000.0, 1
+                )
+            chosen_model = self._choice_model
             self._decided_frame = frame
             self._agent_choice_pending = True
             self._has_external_decision = True
@@ -787,7 +800,11 @@ class ExternalDecider:
             self._status = "running"
             self._interruptible_wait = False
             return ChoiceResult(
-                option_id=choice, provider_id="agent", decision_id=frame.decision_id
+                option_id=choice,
+                provider_id="agent",
+                decision_id=frame.decision_id,
+                model_id=chosen_model,
+                latency_ms=decided_in_ms,
             )
 
     def decide(self, frame: DecisionFrame) -> ChoiceResult:
@@ -1120,11 +1137,16 @@ class ExternalDecider:
                 self._stale_decision = True
                 self._condition.notify_all()
                 raise LookupError("stale frame: observable state changed")
+            model_id = body.get("model_id", "")
+            if not isinstance(model_id, str):
+                raise ValueError("model_id must be a string")
             allowed = {option["id"] for option in self._frame["options"]}
             allowed.update(option["id"] for option in self._frame.get("all_options", ()))
             if body["option_id"] not in allowed:
                 raise ValueError("option_id is not in the current frame")
             self._choice = body["option_id"]
+            self._choice_model = model_id.strip()
+            self._choice_at = time.monotonic()
             self._condition.notify_all()
             return {
                 "accepted": True,
