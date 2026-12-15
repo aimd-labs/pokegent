@@ -443,7 +443,17 @@ class ShopBuilder:
                 f"{item_name} is not stocked at the current mart on map "
                 f"{snapshot.player.map_group}/{snapshot.player.map_num}"
             )
+        # A resolved mart list never repeats an item, but one repeated id would make the whole
+        # frame illegal ("option ids must be unique per frame") and SAFE_PAUSE the run, so keep
+        # the first row of each item and leave the ROM row indices untouched.
+        rows: list[tuple[int, Any]] = []
+        seen_item_ids: set[int] = set()
         for index, offer in enumerate(inventory):
+            if offer.item_id in seen_item_ids:
+                continue
+            seen_item_ids.add(offer.item_id)
+            rows.append((index, offer))
+        for index, offer in rows:
             item = self.tables.item(offer.item_id)
             facts = D.item_facts(
                 item,
