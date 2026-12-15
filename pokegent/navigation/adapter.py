@@ -204,6 +204,9 @@ class NavigationAdapter:
                 unreachable = min(wild_maps)
                 target = NavigationTarget(*unreachable)
                 name = _map_label(self.graph, unreachable)
+                requested = ", ".join(
+                    sorted(_map_label(self.graph, key) for key in wild_maps)
+                )
                 plan = NavigationPlan(
                     start,
                     target,
@@ -211,6 +214,13 @@ class NavigationAdapter:
                     blocked_route_fact=(
                         f"no reachable ROM wild encounter map for the target; "
                         f"candidate map: {name}"
+                        if len(wild_maps) == 1
+                        else (
+                            f"no reachable ROM wild encounter map for the target among "
+                            f"{len(wild_maps)} requested maps ({requested}); blocker computed "
+                            f"for the lowest-key candidate {name} only -- the other requested "
+                            f"maps were not individually searched"
+                        )
                     ),
                 )
                 decision = self.planner.plan_next_decision(
