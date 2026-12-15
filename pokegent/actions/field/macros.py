@@ -3138,6 +3138,34 @@ class FieldMacros:
         party_slot = int(ctx.args["party_slot"])
         move_id = int(ctx.args["move_id"])
         obs = yield from self._select_party_slot(ctx, obs, party_slot)
+
+        # The A press that leaves the choose-mon list draws the SMenu action window, but
+        # PartyMenuInternal.actions is only filled on the NEXT task turn.  In between the
+        # window is drawn while action_ids is still empty, so decode_party_action returns
+        # None and select_menu_entry reports model_unreadable (live-0865: 3 of 15
+        # ctl:field_move:surf attempts).  Wait for the list to be RAM-built, bounded, and
+        # only while the party menu is still open -- the same gate use_fly applies at its
+        # call site.  If the party menu is already gone there is nothing to wait for: fall
+        # through and let select_menu_entry report the unreadable model (the fail-closed
+        # path the confirm-closes-party tests pin down).
+        def action_list_built(current) -> bool:
+            ui = current.snapshot.ui
+            party = ui.menu.party if ui is not None and ui.valid else None
+            if party is None or party.active_hint is False:
+                return True
+            return bool(
+                party.action_ids
+                and any(
+                    task.func.name == "Task_HandleSelectionMenuInput"
+                    for task in ui.tasks.active
+                )
+            )
+
+        obs = yield WaitUntil(
+            action_list_built,
+            max_frames=120,
+            failure_reason="party action list was not RAM-built before the field-move confirmation",
+        )
         menu = self._s_menu(obs.snapshot)
         if menu.max_cursor_pos < menu.min_cursor_pos:
             raise RuntimeError("party action menu is unreadable")
