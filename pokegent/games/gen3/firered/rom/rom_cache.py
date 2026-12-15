@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shutil
-import struct
 import sys
 import tempfile
 import time
@@ -20,10 +19,14 @@ from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
-from pokegent.games.gen3.firered.rom.rom_data import ROM_PATH_ENV, require_supported
+from pokegent.games.gen3.firered.rom.rom_data import (
+    ROM_PATH_ENV,
+    default_profiles_path,
+    require_supported,
+)
 
 CACHE_ENV = "POKEGENT_ROM_DATA_CACHE"
-CACHE_FORMAT_VERSION = 3
+CACHE_FORMAT_VERSION = 5
 CACHE_FILES = (
     "regions.json",
     "regions.PROVENANCE.txt",
@@ -99,7 +102,7 @@ def cache_root() -> Path:
 _ROM_SHA1_CACHE: dict[tuple[str, int, int, int], str] = {}
 _MapIndexIdentity = tuple[str, int, int, int, int, int]
 _CACHE_PATH_VALIDATION: dict[
-    tuple[str, str, int, int, str | None, _MapIndexIdentity | None], bool
+    tuple[str, str, int, int, str | None, _MapIndexIdentity | None, str], bool
 ] = {}
 
 
@@ -160,9 +163,18 @@ def existing_cache_path(rom: str | os.PathLike[str] | None = None) -> Path | Non
         index_digest = (
             _map_index_digest_for(index_identity) if index_identity is not None else None
         )
+        profile_digest = _profile_document_sha256()
     except OSError:
         return None
-    key = (str(target), sha1, stat.st_mtime_ns, stat.st_size, index_digest, index_identity)
+    key = (
+        str(target),
+        sha1,
+        stat.st_mtime_ns,
+        stat.st_size,
+        index_digest,
+        index_identity,
+        profile_digest,
+    )
     valid = _CACHE_PATH_VALIDATION.get(key)
     if valid is None:
         valid = _valid_cache(target, sha1)
@@ -193,6 +205,24 @@ def _generator_fingerprint() -> str:
     return digest.hexdigest()
 
 
+def _profile_document_sha256() -> str:
+    """Hash the profile document the decoder reads its addresses from (#687).
+
+    ``references/rom_profiles.yaml`` is decoder input, not shipped code: a corrected address (the
+    ``gEvolutionTable`` move is the worked example) changes what every table means without touching
+    a single ``.py`` file, so a cache built before the edit must not survive the upgrade. Read on
+    every call — the document is small, and any cache here would hide exactly the change it exists
+    to detect; ``POKEGENT_ROM_PROFILES`` is honoured through ``default_profiles_path``.
+
+    The document bytes, not a parsed model: this marker only has to answer "is this the same input
+    the cache was built from", and a comment or a re-indent costs a rebuild but never a wrong table.
+    Deliberately not the name ``static_graph_identity`` uses (``profile_sha256``, the canonical
+    digest of the parsed profile object) — same idea, different object, so a shared name would
+    invite a shared value.
+    """
+    return hashlib.sha256(default_profiles_path().read_bytes()).hexdigest()
+
+
 def _valid_cache(directory: Path, sha1: str) -> bool:
     try:
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
@@ -201,6 +231,8 @@ def _valid_cache(directory: Path, sha1: str) -> bool:
         if manifest.get("format_version") != CACHE_FORMAT_VERSION:
             return False
         if manifest.get("generator_sha256") != _generator_fingerprint():
+            return False
+        if manifest.get("profile_document_sha256") != _profile_document_sha256():
             return False
         if ('map_index_sha256' not in manifest
                 or manifest['map_index_sha256'] != _map_index_digest()):
@@ -365,52 +397,26 @@ def _pret_macro_name(name: str) -> str:
 
 
 def _wild_encounters_json(image: bytes, profile) -> list[dict]:
-    """Decode the land rows consumed by the opt-in dex fallback.
-
-    The previous pre-fork dump exposed other methods, but its loader only materialised land rows.
-    Keeping that projection preserves gameplay while removing the checked-in extraction.
-    """
+    """Decode the private wild encounter table for the dex fallback."""
     from pokegent.games.gen3.firered.maps.map_names import map_name
+    from pokegent.games.gen3.firered.rom.species_dex import COUNT
+    from pokegent.games.gen3.firered.rom.wild import read_wild_slots
 
-    base = profile.rom_table("gWildMonHeaders")
-    at = base.address - 0x0800_0000
-    weights = (20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1)
-    by_map: dict[tuple[int, int], list[dict]] = {}
-    for _ in range(base.size // 20):
-        group, number, _pad, land, _water, _rock, _fishing = struct.unpack_from(
-            "<BBHIIII", image, at
-        )
-        at += 20
-        if (group, number) == (0xFF, 0xFF):
-            break
-        label = map_name(group, number)
-        if not land or label is None:
+    encounters = []
+    for key, slots in read_wild_slots(image, profile).items():
+        label = map_name(*key)
+        if label is None:
             continue
-        info = land - 0x0800_0000
-        slots_pointer = struct.unpack_from("<I", image, info + 4)[0]
-        slots = slots_pointer - 0x0800_0000
-        rows: list[dict] = []
-        for index, probability in enumerate(weights):
-            lo, hi, species = struct.unpack_from("<BBH", image, slots + index * 4)
-            # The removed pre-fork loader resolved only its Kanto SPECIES_* list.  Preserve that
-            # exact gameplay projection: post-game non-Kanto slots were never dex candidates.
-            if not 1 <= species <= 151:
-                continue
-            rows.append(
-                {
-                    "map": _pret_macro_name(label).removeprefix("MAP_"),
-                    "method": "land",
-                    "species": species,
-                    "probability": probability / 100.0,
-                    "min_level": lo,
-                    "max_level": hi,
-                }
-            )
-        # FireRed's table contains version/event alternates for a few map ids. The pre-fork JSON
-        # object and the runtime world decoder both keep the final header for each map.
-        by_map[(group, number)] = rows
-    ordered = sorted((rows for rows in by_map.values() if rows), key=lambda rows: rows[0]["map"])
-    return [row for rows in ordered for row in rows]
+        name = _pret_macro_name(label).removeprefix("MAP_")
+        encounters.extend(
+            {
+                "map": name, "method": method, "species": species, "probability": probability,
+                "min_level": low, "max_level": high, "encounter_rate": rate,
+            }
+            for method, species, probability, low, high, rate in slots
+            if 1 <= species <= COUNT
+        )
+    return sorted(encounters, key=lambda row: row["map"])
 
 
 def _build_unlocked(
@@ -477,6 +483,7 @@ def _build_unlocked(
         manifest = {
             "format_version": CACHE_FORMAT_VERSION,
             "generator_sha256": _generator_fingerprint(),
+            "profile_document_sha256": _profile_document_sha256(),
             "map_index_sha256": _map_index_digest(),
             "sha1": sha1,
             "profile": profile.profile_id,
