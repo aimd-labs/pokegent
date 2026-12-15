@@ -5,14 +5,25 @@ from types import SimpleNamespace
 
 import pytest
 from test_field_targets_hidden_flags import _state
+from test_planner_fossil_step import _FakeGraph
 from test_probe_primitives import snapshot
 
 from pokegent.actions.field import fly
 from pokegent.actions.field.builder import FieldBuilder
 from pokegent.games.gen3.firered.reader.schemas import FlagSet
 from pokegent.games.gen3.firered.rom.rom_cache import RomDataError
+from pokegent.goals.models import Objective
+from pokegent.goals.validate import ResolvedObjective, ResolvedTarget
+from pokegent.navigation.adapter import NavigationAdapter, NavigationLookup
 from pokegent.navigation.graph import NavigationGraph
-from pokegent.navigation.models import CapabilityState, NavigationNode
+from pokegent.navigation.models import (
+    CapabilityState,
+    NavigationEdge,
+    NavigationNode,
+    NavigationPlan,
+    NavigationTarget,
+)
+from pokegent.options.models import Legality
 from pokegent.options.registry import BuildContext
 from pokegent.state.scenes import SceneResult
 
@@ -86,6 +97,22 @@ def _draft(snap):
     return FieldBuilder(field_menu=False).build(ctx)
 
 
+def _goal_draft(snap, plan, resolved, names):
+    adapter = NavigationAdapter(_FakeGraph(names=names))
+    adapter.plan_result = lambda *_args, **_kwargs: NavigationLookup(plan)
+    builder = FieldBuilder(
+        field_menu=False,
+        objectives=lambda _goal_id: resolved,
+        navigation=adapter,
+    )
+    ctx = BuildContext(
+        snapshot=snap,
+        scene=SceneResult(scene_id="field.free", confidence=1, detector="invented"),
+        goal_id=resolved.objective.objective_id,
+    )
+    return builder.build(ctx)
+
+
 def test_ready_outdoor_scene_offers_visited_fly_destinations_without_goal(destinations):
     draft = _draft(_snapshot(_outdoor_state()))
     flies = [option for option in draft.options if option.id.startswith("fly:")]
@@ -95,15 +122,119 @@ def test_ready_outdoor_scene_offers_visited_fly_destinations_without_goal(destin
     assert all(option.facts["visited"] is True for option in flies)
 
 
-def test_unvisited_destination_is_not_offered(destinations):
+def test_unvisited_destination_is_not_offered_and_reason_is_typed(destinations):
     draft = _draft(_snapshot(_outdoor_state(), flags=(19, 21)))
     assert [option.id for option in draft.options if option.id.startswith("fly:")] == [
         "fly:DemoLake"
     ]
+    diagnostic = next(
+        option for option in draft.options if option.id == "diag:fly:DemoExit"
+    )
+    assert diagnostic.legality is Legality.UNAVAILABLE
+    assert diagnostic.facts["reason"] == "not_visited"
 
 
-def test_general_destinations_are_bounded_and_stable(destinations, monkeypatch):
-    limit = 3
+def test_goal_active_selected_fly_route_keeps_other_visited_and_unvisited(
+    destinations, monkeypatch
+):
+    hidden = fly.FlyDestination(
+        mapsec=3,
+        name="DemoHidden",
+        map_key=(0, 3),
+        landing=(1, 1),
+        visited_flag=22,
+        cell=(3, 3),
+    )
+    rows = (CURRENT, TARGET, OTHER, hidden)
+    monkeypatch.setattr(fly, "DESTINATIONS", rows)
+    monkeypatch.setattr(fly, "DESTINATIONS_BY_NAME", {row.name: row for row in rows})
+    monkeypatch.setattr(fly, "DESTINATIONS_BY_KEY", {row.map_key: row for row in rows})
+    state = _outdoor_state()
+    start = NavigationNode(0, 0, 2, 2)
+    plan = NavigationPlan(
+        start,
+        NavigationTarget(0, 1),
+        fly.FLY_OVERHEAD,
+        (
+            NavigationEdge(
+                "fly:DemoExit",
+                start,
+                NavigationNode(0, 1, 1, 1),
+                "fly",
+                fly.FLY_OVERHEAD,
+                executor_target=(("kind", "fly"), ("dest", TARGET.map_key)),
+            ),
+        ),
+    )
+    objective = Objective(
+        objective_id="reach_demo_exit",
+        revision=1,
+        kind="reach",
+        target={"map": "DemoExit"},
+    )
+    resolved = ResolvedObjective(objective, ResolvedTarget(group=0, number=1), ())
+    draft = _goal_draft(
+        _snapshot(state),
+        plan,
+        resolved,
+        {(0, 0): "DemoMap", (0, 1): "DemoExit", (0, 2): "DemoLake", (0, 3): "DemoHidden"},
+    )
+    flies = [option for option in draft.options if option.id.startswith("fly:")]
+    selected = next(option for option in flies if option.id == "fly:DemoExit")
+    general = next(option for option in flies if option.id == "fly:DemoLake")
+    assert selected.facts["serves_goal"] is True
+    assert selected.facts["next_route_step"] is True
+    assert general.facts["serves_goal"] is False
+    assert not general.facts.get("next_route_step")
+    fly_ids = [option.id for option in flies]
+    assert fly_ids.index(selected.id) < fly_ids.index(general.id)
+    diagnostic = next(
+        option for option in draft.options if option.id == "diag:fly:DemoHidden"
+    )
+    assert diagnostic.facts["reason"] == "not_visited"
+    assert "fly:DemoHidden" not in {option.id for option in draft.options if option.chooseable}
+
+
+def test_goal_active_walking_route_step_keeps_general_fly_off_route(destinations):
+    state = _outdoor_state()
+    start = NavigationNode(0, 0, 2, 2)
+    plan = NavigationPlan(
+        start,
+        NavigationTarget(0, 0, x=2, y=3),
+        1,
+        (
+            NavigationEdge(
+                "walk:2:3",
+                start,
+                NavigationNode(0, 0, 2, 3),
+                "walk",
+                1,
+                direction="S",
+            ),
+        ),
+    )
+    objective = Objective(
+        objective_id="reach_demo_tile",
+        revision=1,
+        kind="reach",
+        target={"map": "DemoMap", "x": 2, "y": 3},
+    )
+    resolved = ResolvedObjective(
+        objective, ResolvedTarget(group=0, number=0, x=2, y=3), ()
+    )
+    draft = _goal_draft(_snapshot(state), plan, resolved, {(0, 0): "DemoMap"})
+    walk = next(option for option in draft.options if option.id == "tile:2:3")
+    assert walk.facts["serves_goal"] is True
+    assert walk.facts["next_route_step"] is True
+    flies = [option for option in draft.options if option.id.startswith("fly:")]
+    assert [option.id for option in flies] == ["fly:DemoExit", "fly:DemoLake"]
+    assert all(option.facts["serves_goal"] is False for option in flies)
+    assert all(not option.facts.get("next_route_step") for option in flies)
+
+
+def test_every_visited_destination_is_offered_and_optional_cap_still_works(
+    destinations, monkeypatch
+):
     rows = tuple(
         fly.FlyDestination(
             mapsec=index + 1,
@@ -113,18 +244,22 @@ def test_general_destinations_are_bounded_and_stable(destinations, monkeypatch):
             visited_flag=30 + index,
             cell=(index, index),
         )
-        for index in range(limit + 2)
+        for index in range(5)
     )
     monkeypatch.setattr(fly, "DESTINATIONS", (CURRENT, *rows))
     monkeypatch.setattr(
         fly, "DESTINATIONS_BY_KEY", {CURRENT.map_key: CURRENT, **{row.map_key: row for row in rows}}
     )
     flags = (19, *(30 + index for index in range(len(rows))))
-    for _ in range(2):
-        draft = _draft(_snapshot(_outdoor_state(), flags=flags))
+    snaps = [_snapshot(_outdoor_state(), flags=flags) for _ in range(2)]
+    for snap in snaps:
+        draft = _draft(snap)
         assert [option.id for option in draft.options if option.id.startswith("fly:")] == [
-            f"fly:DemoStop{index}" for index in range(limit)
+            f"fly:DemoStop{index}" for index in range(len(rows))
         ]
+    assert [
+        row.name for row in fly.offered_destinations(snaps[0], _outdoor_state(), limit=3)
+    ] == [f"DemoStop{index}" for index in range(3)]
 
 
 def test_missing_badge_or_carrier_never_offers_fly(destinations):

@@ -18,7 +18,9 @@ and its executable example to inspect a frame and submit its exact `frame_id` wi
 `option_id`. The default bridge port is 19760. `pokegent step --port 19760` can inspect a frame.
 With `choose --frame-id <id>`, the CLI sends that inspected token without a `GET` and prints
 the `/choose` acceptance response: the choice is queued, not a verified action. Without
-`--frame-id`, it keeps the legacy refetch behavior and prints the subsequent fetched frame.
+`--frame-id`, it keeps the legacy refetch behavior and prints the frame it inspected and chose
+against: admission is first-wins, so the accepted choice withdraws the served frame in the same
+atomic step and a post-choose `GET /frame` reports the wait state, not the admitted frame.
 The older unconditional refetch warning from #61 applies only when `--frame-id` is omitted.
 Execution results arrive in subsequent feedback.
 
@@ -30,7 +32,9 @@ written to `events.jsonl`.
 
 An agent can use the same loop with `GET /frame`, `POST /choose` with
 `{"frame_id":"...", "option_id":"..."}`, and `GET /status`. A stale frame
-returns HTTP 409. In `agent` mode the runner waits for the agent's choice; it never chooses an
+returns HTTP 409. `/choose` admission is first-wins: the accepted choice queues and withdraws
+the served frame in one atomic step, so any later request against that frame id (valid or not)
+returns 409 and can neither overwrite the queued decision nor arm the repeated-rejection stop. In `agent` mode the runner waits for the agent's choice; it never chooses an
 option on its own. In `hybrid` mode each escalated agent handoff (including unknown-scene and
 no-progress recovery) is bounded by `hybrid.agent_handoff_timeout_s` (default 300 seconds).
 On expiry the runner emits `decision.agent.expired`, stops waiting, and pauses with

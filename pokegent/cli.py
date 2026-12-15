@@ -1054,7 +1054,7 @@ def main(argv=None):
                 else:
                     wait = "" if args.wait is None else f"&wait={args.wait}"
                     frame = request(args.port, f"/frame?all=1{wait}")
-                    request(
+                    ack = request(
                         args.port,
                         "/choose",
                         body={
@@ -1063,7 +1063,13 @@ def main(argv=None):
                         },
                     )
                     path = f"/frame?wait={args.wait}" if args.wait is not None else "/frame"
-                    print(json.dumps(request(args.port, path), indent=2))
+                    # Admission is first-wins: the accepted choice withdraws the served frame
+                    # atomically, so a post-choose GET reports the wait state, not the frame.
+                    # Show the inspected frame the choice was admitted against instead.
+                    if ack.get("accepted"):
+                        print(json.dumps(frame, indent=2))
+                    else:
+                        print(json.dumps(request(args.port, path), indent=2))
             elif args.step_action == "screenshot":
                 from pokegent.server import request_bytes
 
