@@ -3153,12 +3153,8 @@ class FieldMacros:
             party = ui.menu.party if ui is not None and ui.valid else None
             if party is None or party.active_hint is False:
                 return True
-            return bool(
-                party.action_ids
-                and any(
-                    task.func.name == "Task_HandleSelectionMenuInput"
-                    for task in ui.tasks.active
-                )
+            return bool(party.action_ids) and _task_active(
+                ui, "Task_HandleSelectionMenuInput"
             )
 
         obs = yield WaitUntil(
