@@ -3074,6 +3074,42 @@ class FieldMacros:
         party_slot = int(ctx.args["party_slot"])
         move_id = int(ctx.args["move_id"])
         obs = yield from self._select_party_slot(ctx, obs, party_slot)
+
+        # The A press that leaves the choose-mon list draws the party action menu, but
+        # PartyMenuInternal.actions is only filled on the next task turn.  In between the
+        # menu is drawn while action_ids is still empty, so select_menu_entry reports
+        # model_unreadable before any input (the same race fixed for _use_party_field_move).
+        # A menu that is entirely gone (no party model behind the window) is the
+        # pre-existing model_unreadable contract: never confirm into a menu the agent cannot
+        # prove.  Fail immediately, before any wait, so surface behaviour is unchanged.
+        if (
+            obs.snapshot.ui is None
+            or not obs.snapshot.ui.valid
+            or obs.snapshot.ui.menu.party is None
+        ):
+            from pokegent.actions._exec.menu_executor import (
+                CursorExecutionError,
+                CursorFailure,
+            )
+
+            raise CursorExecutionError(
+                CursorFailure(
+                    code="model_unreadable",
+                    reason="party action menu could not be decoded",
+                    stable_key=f"party_action:field_move:{move_id}",
+                )
+            )
+
+        # Wait for the list to be RAM-built, bounded and fail-closed: no confirmation is sent
+        # into a menu the agent cannot prove.
+        obs = yield WaitUntil(
+            lambda current: (
+                current.snapshot.ui.menu.party.action_ids
+                and _task_active(current.snapshot.ui, "Task_HandleSelectionMenuInput")
+            ),
+            max_frames=120,
+            failure_reason="party action list was not RAM-built before the field-move confirmation",
+        )
         menu = self._s_menu(obs.snapshot)
         if menu.max_cursor_pos < menu.min_cursor_pos:
             raise RuntimeError("party action menu is unreadable")
