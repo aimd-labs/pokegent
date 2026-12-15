@@ -102,6 +102,26 @@ def evaluate_predicate(
             matched=not open_same,
             reason="menu_still_open" if open_same else "matched",
         )
+    if kind == "menu_closed_member":
+        # A scripted choose list closes on the row that was picked and leaves no trace of itself,
+        # so "the list is gone" alone is also true of a key that never reached the list. The list
+        # has to have been open before the key, gone after it, and the member it named still held.
+        was_open = before_menu is not None and (
+            predicate.surface is None or before_menu.surface == predicate.surface
+        )
+        if not was_open:
+            return PredicateResult(kind=kind, matched=False, reason="menu_not_open")
+        if after_menu is not None and (
+            predicate.surface is None or after_menu.surface == predicate.surface
+        ):
+            return PredicateResult(kind=kind, matched=False, reason="menu_still_open")
+        held = next(
+            (mon for mon in after.party if mon.personality == predicate.personality),
+            None,
+        )
+        if held is None:
+            return PredicateResult(kind=kind, matched=False, reason="party_member_missing")
+        return PredicateResult(kind=kind, matched=True, reason="matched")
     if kind == "menu_open_cursor":
         if after_menu is None:
             return PredicateResult(kind=kind, matched=False, reason="menu_not_open")

@@ -10,7 +10,7 @@ from pokegent.actions.menu.system_flow import verify
 from pokegent.actions.menu.system_flow.build_pc import PARTY_SIZE, _storage_main
 from pokegent.actions.menu.system_flow.evidence import Verdict
 from pokegent.actions.menu.system_flow.policy import SystemFlowOptions
-from pokegent.options.models import Legality
+from pokegent.options.models import DecisionFrame, Legality, to_system_one_payload
 from pokegent.pipeline import Observation
 
 PID, QID, SCENE = 0x12345678, 0x87654321, NS(scene_id=R.PC_MAIN, busy=False)
@@ -82,6 +82,48 @@ def test_withdraw_refused_before_any_input_when_party_full():
     option = draft.options[0]
     assert option.legality is Legality.UNAVAILABLE and option.executor_ref is None
     assert option.facts["reason"] == "party full: deposit first"
+
+
+def _five_row_menus():
+    keys = ("pc_storage:withdraw", "pc_storage:deposit", "pc_storage:move",
+            "pc_storage:move_items", "pc_storage:see_ya")
+    return NS(pokemon_storage=lambda count: tuple(NS(stable_key=k, label=k) for k in keys))
+
+
+def _served_state(draft):
+    # Mirror the registry split: legal rows are the chooseable set, the rest are diagnostics.
+    frame = DecisionFrame(
+        decision_id="decision-pc-party-gate", run_id="run-pc-party-gate",
+        snapshot_seq=1, scene_id=R.PC_MAIN, scene_confidence=0.95,
+        state_fingerprint=draft.state_fingerprint, context=draft.context,
+        options=tuple(o for o in draft.options if o.legality is Legality.LEGAL),
+        diagnostics=tuple(o for o in draft.options if o.legality is not Legality.LEGAL),
+    )
+    return to_system_one_payload(frame)
+
+
+def test_party_full_gate_reaches_the_served_state_not_only_the_diagnostics():
+    """#418: a full party drops WITHDRAW from ``criteria``; the reason must ride in ``state``.
+
+    Diagnostics are never served to System One, so the frame's context is the only place the
+    provider can learn that the box *can* withdraw after a deposit.
+    """
+    snap = dict(ui=_UI, storage=_storage(((_mon(0, PID),),)))
+    full = _storage_main(NS(**snap, party=tuple(_mon(s, 100 + s) for s in range(PARTY_SIZE))),
+                         Verdict("pc.main", 0.95, evidence={}),
+                         SystemFlowOptions(tables=None, menus=_five_row_menus()))
+    payload = _served_state(full)
+    assert "pc_storage:withdraw" not in payload["criteria"]
+    state = payload["state"]
+    assert state["party"] == {"count": PARTY_SIZE, "capacity": PARTY_SIZE, "full": True}
+    assert "full" in state["summary"].lower() and "deposit" in state["summary"].lower()
+
+    roomy = _storage_main(NS(**snap, party=(_mon(0, QID),)), Verdict("pc.main", 0.95, evidence={}),
+                          SystemFlowOptions(tables=None, menus=_five_row_menus()))
+    roomy_payload = _served_state(roomy)
+    assert "pc_storage:withdraw" in roomy_payload["criteria"]
+    assert roomy_payload["state"]["party"] == {"count": 1, "capacity": PARTY_SIZE, "full": False}
+    assert "full" not in roomy_payload["state"]["summary"].lower()
 
 
 def test_unchanged_counts_never_verify():

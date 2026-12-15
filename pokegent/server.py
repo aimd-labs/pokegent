@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 
 from pokegent.capture_evidence import MATCH, UNAVAILABLE, Evidence, bind_evidence, capture_pair
 from pokegent.dashboard.stream.frames import FrameHub
+from pokegent.options.compact import legend_for, served_compact
 from pokegent.options.diagnostics import served_diagnostics
 from pokegent.options.models import (
     OBJECTIVE_RELATION_NOT_SERVING,
@@ -23,6 +24,7 @@ from pokegent.options.models import (
     ChoiceResult,
     DeciderTimeout,
     DecisionFrame,
+    RejectedChoiceLimit,
     StaleDecision,
     assert_payload_clean,
     sanitize_internal_text,
@@ -41,11 +43,38 @@ FILTERED_REASONS = frozenset(
 NO_EFFECT_HIDDEN_PREFIX = "hidden: repeated with no effect "
 BLOCKED_DIALOG_PREFIX = "blocked by the same dialog "
 _SERVED_DIAGNOSTICS_KEY = "_served_diagnostics"
+#: Private opt-in projection of the served options (`detail=compact`); never part of the default.
+_SERVED_COMPACT_KEY = "_served_compact"
+#: `/frame?detail=` values. `full` is the default and keeps the payload byte-identical.
+DETAIL_FULL = "full"
+DETAIL_COMPACT = "compact"
+DETAIL_VALUES = (DETAIL_FULL, DETAIL_COMPACT)
+#: `/frame?when=` values. `any` is the default and keeps today's behaviour: the newest frame,
+#: whatever scene it carries. `steady` holds a poll through the scenes that are on purpose
+#: undecidable, so a consumer that waits for input is not handed a mid-warp/mid-script frame.
+WHEN_ANY = "any"
+WHEN_STEADY = "steady"
+WHEN_VALUES = (WHEN_ANY, WHEN_STEADY)
+#: Scenes the reader reports while the game is between maps or inside a script: the world is not
+#: ours to act in, so `when=steady` keeps waiting instead of returning them (see field/evidence).
+STEADY_HOLD_SCENES = frozenset(
+    {
+        "field.map_transition",
+        "field.scripted_movement",
+        "field.trainer_vision",
+        "field.moving",
+        "field.turning",
+    }
+)
 #: Private, never-served identity used to bind optional image evidence to one decision (#619).
 _CAPTURE_IDENTITY_KEY = "_capture_identity"
 #: A consumer may attach an already bound image to this pending frame.
 _CAPTURE_EVIDENCE_KEY = "_capture_evidence"
 _DEFAULT_WAIT = object()
+#: Identical not-in-frame submissions allowed before the bridge stops serving retries. Each is
+#: rejected without input; the bound only prevents an external decider from churning one stale
+#: id forever (issues #629, #664).
+REPEATED_REJECTED_CHOICE_LIMIT = 3
 
 
 def _capture_identity(frame: DecisionFrame) -> dict[str, Any]:
@@ -183,6 +212,31 @@ def _json_bytes(value: Any) -> bytes:
     return (json.dumps(value, sort_keys=True) + "\n").encode("utf-8")
 
 
+def _serve_compact(result: dict[str, Any], compact: Mapping[str, Any]) -> None:
+    """Replace a served frame's criterion prose with its compact rows, in place.
+
+    Option ids are copied verbatim so ``/choose`` keeps reading the same identity, and the
+    ``filtered_reason`` of an extended row is carried over from the full row it replaces. The
+    legend is rebuilt from the rows this response actually serves.
+    """
+    rows = [dict(item) for item in compact.get("options", ())]
+    reasons = {
+        str(item.get("id")): item.get("filtered_reason")
+        for item in result.get("all_options") or ()
+        if isinstance(item, Mapping)
+    }
+    result["options"] = rows
+    all_rows: list[dict[str, Any]] = []
+    if "all_options" in result:
+        all_rows = [
+            {**dict(item), "filtered_reason": reasons.get(str(item.get("id")))}
+            for item in compact.get("all_options", ())
+        ]
+        result["all_options"] = all_rows
+    result["legend"] = legend_for([*rows, *all_rows])
+    result["detail"] = DETAIL_COMPACT
+
+
 _DROP_FIELD = object()
 
 
@@ -273,6 +327,9 @@ class ExternalDecider:
         self._pending_frame_refresh: Any = None
         self._decision_valid: Any = None
         self._stale_decision = False
+        self._choice_rejection: RejectedChoiceLimit | None = None
+        self._rejected_choice_option: str | None = None
+        self._rejected_choice_repeats = 0
         self._agent_request_observer: Any = None
         self._planning_lock = threading.RLock()
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
@@ -432,6 +489,8 @@ class ExternalDecider:
                 if parsed.path == "/frame":
                     query = parse_qs(parsed.query)
                     raw_wait = query.get("wait", [None])[0]
+                    raw_detail = query.get("detail", [DETAIL_FULL])[0]
+                    raw_when = query.get("when", [WHEN_ANY])[0]
                     try:
                         wait = None if raw_wait is None else float(raw_wait)
                     except (TypeError, ValueError):
@@ -440,11 +499,19 @@ class ExternalDecider:
                     if wait is not None and not 0 <= wait <= 30:
                         self._send(400, {"error": "wait must be a number between 0 and 30"})
                         return
+                    if raw_detail not in DETAIL_VALUES:
+                        self._send(400, {"error": "detail must be 'full' or 'compact'"})
+                        return
+                    if raw_when not in WHEN_VALUES:
+                        self._send(400, {"error": "when must be 'any' or 'steady'"})
+                        return
                     self._send(
                         *owner.frame_response(
                             all_options=query.get("all") == ["1"],
                             diagnostics=query.get("diagnostics") == ["1"],
+                            detail=raw_detail,
                             wait_timeout=wait,
+                            when=raw_when,
                         )
                     )
                     return
@@ -593,6 +660,7 @@ class ExternalDecider:
                 "options": options,
                 "feedback": self._feedback,
                 _SERVED_DIAGNOSTICS_KEY: served_diagnostics(frame),
+                _SERVED_COMPACT_KEY: served_compact(frame),
                 # Private identity for the optional bound-capture endpoint (#619): never part of
                 # the served frame and never of the provider payload.
                 _CAPTURE_IDENTITY_KEY: dict(self._capture_identity),
@@ -652,6 +720,9 @@ class ExternalDecider:
             self._macro_running = False
             self._choice = None
             self._stale_decision = False
+            self._choice_rejection = None
+            self._rejected_choice_option = None
+            self._rejected_choice_repeats = 0
             self._outcome = None
             self._status = "waiting_for_choice"
             self._interruptible_wait = interruptible_wait
@@ -664,6 +735,14 @@ class ExternalDecider:
                 finally:
                     self._condition.acquire()
             while self._choice is None:
+                if self._choice_rejection is not None:
+                    rejection = self._choice_rejection
+                    self._choice_rejection = None
+                    self._frame = None
+                    self._status = "running"
+                    self._interruptible_wait = False
+                    self._condition.notify_all()
+                    raise rejection
                 if self._stale_decision or (
                     self._decision_valid is not None and not self._decision_valid()
                 ):
@@ -761,6 +840,7 @@ class ExternalDecider:
                             for option_id, criterion in updated_payload["criteria"].items()
                         ]
                         self._frame[_SERVED_DIAGNOSTICS_KEY] = served_diagnostics(frame)
+                        self._frame[_SERVED_COMPACT_KEY] = served_compact(frame)
                         if updated_all_options is None:
                             self._frame.pop("all_options", None)
                         else:
@@ -1026,26 +1106,49 @@ class ExternalDecider:
         *,
         all_options: bool = False,
         diagnostics: bool = False,
+        detail: str = DETAIL_FULL,
         wait_timeout: float | None = None,
+        when: str = WHEN_ANY,
     ) -> tuple[int, dict[str, Any]]:
-        """Return the current frame, long-polling across perception transitions."""
+        """Return the current frame, long-polling across perception transitions.
+
+        ``detail="compact"`` replaces the per-option criterion prose with
+        ``{id, label, cost_steps, flags}`` plus one legend line per flag used; option ids are
+        unchanged, so `/choose` reads exactly the same ids. The default stays byte-identical.
+
+        ``when="steady"`` keeps the poll open while the served scene is one the reader reports
+        for "not our turn" (map load, scripted movement, the avatar mid-step): the reply is then
+        the same empty-poller body a timeout already returns, never a frame with no options.
+        """
         with self._condition:
             timeout = self.frame_wait_timeout if wait_timeout is None else wait_timeout
             deadline = time.monotonic() + timeout
-            while self._frame is None and self._status not in {"safe_pause", "stopped"}:
+
+            def settled() -> bool:
+                frame = self._frame
+                if frame is None:
+                    return False
+                if when != WHEN_STEADY:
+                    return True
+                return str(frame.get("scene") or "") not in STEADY_HOLD_SCENES
+
+            while not settled() and self._status not in {"safe_pause", "stopped"}:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
                 self._condition.wait(remaining)
-            if self._frame is not None:
+            if self._frame is not None and settled():
                 result = dict(self._frame)
                 diagnostic_rows = result.pop(_SERVED_DIAGNOSTICS_KEY, None)
+                compact_rows = result.pop(_SERVED_COMPACT_KEY, None)
                 if not all_options:
                     result.pop("all_options", None)
                 else:
                     result.setdefault("all_options", [])
                 if diagnostics:
                     result["diagnostics"] = diagnostic_rows or {"total": 0, "items": []}
+                if detail == DETAIL_COMPACT:
+                    _serve_compact(result, compact_rows or {})
                 status_result = (200, result)
             else:
                 status = self._status
@@ -1123,7 +1226,22 @@ class ExternalDecider:
             allowed = {option["id"] for option in self._frame["options"]}
             allowed.update(option["id"] for option in self._frame.get("all_options", ()))
             if body["option_id"] not in allowed:
+                if body["option_id"] == self._rejected_choice_option:
+                    self._rejected_choice_repeats += 1
+                else:
+                    self._rejected_choice_option = body["option_id"]
+                    self._rejected_choice_repeats = 1
+                if self._rejected_choice_repeats >= REPEATED_REJECTED_CHOICE_LIMIT:
+                    # Wake the waiting decision with a typed failure. The HTTP response stays a
+                    # fail-closed rejection (no input), but the runner no longer blocks forever
+                    # on an unchanged stale id.
+                    self._choice_rejection = RejectedChoiceLimit(
+                        body["option_id"], self._rejected_choice_repeats
+                    )
+                    self._condition.notify_all()
                 raise ValueError("option_id is not in the current frame")
+            self._rejected_choice_option = None
+            self._rejected_choice_repeats = 0
             self._choice = body["option_id"]
             self._condition.notify_all()
             return {
