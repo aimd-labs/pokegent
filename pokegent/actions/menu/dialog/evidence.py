@@ -612,4 +612,29 @@ def classify(snapshot: StateSnapshot, text: DialogText | None = None) -> Verdict
             mode=script.mode_name,
             moving=fe.moving,
         )
+    # A waitstate script with the controls released (the field family's 'parked' relaxation,
+    # #486) whose field is still settling: the field family WITHHOLDS field.free while the
+    # avatar is mid-step / a fade is running / a warp is pending (#487) and defers unlocked
+    # scripts back to this family.  Without these claims the frame had zero claims ->
+    # scene.unknown / no_detector_matched -> E_SCENE_UNKNOWN after unknown_retries
+    # (live-0874/0875/0876 at One Island Kindle Road, map [3,45]).  The catalog's busy wait:
+    # WAIT_FOR_MAP for a fade / pending warp, WAIT_UNTIL_CONTROLLABLE for a mid-step.
+    if script.running and (fe.warp_pending or fe.fade_active):
+        return v(
+            MAP_TRANSITION,
+            0.8,
+            True,
+            phase="warp_pending" if fe.warp_pending else "fade",
+            fade=fe.fade_direction,
+        )
+    if script.running and (fe.moving or fe.turning):
+        return v(
+            SCRIPTED_MOVEMENT,
+            0.7,
+            True,
+            script=script.status_name,
+            mode=script.mode_name,
+            moving=fe.moving,
+            phase="mid_step",
+        )
     return None
