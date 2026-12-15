@@ -81,6 +81,10 @@ def evaluate_probe(probe: ResolvedProbe, snapshot: StateSnapshot, *, tables: Any
     """One probe against one snapshot (False when the snapshot cannot say)."""
     if not snapshot.usable:
         return False
+    if probe.kind == "event":
+        return bool(probe.children) and all(
+            evaluate_probe(child, snapshot, tables=tables) for child in probe.children
+        )
     if probe.kind == "any_of":
         return any(evaluate_probe(child, snapshot, tables=tables) for child in probe.children)
     if probe.kind == "var_at_least":

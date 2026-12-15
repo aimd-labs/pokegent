@@ -359,10 +359,24 @@ class Executor:
         max_wall_s: float | None = None,
         *,
         initial: Observation | None = None,
+        leaving: str | None = None,
     ) -> WaitOutcome:
-        """Bounded wait until the game takes input again (or the snapshot is unusable)."""
+        """Bounded wait until the game takes input again (or the snapshot is unusable).
+
+        ``leaving`` names the scene the step started in.  If the scene changes while the game
+        still reports busy, something else took over — a wild encounter, a dialog, a warp — and
+        that is a handoff, not a stall: stop waiting and let the action's postcondition and
+        failure reason describe what happened.  Without it, an encounter intro that outlasts the
+        settle budget reported the successful step as ``E_WAIT_TIMEOUT_FRAMES`` (live-0753: 9).
+        """
+
+        def settled(obs: Observation) -> bool:
+            if not obs.scene.busy:
+                return True
+            return leaving is not None and obs.scene.scene_id != leaving
+
         return self.wait_until(
-            lambda obs: not obs.scene.busy,
+            settled,
             max_frames=max_frames or self.busy_wait_frames,
             max_wall_s=max_wall_s if max_wall_s is not None else self.busy_wait_wall_s,
             initial=initial,
@@ -795,7 +809,10 @@ class Executor:
                     previous_ram_position = current_ram_position
                 if last_obs.scene.busy and not spec.macro_manages_busy:
                     waited = self.wait_while_busy(
-                        spec.settle_frames, spec.settle_wall_s, initial=last_obs
+                        spec.settle_frames,
+                        spec.settle_wall_s,
+                        initial=last_obs,
+                        leaving=last_obs.scene.scene_id,
                     )
                     spent += waited.frames
                     last_obs = waited.last or last_obs

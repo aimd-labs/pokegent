@@ -426,12 +426,51 @@ class BattleBuilder:
         extra["foe_species"] = view.opponent.species
         if training:
             lv = [m.level for m in view.party if not m.fainted and not m.is_egg]
+            # A below-goal member that cannot battle is dropped from the switch list by the
+            # registry, so the frame itself has to name it: otherwise the only sign that the
+            # objective is stuck at "sweeping forever" is the level that never moves.
+            rows = {}
+            for personality, slot, goal in ctx.objective_levels:
+                named = personality is None and slot is None
+                for mon in view.party:
+                    if not (
+                        named
+                        or getattr(mon, "personality", None) == personality
+                        or mon.slot == slot
+                    ):
+                        continue
+                    if mon.level >= goal:
+                        continue
+                    fainted, egg = bool(mon.fainted), bool(mon.is_egg)
+                    rows.setdefault(
+                        mon.slot,
+                        {
+                            "slot": mon.slot,
+                            "name": mon.name,
+                            "level": mon.level,
+                            "goal_level": goal,
+                            "level_gap": goal - mon.level,
+                            "fainted": fainted,
+                            "cannot_battle": fainted or egg,
+                        },
+                    )
+            targets = [rows[key] for key in sorted(rows)]
+            note = "this wild battle is how this objective trains"
+            fainted_names = ", ".join(str(t["name"]) for t in targets if t["fainted"])
+            if fainted_names:
+                note += (
+                    f"; {fainted_names} is fainted and cannot gain experience:"
+                    " revive it (a Pokémon Center heals the party) before this battle"
+                    " can train the objective"
+                )
             extra["training_in_battle"] = {
                 "target_levels": [
                     {"personality": p, "slot": s, "level": g} for p, s, g in ctx.objective_levels
                 ],
                 "lowest_party_level": min(lv, default=None),
-                "note": "this wild battle is how this objective trains",
+                "targets": targets,
+                "lowest_target_level": min((t["level"] for t in targets), default=None),
+                "note": note,
             }
         matchup = self._party_matchup(options)
         if matchup:
@@ -909,8 +948,30 @@ class BattleBuilder:
         )
 
     def _bag(self, ctx: BuildContext, view: BattleView, phase: str) -> FrameDraft:
+        options: tuple[Option, ...] = (self._back_option("Close the bag", verb="CANCEL"),)
+        if phase == "context" and S.menu_cursor(ctx.snapshot) == S.BAG_CONTEXT_USE_CURSOR:
+            # The game has an item selected and is asking USE/CANCEL.  Offering only B here left the
+            # model with just the input that cancels the item it had picked.  The cursor is the only
+            # evidence of what A means, so the option exists only while it reads USE: on CANCEL (or
+            # with unreadable menu evidence) A is not a USE and is not offered as one.  The macro
+            # re-reads the same evidence before it presses.
+            options = (
+                Option(
+                    id="bag:use",
+                    label="Use the highlighted item",
+                    description=(
+                        "Press A on the open item menu: USE confirms the item the bag cursor is "
+                        "on, including a ball throw. The bag cursor chooses which item, not "
+                        "this option."
+                    ),
+                    legality=Legality.LEGAL,
+                    executor_ref=R.BAG_USE,
+                    postcondition_ref=R.PC_BAG_USE,
+                    verb="USE",
+                ),
+            ) + options
         return FrameDraft(
-            options=(self._back_option("Close the bag", verb="CANCEL"),),
+            options=options,
             state_fingerprint=self._fp(ctx.scene.scene_id, view, phase=phase),
             context=self._context(view, {"menu": "bag"}),
         )

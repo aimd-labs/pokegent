@@ -105,7 +105,8 @@ def test_fork_capture_precondition_is_hp_only_not_heal_completion():
     mon = SimpleNamespace(is_egg=False, hp=10, max_hp=10, status=1,
                           moves=(SimpleNamespace(move_id=1, pp=0),), pp_bonuses=0)
     snapshot = SimpleNamespace(usable=True, player=None, pokedex=SimpleNamespace(owned=()),
-                               party=(mon,), map=None,
+                               party=(mon,),
+                               map=SimpleNamespace(identity=SimpleNamespace(name="TestA")),
                                bag=(SimpleNamespace(items=(SimpleNamespace(
                                    item_id=4, quantity=10),)),))
     fallback = DexFallback((Encounter("TestA", "land", 1, .5, 2, 3),))
