@@ -374,6 +374,10 @@ def boulder_push_check(
         return "blocked", reason
     if behavior == K.MB["MB_CAVE_DOOR"]:
         return "blocked", "door"
+    # A boulder cannot be pushed onto a water-current tile: the engine refuses
+    # TryPushBoulder onto MB_*_CURRENT (same family as surfable/forced tiles).
+    if behavior_info(behavior).kind == "current":
+        return "blocked", "current"
     return "moves", None
 
 
