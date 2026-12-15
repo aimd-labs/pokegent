@@ -570,7 +570,11 @@ fresh safe completion uses the next configured queue entry or an eligible privat
 goal. Completion history and revision-floor/CAS rules above still apply. Pending/rejected queues,
 active foreign objectives and expiry cannot authorize fallback takeover. Missing/unknown facts,
 unresolved heal/restock prerequisites and no supported candidates diagnose and SAFE_PAUSE; missing
-private encounter data is a setup error. This restores no story dataset or tactical/review fields.
+private encounter data is a setup error. Retirement of an exhausted target is scoped to the
+`(route map key, species, encounter_method)` entry under the live capability signature it ranked
+under, held by this session, expires when the route, method or capability signature changes, and
+is given back when its replacement does not reach the file (rejected, superseded, or left
+uncommitted by a failure). This restores no story dataset or tactical/review fields.
 See [the complete opt-in contract](objective-file.md#9-opt-in-successor-fallback).
 
 ### Authored story fallback (bounded synthetic slice)

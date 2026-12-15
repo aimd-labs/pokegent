@@ -47,16 +47,7 @@ logger = logging.getLogger(__name__)
 ROM_BASE = 0x0800_0000
 TRAINER_FLAGS_START = 0x500
 TRAINER_ENTRY_SIZE = 40
-WILD_HEADER_SIZE = 20
 _GIFT_STATE_LIMIT = 10_000
-WILD_SLOTS = {"land": 12, "water": 5, "rock_smash": 5, "fishing": 10}
-WILD_WEIGHTS = {
-    "land": (20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1),
-    "water": (60, 30, 5, 4, 1),
-    "rock_smash": (60, 30, 5, 4, 1),
-    # Old Rod (2), Good Rod (3), Super Rod (5).  Species presence is the important dex fact.
-    "fishing": (70, 30, 60, 20, 20, 40, 40, 15, 4, 1),
-}
 
 
 @dataclass(frozen=True)
@@ -1394,30 +1385,13 @@ class WorldAdapter:
         return candidates[0] if len(candidates) == 1 else None
 
     def _read_wild(self):
-        table = self.profile.rom_table("gWildMonHeaders")
-        at = table.address - ROM_BASE
-        result: dict[tuple[int, int], tuple[tuple[str, int, float, int, int], ...]] = {}
-        for _ in range(table.size // WILD_HEADER_SIZE):
-            group, number, _pad, *pointers = struct.unpack_from("<BBHIIII", self.rom, at)
-            at += WILD_HEADER_SIZE
-            if (group, number) == (0xFF, 0xFF):
-                break
-            rows = []
-            for method, pointer in zip(WILD_SLOTS, pointers, strict=True):
-                if not pointer:
-                    continue
-                info = _rom_offset(pointer, 8, self.rom)
-                if info is None:
-                    continue
-                slots_ptr = struct.unpack_from("<I", self.rom, info + 4)[0]
-                slots = _rom_offset(slots_ptr, WILD_SLOTS[method] * 4, self.rom)
-                if slots is None:
-                    continue
-                for index in range(WILD_SLOTS[method]):
-                    lo, hi, species = struct.unpack_from("<BBH", self.rom, slots + index * 4)
-                    rows.append((method, species, WILD_WEIGHTS[method][index] / 100, lo, hi))
-            result[(group, number)] = tuple(rows)
-        return result
+        from pokegent.games.gen3.firered.rom.wild import read_wild_slots
+
+        return {
+            key: tuple((method, species, chance, low, high)
+                       for method, species, chance, low, high, _rate in slots)
+            for key, slots in read_wild_slots(self.rom, self.profile).items()
+        }
 
     def wild_encounters(self, map_key: tuple[int, int]):
         """The immutable ROM wild table for one map, for objective adapters."""
@@ -1452,19 +1426,19 @@ class WorldAdapter:
             row = combined.setdefault(key, [0.0, lo, hi])
             row[0] = min(1.0, float(row[0]) + chance)
             row[1], row[2] = min(int(row[1]), lo), max(int(row[2]), hi)
-        encounters = tuple(
-            EncounterOpportunity(
+        encounters = []
+        for (method, species), row in sorted(combined.items()):
+            number = species if 1 <= species <= 151 else self.tables.national_dex(species)
+            encounters.append(EncounterOpportunity(
                 method,
                 species,
                 self.tables.species_name(species),
                 float(row[0]),
                 int(row[1]),
                 int(row[2]),
-                species in seen if seen is not None else None,
-                species in caught if caught is not None else None,
-            )
-            for (method, species), row in sorted(combined.items())
-        )
+                number in seen if number is not None and seen is not None else None,
+                number in caught if number is not None and caught is not None else None,
+            ))
         thresholds = (
             (10, "HM05 Flash"),
             (20, "Everstone"),
@@ -1483,7 +1457,7 @@ class WorldAdapter:
         return DexFacts(
             len(seen) if seen is not None else None,
             len(caught) if caught is not None else None,
-            encounters,
+            tuple(encounters),
             next_reward[0] if next_reward else None,
             next_reward[1] if next_reward else None,
         )

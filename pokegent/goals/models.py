@@ -26,6 +26,8 @@ from pydantic import (
     model_validator,
 )
 
+from pokegent.games.gen3.firered.rom.wild import WildMethod
+
 SCHEMA_VERSION = "objective/1"
 FORBID_CLASSES = frozenset({"pc", "storage", "fly", "shop", "tm", "sell"})
 
@@ -96,8 +98,17 @@ class Target(_Frozen):
     npc: int | None = Field(default=None, ge=1, le=254)
     item: Annotated[int, Field(ge=1, le=374)] | Annotated[str, Field(max_length=80)] | None = None
     quantity: int | None = Field(default=None, ge=1, le=999)
-    species: int | None = Field(default=None, ge=1, le=151)
+    species: int | None = Field(default=None, ge=1, le=386)
     count: int | None = Field(default=None, ge=1, le=151)
+
+    encounter_method: WildMethod | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_encounter_method(self, handler):
+        data = handler(self)
+        if self.encounter_method is None:
+            data.pop("encounter_method", None)
+        return data
 
     @model_validator(mode="after")
     def _coords_pair(self) -> Target:
@@ -164,7 +175,7 @@ class PartySpecies(_Frozen):
     """The party contains the requested species (used by PC team-prep objectives)."""
 
     kind: Literal["party_species"] = "party_species"
-    species: int = Field(ge=1, le=151)
+    species: int = Field(ge=1, le=411)
 
 
 class PartyKnowsMove(_Frozen):
@@ -203,7 +214,7 @@ class MoneyAtLeastProbe(_Frozen):
 
 class DexOwnedProbe(_Frozen):
     kind: Literal["dex_owned"] = "dex_owned"
-    species: int = Field(ge=1, le=151)
+    species: int = Field(ge=1, le=386)
 
 
 class DexCountProbe(_Frozen):
