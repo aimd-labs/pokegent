@@ -8,12 +8,23 @@ files and run configuration outside the checkout. Start a fresh game with the
 
 ## Agent mode: inspect, choose, verify
 
-Start from your own validated saved state, with a fresh private output directory:
+Start from your own validated saved state, with a fresh private output directory
+and a free loopback port. Review inherited configuration before starting:
 
 ```sh
 pokegent run --rom "$FIRERED_ROM_PATH" --state /absolute/private/start.state \
-  --decider agent --external-port 19760 --max-steps 5 --out /absolute/private/agent-demo
+  --no-state-fallback --decider agent --autoplay off --external-port 19760 \
+  --max-steps 5 --deadline-s 300 --out /absolute/private/agent-demo
 ```
+
+If the selected state is rejected, stop and report the failure. Do not select an
+older checkpoint or start a new game without the user explicitly choosing that
+alternative. Preserve the original state and use disposable copies for smoke tests.
+For this smoke test, the caller must also enforce its own elapsed-time limit (for
+example, 300 seconds for the whole attempt). The step and runner deadline flags
+alone cannot interrupt a pending agent choice. On expiry, stop submitting choices,
+send one SIGTERM to the owned run, verify that it exits, and record an incomplete
+attempt. Do not signal an unrelated or existing live process.
 
 The bridge defaults to `http://127.0.0.1:19760`; `--external-port` selects a port in
 19700–19799. Use that same port for every request. It is unauthenticated and binds
@@ -41,7 +52,7 @@ timeout) and sends exactly the token it inspected:
 acknowledges delivery, not successful game input. Inspect the next frame's `feedback`
 and the run's `events.jsonl` for execution and RAM verification. Repeat inspection
 for each decision. `/status` reports `waiting_for_choice` while the runner waits;
-a no-frame response is a status object, not an option set. Agent waits are indefinite.
+a no-frame response is a status object, not an option set. Agent waits are indefinite, even with a runner deadline.
 `/frame` normally long-polls for up to 30 seconds; `?wait=0` avoids that wait.
 
 The server refuses stale frame tokens with HTTP 409 and malformed or unknown option
