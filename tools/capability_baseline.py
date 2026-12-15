@@ -401,16 +401,20 @@ def _exported_tree(repository: Path) -> tuple[Path, tempfile.TemporaryDirectory[
     if result.returncode != 0:
         shutil.rmtree(export.name, ignore_errors=True)
         raise ReportError("reference root is not a git repository at HEAD")
-    extraction = subprocess.run(  # noqa: S603 - fixed argv; tar refuses symlink extraction
-        ["tar", "-x", "-f", "-", "-C", export.name],
-        input=result.stdout,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=_EXPORT_TIMEOUT_SECONDS,
-        check=False,
-    )
+    try:
+        extraction = subprocess.run(  # noqa: S603 - fixed argv; tar refuses symlink extraction
+            ["tar", "-x", "-f", "-", "-C", export.name],
+            input=result.stdout,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=_EXPORT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        export.cleanup()
+        raise ReportError("cannot extract tracked-tree export") from None
     if extraction.returncode != 0:
-        shutil.rmtree(export.name, ignore_errors=True)
+        export.cleanup()
         raise ReportError("cannot extract tracked-tree export")
     return Path(export.name), export
 
