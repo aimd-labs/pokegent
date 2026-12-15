@@ -20,10 +20,17 @@ from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
+from pokegent.games.gen3.firered.rom.profile_input import ATTEMPTS as PROFILE_ATTEMPTS
+from pokegent.games.gen3.firered.rom.profile_input import (
+    ProfileError,
+    ProfileInputChanged,
+    ProfileInputSnapshot,
+    load_profile_input,
+)
 from pokegent.games.gen3.firered.rom.rom_data import ROM_PATH_ENV, require_supported
 
 CACHE_ENV = "POKEGENT_ROM_DATA_CACHE"
-CACHE_FORMAT_VERSION = 3
+CACHE_FORMAT_VERSION = 5
 CACHE_FILES = (
     "regions.json",
     "regions.PROVENANCE.txt",
@@ -99,7 +106,7 @@ def cache_root() -> Path:
 _ROM_SHA1_CACHE: dict[tuple[str, int, int, int], str] = {}
 _MapIndexIdentity = tuple[str, int, int, int, int, int]
 _CACHE_PATH_VALIDATION: dict[
-    tuple[str, str, int, int, str | None, _MapIndexIdentity | None], bool
+    tuple[str, str, int, int, str | None, _MapIndexIdentity | None, str], bool
 ] = {}
 
 
@@ -160,12 +167,21 @@ def existing_cache_path(rom: str | os.PathLike[str] | None = None) -> Path | Non
         index_digest = (
             _map_index_digest_for(index_identity) if index_identity is not None else None
         )
-    except OSError:
+        profile_digest = load_profile_input().sha256
+    except ProfileError:
         return None
-    key = (str(target), sha1, stat.st_mtime_ns, stat.st_size, index_digest, index_identity)
+    key = (
+        str(target),
+        sha1,
+        stat.st_mtime_ns,
+        stat.st_size,
+        index_digest,
+        index_identity,
+        profile_digest,
+    )
     valid = _CACHE_PATH_VALIDATION.get(key)
     if valid is None:
-        valid = _valid_cache(target, sha1)
+        valid = _valid_cache(target, sha1, profile_digest)
         _CACHE_PATH_VALIDATION[key] = valid
     return target if valid else None
 
@@ -193,7 +209,27 @@ def _generator_fingerprint() -> str:
     return digest.hexdigest()
 
 
-def _valid_cache(directory: Path, sha1: str) -> bool:
+def _bounded_profile_attempt(body):
+    """Run *body* against one profile snapshot per attempt, retrying while the document moves.
+
+    A build takes minutes; the profile document is small enough that an operator can edit it in
+    between. Retrying re-reads both, so the manifest always names the bytes the artifacts were
+    actually built from. After ``PROFILE_ATTEMPTS`` unsettled attempts the document is treated as
+    being edited under the decoder and refused, rather than guessing which generation is current.
+    """
+    last: ProfileError | None = None
+    for _ in range(PROFILE_ATTEMPTS):
+        try:
+            return body(load_profile_input())
+        except ProfileInputChanged as exc:
+            last = exc
+    raise RomDataError(
+        "the ROM profile document kept changing while the cache was being built "
+        f"({PROFILE_ATTEMPTS} attempts); the last change was: {last}"
+    )
+
+
+def _valid_cache(directory: Path, sha1: str, profile_sha256: str) -> bool:
     try:
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         if manifest.get("sha1") != sha1:
@@ -201,6 +237,8 @@ def _valid_cache(directory: Path, sha1: str) -> bool:
         if manifest.get("format_version") != CACHE_FORMAT_VERSION:
             return False
         if manifest.get("generator_sha256") != _generator_fingerprint():
+            return False
+        if manifest.get("profile_document_sha256") != profile_sha256:
             return False
         if ('map_index_sha256' not in manifest
                 or manifest['map_index_sha256'] != _map_index_digest()):
@@ -215,16 +253,18 @@ def _valid_cache(directory: Path, sha1: str) -> bool:
         return False
 
 
-def _validated_image(rom: str | os.PathLike[str]) -> tuple[Path, bytes, object, str]:
+def _validated_image(
+    rom: str | os.PathLike[str], profile_input: ProfileInputSnapshot
+) -> tuple[Path, bytes, object, str]:
     rom_path = Path(rom).expanduser().resolve()
     if not rom_path.is_file():
         raise RomDataError(f"ROM file is missing: {rom_path}")
     image = rom_path.read_bytes()
     from pokegent.games.gen3.firered.rom.rom_data import UnsupportedRomError, identify_rom_image
 
-    identification = identify_rom_image(image)
+    identification = identify_rom_image(image, profiles=profile_input.profiles)
     try:
-        profile = require_supported(identification)
+        profile = require_supported(identification, profile_input.profiles)
     except UnsupportedRomError as exc:
         raise RomDataError(
             "unsupported FireRed ROM: checksum and header must match a known supported revision; "
@@ -245,7 +285,7 @@ def _cache_lock(root: Path, sha1: str):
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _recover_stale(target: Path, sha1: str) -> bool:
+def _recover_stale(target: Path, sha1: str, profile_sha256: str) -> bool:
     """Remove stale build debris and restore a valid backup when publication was interrupted."""
     parent = target.parent
     temporary = sorted(parent.glob(f".{sha1}.tmp-*"))
@@ -254,13 +294,13 @@ def _recover_stale(target: Path, sha1: str) -> bool:
     backups = sorted(parent.glob(f".{sha1}.old-*"))
     if not target.exists():
         for backup in reversed(backups):
-            if _valid_cache(backup, sha1):
+            if _valid_cache(backup, sha1, profile_sha256):
                 os.replace(backup, target)
                 backups.remove(backup)
                 break
     for backup in backups:
         shutil.rmtree(backup, ignore_errors=True)
-    return _valid_cache(target, sha1)
+    return _valid_cache(target, sha1, profile_sha256)
 
 
 def _game_tables_json(image: bytes, profile) -> dict:
@@ -419,13 +459,16 @@ def _build_unlocked(
     profile,
     sha1: str,
     target: Path,
+    profile_input: ProfileInputSnapshot,
 ) -> Path:
     """Build into a sibling temporary directory and publish it atomically."""
     total_started = time.perf_counter()
     parent = target.parent
     parent.mkdir(parents=True, exist_ok=True)
     was_missing = not target.exists()
-    if _recover_stale(target, sha1) and was_missing:
+    # A snapshot that went stale before the build even started must not label a new cache.
+    profile_input.assert_unchanged()
+    if _recover_stale(target, sha1, profile_input.sha256) and was_missing:
         return target
     temporary = Path(tempfile.mkdtemp(prefix=f".{sha1}.tmp-", dir=parent))
 
@@ -474,9 +517,14 @@ def _build_unlocked(
         for name in CACHE_FILES:
             with (temporary / name).open("rb") as handle:
                 os.fsync(handle.fileno())
+        # The extractors read the document once, at the top of the build. If it moved since, the
+        # artifacts below describe a reading that is no longer on disk: refuse instead of recording
+        # a digest they were not built from.
+        profile_input.assert_unchanged()
         manifest = {
             "format_version": CACHE_FORMAT_VERSION,
             "generator_sha256": _generator_fingerprint(),
+            "profile_document_sha256": profile_input.sha256,
             "map_index_sha256": _map_index_digest(),
             "sha1": sha1,
             "profile": profile.profile_id,
@@ -517,10 +565,13 @@ def build(
     selected = rom or os.environ.get(ROM_PATH_ENV)
     if not selected:
         raise RomDataError(f"ROM data cache is missing and {ROM_PATH_ENV} is not set")
-    rom_path, image, profile, sha1 = _validated_image(selected)
-    target = Path(destination).expanduser() if destination else cache_root() / sha1
-    with _cache_lock(target.parent, sha1):
-        return _build_unlocked(rom_path, image, profile, sha1, target)
+    def attempt(profile_input: ProfileInputSnapshot) -> Path:
+        rom_path, image, profile, sha1 = _validated_image(selected, profile_input)
+        target = Path(destination).expanduser() if destination else cache_root() / sha1
+        with _cache_lock(target.parent, sha1):
+            return _build_unlocked(rom_path, image, profile, sha1, target, profile_input)
+
+    return _bounded_profile_attempt(attempt)
 
 
 def ensure(rom: str | os.PathLike[str] | None = None) -> Path:
@@ -528,10 +579,13 @@ def ensure(rom: str | os.PathLike[str] | None = None) -> Path:
     selected = rom or os.environ.get(ROM_PATH_ENV)
     if not selected:
         raise RomDataError(f"ROM data cache is missing and {ROM_PATH_ENV} is not set")
-    rom_path, image, profile, sha1 = _validated_image(selected)
-    target = cache_root() / sha1
-    with _cache_lock(target.parent, sha1):
-        _recover_stale(target, sha1)
-        if _valid_cache(target, sha1):
-            return target
-        return _build_unlocked(rom_path, image, profile, sha1, target)
+    def attempt(profile_input: ProfileInputSnapshot) -> Path:
+        rom_path, image, profile, sha1 = _validated_image(selected, profile_input)
+        target = cache_root() / sha1
+        with _cache_lock(target.parent, sha1):
+            _recover_stale(target, sha1, profile_input.sha256)
+            if _valid_cache(target, sha1, profile_input.sha256):
+                return target
+            return _build_unlocked(rom_path, image, profile, sha1, target, profile_input)
+
+    return _bounded_profile_attempt(attempt)

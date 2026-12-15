@@ -1,6 +1,7 @@
 """Invented identities through the real setup/cache validators and admission factory."""
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 from test_local_setup import setup_inputs as setup_inputs
@@ -22,7 +23,9 @@ def identities(setup_inputs, monkeypatch):
     monkeypatch.setenv('POKEGENT_ROM_DATA_CACHE', str(cache))
     monkeypatch.setattr(identity, 'PRET_COMMIT', profile.commit)
     monkeypatch.setattr(identity, 'TREE_SHA256', profile.tree_sha256)
-    monkeypatch.setattr(identity, 'load_profiles', lambda: profile.profiles)
+    snapshot = SimpleNamespace(profiles=profile.profiles, sha256='invented-profile-document')
+    monkeypatch.setattr(identity, 'load_profile_input', lambda: snapshot)
+    monkeypatch.setattr(rom_cache, 'load_profile_input', lambda *args, **kwargs: snapshot)
     monkeypatch.setattr(rom_cache, '_generator_fingerprint', lambda: 'invented-generator')
     sha1 = hashlib.sha1(rom.read_bytes()).hexdigest()
     target = cache / sha1
@@ -31,7 +34,9 @@ def identities(setup_inputs, monkeypatch):
         (target / name).write_text('invented cache data')
     index_hash = rom_cache._map_index_digest()
     manifest = dict(sha1=sha1, format_version=rom_cache.CACHE_FORMAT_VERSION,
-                    generator_sha256='invented-generator', artifacts=list(rom_cache.CACHE_FILES),
+                    generator_sha256='invented-generator',
+                    profile_document_sha256='invented-profile-document',
+                    artifacts=list(rom_cache.CACHE_FILES),
                     sha256=rom_cache._artifact_digests(target), map_index_sha256=index_hash)
     (target / 'manifest.json').write_text(json.dumps(manifest))
     data = artifact()
@@ -128,8 +133,8 @@ def test_prebuilt_story_cannot_bypass_identity_with_flag_off(identities):
 def test_mid_admission_mutation_refuses_without_repair(identities, monkeypatch, change):
     identity, rom, out, _, source, _ = identities
     valid = rom_cache._valid_cache
-    def mutate(directory, sha1):
-        result = valid(directory, sha1)
+    def mutate(directory, sha1, profile_sha256):
+        result = valid(directory, sha1, profile_sha256)
         if change == 'index':
             (out / 'pret_map_groups.json').write_text('{}')
         elif change == 'setup':
