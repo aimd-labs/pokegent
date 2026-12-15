@@ -18,7 +18,8 @@ from pokegent.options.models import Legality
     (148, 4, 0, True, 1, True), (148, 4, 1, True, 0, True),
     (148, 4, 1, True, 1, False), (148, 4, 1, True, None, False),
     (57, 8, 0, False, 0, False), (70, 8, 0, False, 0, True),
-    (15, 8, 0, False, 0, False), (249, 8, 0, False, 0, False),
+    (15, 8, 0, False, 0, True), (15, 1, 0, True, 0, True),
+    (249, 8, 0, False, 0, False),
     (127, 8, 0, False, 0, False),
 ])
 def test_party_field_move_option_respects_readable_map(move, map_type, cave, escape,
@@ -39,8 +40,10 @@ def assert_option(move, state, unavailable, flags=None):
     entry = MenuEntry(stable_key=f"party_action:field_move:{move}", label="Field move")
     option = StartPartyBuilder()._option(ctx, "party.action", entry, None, None)
     assert option.legality == (Legality.UNAVAILABLE if unavailable else Legality.LEGAL)
-    # issue #491: Strength is unavailable with a boulder-routing reason, not "cant_use_here".
-    expected = "use_strength_beside_the_boulder" if move == 70 and unavailable else "cant_use_here"
+    # issue #491: target-dependent moves are unavailable with a route reason,
+    # not "cant_use_here" — the map is fine, the party surface is what cannot settle it.
+    route_reason = {70: "use_strength_beside_the_boulder", 15: "use_cut_beside_the_tree"}
+    expected = route_reason.get(move, "cant_use_here") if unavailable else None
     assert option.facts.get("reason") == (expected if unavailable else None)
     assert (option.executor_ref is None) is unavailable
 
