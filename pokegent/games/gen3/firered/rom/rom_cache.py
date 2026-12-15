@@ -20,7 +20,11 @@ from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
-from pokegent.games.gen3.firered.rom.rom_data import ROM_PATH_ENV, require_supported
+from pokegent.games.gen3.firered.rom.rom_data import (
+    ROM_PATH_ENV,
+    default_profiles_path,
+    require_supported,
+)
 
 CACHE_ENV = "POKEGENT_ROM_DATA_CACHE"
 CACHE_FORMAT_VERSION = 3
@@ -98,8 +102,12 @@ def cache_root() -> Path:
 
 _ROM_SHA1_CACHE: dict[tuple[str, int, int, int], str] = {}
 _MapIndexIdentity = tuple[str, int, int, int, int, int]
+_ProfilesIdentity = tuple[str, int, int, int, int, int]
 _CACHE_PATH_VALIDATION: dict[
-    tuple[str, str, int, int, str | None, _MapIndexIdentity | None], bool
+    tuple[
+        str, str, int, int, str | None, _MapIndexIdentity | None, str, _ProfilesIdentity
+    ],
+    bool,
 ] = {}
 
 
@@ -121,6 +129,26 @@ def _map_index_digest_for(identity: _MapIndexIdentity) -> str:
 def _map_index_digest() -> str | None:
     identity = _map_index_identity()
     return _map_index_digest_for(identity) if identity is not None else None
+
+
+def _profiles_identity() -> _ProfilesIdentity:
+    path = default_profiles_path()
+    stat = path.stat()
+    return (str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+
+
+@lru_cache(maxsize=8)
+def _profiles_digest_for(identity: _ProfilesIdentity) -> str:
+    return hashlib.sha256(Path(identity[0]).read_bytes()).hexdigest()
+
+
+def _profiles_digest() -> str:
+    """Hash the ROM profile file so address/layout corrections invalidate a decoded cache.
+
+    Unlike :func:`_generator_fingerprint`, which only scans shipped ``*.py`` sources, profile
+    metadata (addresses, sizes, struct layouts) lives in YAML and must be fingerprinted on its own.
+    """
+    return _profiles_digest_for(_profiles_identity())
 
 
 def _rom_sha1(path: str) -> str:
@@ -160,9 +188,14 @@ def existing_cache_path(rom: str | os.PathLike[str] | None = None) -> Path | Non
         index_digest = (
             _map_index_digest_for(index_identity) if index_identity is not None else None
         )
+        profiles_identity = _profiles_identity()
+        profiles_digest = _profiles_digest_for(profiles_identity)
     except OSError:
         return None
-    key = (str(target), sha1, stat.st_mtime_ns, stat.st_size, index_digest, index_identity)
+    key = (
+        str(target), sha1, stat.st_mtime_ns, stat.st_size, index_digest, index_identity,
+        profiles_digest, profiles_identity,
+    )
     valid = _CACHE_PATH_VALIDATION.get(key)
     if valid is None:
         valid = _valid_cache(target, sha1)
@@ -204,6 +237,9 @@ def _valid_cache(directory: Path, sha1: str) -> bool:
             return False
         if ('map_index_sha256' not in manifest
                 or manifest['map_index_sha256'] != _map_index_digest()):
+            return False
+        if ('profiles_sha256' not in manifest
+                or manifest['profiles_sha256'] != _profiles_digest()):
             return False
         if manifest.get("artifacts") != list(CACHE_FILES):
             return False
@@ -478,6 +514,7 @@ def _build_unlocked(
             "format_version": CACHE_FORMAT_VERSION,
             "generator_sha256": _generator_fingerprint(),
             "map_index_sha256": _map_index_digest(),
+            "profiles_sha256": _profiles_digest(),
             "sha1": sha1,
             "profile": profile.profile_id,
             "artifacts": list(CACHE_FILES),

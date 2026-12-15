@@ -4,7 +4,13 @@ import pytest
 from test_local_rom_knowledge import SHA, selection, species
 
 from pokegent.games.gen3.firered.knowledge import FireRedKnowledge
-from pokegent.games.gen3.firered.rom.rom_tables import EvolutionData, GameTables, TypeChart
+from pokegent.games.gen3.firered.rom.rom_data import default_profiles_path, load_profiles
+from pokegent.games.gen3.firered.rom.rom_tables import (
+    EvolutionData,
+    GameTables,
+    TypeChart,
+    rom_table_addresses,
+)
 from pokegent.games.plugin import PluginRefusal, RefusalCode
 
 ROW = (
@@ -96,6 +102,16 @@ def test_oversize_row_is_refused_not_truncated():
 def test_malformed_species_id_rejects(bad):
     with pytest.raises(ValueError):
         knowledge(evolutions=((), ROW)).evolutions(bad)
+
+
+def test_firered_rev0_evolution_table_address_is_not_shifted():
+    """gEvolutionTable[412][5] starts 0x18 past the configured base (issue #687); a wrong base
+    reads each species' tail into the next species' row instead of its own."""
+    profile = load_profiles(default_profiles_path()).get("firered-us-rev0")
+    address = rom_table_addresses(profile, names=("gEvolutionTable",))["gEvolutionTable"]
+    assert address == 0x08259754, (
+        f"gEvolutionTable configured at 0x{address:08X}, rows shifted by 3 slots"
+    )
 
 
 def test_evolution_query_requires_explicit_enable_and_matching_profile():
