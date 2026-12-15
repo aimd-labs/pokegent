@@ -79,8 +79,12 @@ pokegent run --rom "$FIRERED_ROM_PATH" --new-game --no-state-fallback \
 
 Use a free loopback port and an absent run directory. This selects no old state,
 provider or viewer. The `hold` objective has no automatic completion probe; the
-operator counts verified field actions and stops the run. The deadline also bounds
-decision waits. If a limit expires, record an incomplete attempt and preserve it.
+operator counts verified field actions and stops the run. The runner deadline is
+checked between iterations; it does not interrupt an indefinite agent choice wait.
+The caller must enforce a separate whole-attempt elapsed-time limit (for example,
+900 seconds, as in the accepted check below). On expiry, stop submitting choices,
+send one SIGTERM to the owned run and verify that it exits. If a limit expires or
+cleanup cannot be verified, record an incomplete attempt and preserve its evidence.
 
 ## Inspect each frame and verify the result
 
