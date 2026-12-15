@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 
 from pokegent.capture_evidence import MATCH, UNAVAILABLE, Evidence, bind_evidence, capture_pair
 from pokegent.dashboard.stream.frames import FrameHub
+from pokegent.options.compact import legend_for, served_compact
 from pokegent.options.diagnostics import served_diagnostics
 from pokegent.options.models import (
     OBJECTIVE_RELATION_NOT_SERVING,
@@ -41,6 +42,12 @@ FILTERED_REASONS = frozenset(
 NO_EFFECT_HIDDEN_PREFIX = "hidden: repeated with no effect "
 BLOCKED_DIALOG_PREFIX = "blocked by the same dialog "
 _SERVED_DIAGNOSTICS_KEY = "_served_diagnostics"
+#: Private opt-in projection of the served options (`detail=compact`); never part of the default.
+_SERVED_COMPACT_KEY = "_served_compact"
+#: `/frame?detail=` values. `full` is the default and keeps the payload byte-identical.
+DETAIL_FULL = "full"
+DETAIL_COMPACT = "compact"
+DETAIL_VALUES = (DETAIL_FULL, DETAIL_COMPACT)
 #: Private, never-served identity used to bind optional image evidence to one decision (#619).
 _CAPTURE_IDENTITY_KEY = "_capture_identity"
 #: A consumer may attach an already bound image to this pending frame.
@@ -181,6 +188,31 @@ def _json_bytes(value: Any) -> bytes:
     # Keep the response encoding used before the planning API: in particular, json.dumps's
     # ensure_ascii=True default and its default separators are part of existing clients' output.
     return (json.dumps(value, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _serve_compact(result: dict[str, Any], compact: Mapping[str, Any]) -> None:
+    """Replace a served frame's criterion prose with its compact rows, in place.
+
+    Option ids are copied verbatim so ``/choose`` keeps reading the same identity, and the
+    ``filtered_reason`` of an extended row is carried over from the full row it replaces. The
+    legend is rebuilt from the rows this response actually serves.
+    """
+    rows = [dict(item) for item in compact.get("options", ())]
+    reasons = {
+        str(item.get("id")): item.get("filtered_reason")
+        for item in result.get("all_options") or ()
+        if isinstance(item, Mapping)
+    }
+    result["options"] = rows
+    all_rows: list[dict[str, Any]] = []
+    if "all_options" in result:
+        all_rows = [
+            {**dict(item), "filtered_reason": reasons.get(str(item.get("id")))}
+            for item in compact.get("all_options", ())
+        ]
+        result["all_options"] = all_rows
+    result["legend"] = legend_for([*rows, *all_rows])
+    result["detail"] = DETAIL_COMPACT
 
 
 _DROP_FIELD = object()
@@ -432,6 +464,7 @@ class ExternalDecider:
                 if parsed.path == "/frame":
                     query = parse_qs(parsed.query)
                     raw_wait = query.get("wait", [None])[0]
+                    raw_detail = query.get("detail", [DETAIL_FULL])[0]
                     try:
                         wait = None if raw_wait is None else float(raw_wait)
                     except (TypeError, ValueError):
@@ -440,10 +473,14 @@ class ExternalDecider:
                     if wait is not None and not 0 <= wait <= 30:
                         self._send(400, {"error": "wait must be a number between 0 and 30"})
                         return
+                    if raw_detail not in DETAIL_VALUES:
+                        self._send(400, {"error": "detail must be 'full' or 'compact'"})
+                        return
                     self._send(
                         *owner.frame_response(
                             all_options=query.get("all") == ["1"],
                             diagnostics=query.get("diagnostics") == ["1"],
+                            detail=raw_detail,
                             wait_timeout=wait,
                         )
                     )
@@ -593,6 +630,7 @@ class ExternalDecider:
                 "options": options,
                 "feedback": self._feedback,
                 _SERVED_DIAGNOSTICS_KEY: served_diagnostics(frame),
+                _SERVED_COMPACT_KEY: served_compact(frame),
                 # Private identity for the optional bound-capture endpoint (#619): never part of
                 # the served frame and never of the provider payload.
                 _CAPTURE_IDENTITY_KEY: dict(self._capture_identity),
@@ -761,6 +799,7 @@ class ExternalDecider:
                             for option_id, criterion in updated_payload["criteria"].items()
                         ]
                         self._frame[_SERVED_DIAGNOSTICS_KEY] = served_diagnostics(frame)
+                        self._frame[_SERVED_COMPACT_KEY] = served_compact(frame)
                         if updated_all_options is None:
                             self._frame.pop("all_options", None)
                         else:
@@ -1026,9 +1065,15 @@ class ExternalDecider:
         *,
         all_options: bool = False,
         diagnostics: bool = False,
+        detail: str = DETAIL_FULL,
         wait_timeout: float | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        """Return the current frame, long-polling across perception transitions."""
+        """Return the current frame, long-polling across perception transitions.
+
+        ``detail="compact"`` replaces the per-option criterion prose with
+        ``{id, label, cost_steps, flags}`` plus one legend line per flag used; option ids are
+        unchanged, so `/choose` reads exactly the same ids. The default stays byte-identical.
+        """
         with self._condition:
             timeout = self.frame_wait_timeout if wait_timeout is None else wait_timeout
             deadline = time.monotonic() + timeout
@@ -1040,12 +1085,15 @@ class ExternalDecider:
             if self._frame is not None:
                 result = dict(self._frame)
                 diagnostic_rows = result.pop(_SERVED_DIAGNOSTICS_KEY, None)
+                compact_rows = result.pop(_SERVED_COMPACT_KEY, None)
                 if not all_options:
                     result.pop("all_options", None)
                 else:
                     result.setdefault("all_options", [])
                 if diagnostics:
                     result["diagnostics"] = diagnostic_rows or {"total": 0, "items": []}
+                if detail == DETAIL_COMPACT:
+                    _serve_compact(result, compact_rows or {})
                 status_result = (200, result)
             else:
                 status = self._status
