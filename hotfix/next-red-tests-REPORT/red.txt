@@ -1,0 +1,35 @@
+F.F..                                                                    [100%]
+=================================== FAILURES ===================================
+___________ test_truncated_frontier_still_offers_a_door_forward_step ___________
+
+    def test_truncated_frontier_still_offers_a_door_forward_step():
+        """A truncated frontier frame with a Dotted Hole objective must not drop every forward
+        option toward the closed Cut door: at least one cut/walk-toward-door step is offered."""
+        draft = _build_frame()
+        doors = [
+            o for o in draft.options
+            if o.id.startswith("cut_door:") or o.facts.get("walk_toward_door")
+        ]
+>       assert doors, [o.id for o in draft.options]
+E       AssertionError: ['tile:20:39', 'tile:38:30', 'tile:0:30', 'tile:20:0', 'warp:3:61:0']
+E       assert []
+
+tests/test_ruin_valley_door_target_step_hotfix.py:94: AssertionError
+_________ test_item_ball_key_item_pickup_carries_approach_coordinates __________
+
+    def test_item_ball_key_item_pickup_carries_approach_coordinates() -> None:
+        source = _source(kind="item_ball", x=29, y=11)
+        target = _resolve("collect", ResolvedTarget(item=RUBY),
+                          collect_sources=lambda snapshot, item: (source,))
+        assert target is not None
+>       assert (target.x, target.y) == (source.x, source.y)
+E       assert (None, None) == (29, 11)
+E         
+E         At index 0 diff: None != 29
+E         Use -v to get more diff
+
+tests/test_ruby_surfacing_pickup_surface.py:54: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_ruin_valley_door_target_step_hotfix.py::test_truncated_frontier_still_offers_a_door_forward_step
+FAILED tests/test_ruby_surfacing_pickup_surface.py::test_item_ball_key_item_pickup_carries_approach_coordinates
+2 failed, 3 passed in 1.25s

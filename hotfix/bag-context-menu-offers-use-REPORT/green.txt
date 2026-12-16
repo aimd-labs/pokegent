@@ -1,0 +1,9 @@
+$ .venv/bin/ruff check .
+All checks passed!
+
+$ PYTHONPATH=. .venv/bin/python -m pytest tests/test_battle_bag_context_menu.py tests/test_catch_macro_throw_ball.py tests/test_catch_options.py -q
+........                                                                 [100%]
+8 passed in 1.17s
+
+$ .venv/bin/python -m compileall -q pokegent addons tools tests
+(exit 0)

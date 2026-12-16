@@ -21,7 +21,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
@@ -102,11 +102,28 @@ class EventType(str, Enum):
     BATTLE_CAUGHT = "battle.caught"
 
 
-def battle_raw_details(block: BattleBlock, snapshot_seq: int) -> dict[str, Any]:
+def battle_raw_details(
+    block: BattleBlock, snapshot_seq: int, bag: Sequence[Any] | None = None
+) -> dict[str, Any]:
     """Compact operator-only RAM diagnostics. Never pass this into model-facing facts.
 
     Match the battle view's chooser/target selection. EnemyPartyInfo currently carries only
     counts, so foe_party_slot_hp is unavailable; do not substitute a battler's HP for party RAM.
+
+    Move identity is included because the option id only carries a slot index (``move:0``): without
+    ``moves`` (slot -> move_id) and ``last_move``/``chosen_move`` (``gLastMoves`` /
+    ``gChosenMoveByBattler``) a turn that dealt no damage cannot be attributed after the fact.
+
+    The acting battler's status words and the foe's types/Protect counter are included for the same
+    reason: move verification is commit-only, so a turn where the mon was asleep, paralysed,
+    flinched or confused, or where the foe was immune or protected, is otherwise indistinguishable
+    from a damage application bug.
+
+    ``bag`` (the snapshot's bag pockets) is included because whether a ball may be thrown depends on
+    the item's decoded pocket name and on the ROM item role, and neither is recoverable later: a
+    battle that offers no ``ball:`` option is otherwise indistinguishable from an empty poke_balls
+    pocket, a pocket misdecode, or a filtered-out option. Each entry is ``[item_id, quantity,
+    pocket]`` for every stack the bag holds.
     """
     chooser = block.decision_battler
     player = block.battler_at(chooser) if chooser is not None else None
@@ -115,18 +132,60 @@ def battle_raw_details(block: BattleBlock, snapshot_seq: int) -> dict[str, Any]:
     foe = block.battler_at(player.battler ^ 1) if player is not None else None
     if foe is None or foe.side != "opponent" or not foe.present:
         foe = next(iter(block.opponent_battlers), None)
-    return {
-        "foe": {
+    foe_raw = (
+        {
             key: getattr(foe, key)
-            for key in ("battler", "species", "hp", "max_hp", "level", "status1")
-        } if foe is not None else None,
+            for key in (
+                "battler", "species", "hp", "max_hp", "level", "status1", "status2",
+                "type1", "type2", "last_move", "chosen_move",
+            )
+        }
+        | {"protect_uses": foe.disable.protect_uses}
+        if foe is not None
+        else None
+    )
+    return {
+        "foe": foe_raw,
         "player_active": {
-            key: getattr(player, key) for key in ("battler", "hp", "max_hp")
+            "battler": player.battler,
+            "hp": player.hp,
+            "max_hp": player.max_hp,
+            "species": player.species,
+            "status1": player.status1,
+            "status2": player.status2,
+            "moves": [[m.slot, m.move_id, m.pp] for m in player.moves if m.move_id],
+            "last_move": player.last_move,
+            "chosen_move": player.chosen_move,
         } if player is not None else None,
         "battle_type_flags": block.type_flags,
         "kind": block.kind,
+        "bag": _bag_raw(bag),
+        "bag_pockets": _bag_pockets(bag),
         "snapshot_seq": snapshot_seq,
     }
+
+
+def _bag_pockets(bag: Sequence[Any] | None) -> list[str]:
+    """Pocket names the bag decodes to, so an empty ``bag`` is not confused with a missing bag."""
+    if bag is None:
+        return []
+    return sorted({str(name) for name in (getattr(p, "pocket", None) for p in bag) if name})
+
+
+def _bag_raw(bag: Sequence[Any] | None) -> list[list[Any]]:
+    """``[item_id, quantity, pocket]`` per non-empty stack, so a missing ball is explainable."""
+    if not bag:
+        return []
+    rows: list[list[Any]] = []
+    for pocket in bag:
+        name = getattr(pocket, "pocket", None)
+        for item in getattr(pocket, "items", ()) or ():
+            quantity = getattr(item, "quantity", 0) or 0
+            item_id = getattr(item, "item_id", 0) or 0
+            if quantity > 0 and item_id > 0:
+                rows.append([item_id, quantity, name])
+    rows.sort(key=lambda row: (row[0], str(row[2])))
+    return rows
 
 
 class EventEnvelope(BaseModel):
