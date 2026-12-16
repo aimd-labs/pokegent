@@ -139,11 +139,48 @@ def test_rod_option_targets_the_dedicated_fishing_executor():
 def test_cast_is_only_observed_on_the_task_fact_not_on_a_dialog_scene():
     from pokegent.actions.field import fishing
 
-    assert fishing.cast_started(_obs("scene.unknown", prevent_step=True))
-    assert not fishing.cast_started(_obs("field.free", prevent_step=False))
-    assert not fishing.cast_started(_obs("dialog.advance", prevent_step=False))
+    rod = _tasks("Task_Fishing")
+    assert fishing.cast_started(_obs("scene.unknown", prevent_step=True, tasks=rod))
+    assert not fishing.cast_started(_obs("field.free", prevent_step=False, tasks=rod))
+    assert not fishing.cast_started(_obs("dialog.advance", prevent_step=False, tasks=rod))
     # Missing/unreadable prevent_step is never a cast.
-    assert not fishing.cast_started(_obs("scene.unknown", prevent_step=None))
+    assert not fishing.cast_started(
+        _obs("scene.unknown", prevent_step=None, tasks=_tasks("Task_Fishing"))
+    )
+
+
+def test_a_foreign_lock_is_not_a_fishing_cast():
+    """prevent_step is shared: only a live Task_Fishing makes the flag mean a cast."""
+    from pokegent.actions.field import fishing
+
+    # The rod task is the owner. Anything else holding the flag is a different field lock.
+    assert not fishing.cast_started(
+        _obs("scene.unknown", prevent_step=True, tasks=_tasks("Task_MessageWait"))
+    )
+    assert not fishing.cast_started(
+        _obs("scene.unknown", prevent_step=True, tasks=_tasks("Task_UseItem_Normal"))
+    )
+    assert not fishing.cast_started(_obs("scene.unknown", prevent_step=True, tasks=_tasks()))
+    # An unreadable task list is not positive evidence either: no cast, no acknowledgment.
+    assert not fishing.cast_started(
+        _obs("scene.unknown", prevent_step=True, tasks=UNREADABLE_TASKS)
+    )
+    assert fishing.cast_started(
+        _obs("scene.unknown", prevent_step=True, tasks=_tasks("Task_Fishing"))
+    )
+
+
+def test_a_foreign_lock_never_passes_the_drive_cast_gate():
+    from pokegent.actions.field import fishing
+
+    gen = fishing.drive(
+        _obs("field.free", prevent_step=True, tasks=_tasks("Task_MessageWait"))
+    )
+    step = next(gen)
+    assert isinstance(step, WaitUntil)
+    assert step.max_frames == fishing.CAST_FRAMES
+    assert step.predicate is fishing.cast_started
+    gen.close()
 
 
 def test_unreadable_prevent_step_never_passes_the_cast_gate():
@@ -162,7 +199,7 @@ def test_flow_sends_no_input_when_battle_starts_without_a_button_wait():
     steps = []
     gen = fishing.drive(_obs("scene.unknown", prevent_step=False))
     steps.append(next(gen))
-    steps.append(gen.send(_obs("scene.unknown", prevent_step=True)))
+    steps.append(gen.send(_obs("scene.unknown", prevent_step=True, tasks=_tasks("Task_Fishing"))))
     assert steps[-1].max_frames == fishing.TERMINAL_FRAMES
     with pytest.raises(StopIteration) as stop:
         gen.send(_obs("battle.entering", prevent_step=False))
@@ -224,6 +261,22 @@ def test_verifier_rejects_an_unrelated_free_snapshot():
     )
 
 
+def _task(name="Task_Fishing", slot=3):
+    return SimpleNamespace(slot=slot, func=SimpleNamespace(name=name, ptr=0x08000001), data=())
+
+
+def _tasks(*names):
+    return SimpleNamespace(
+        valid=True,
+        active=tuple(_task(name, slot=slot) for slot, name in enumerate(names)),
+        signatures=tuple(sorted(names)),
+        count=len(names),
+    )
+
+
+UNREADABLE_TASKS = SimpleNamespace(valid=False, active=(), signatures=(), count=None)
+
+
 def _obs(
     scene="field.free",
     *,
@@ -231,6 +284,7 @@ def _obs(
     controls_locked=False,
     text_waiting=False,
     frame=100,
+    tasks=None,
 ):
     ui = SimpleNamespace(
         valid=True,
@@ -238,6 +292,7 @@ def _obs(
         field=SimpleNamespace(valid=True, prevent_step=prevent_step, fade_active=False),
         text=SimpleNamespace(valid=True, any_active=text_waiting, waiting_for_button=text_waiting),
         script=SimpleNamespace(valid=True, controls_locked=controls_locked),
+        tasks=_tasks() if tasks is None else tasks,
     )
     return SimpleNamespace(
         scene=SimpleNamespace(scene_id=scene, busy=False),
