@@ -33,6 +33,7 @@ class ExpectedState(_Frozen):
 
     kind: Literal[
         "menu_closed",
+        "menu_closed_member",
         "menu_open_cursor",
         "item_count_changed",
         "party_move_set_changed",
@@ -56,6 +57,8 @@ class ExpectedState(_Frozen):
     def _required_identity(self) -> ExpectedState:
         if self.kind == "menu_open_cursor" and self.stable_key is None:
             raise ValueError("menu_open_cursor requires stable_key")
+        if self.kind == "menu_closed_member" and self.personality is None:
+            raise ValueError("menu_closed_member requires personality")
         if self.kind == "item_count_changed" and self.item_id is None:
             raise ValueError("item_count_changed requires item_id")
         if self.kind == "held_item_changed" and self.personality is None:

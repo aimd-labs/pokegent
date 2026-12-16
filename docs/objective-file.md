@@ -92,7 +92,7 @@ route assist or story successor is supplied by this feature.
 | `collect` | exactly one of `item` or gift-Pokémon `species`, optional `map` and `quantity` | item quantity, or Pokédex ownership for a gift species |
 | `shop` | required `item`, optional `map` and `quantity` | item quantity |
 | `heal` | optional `map` | every non-egg party member has full HP, no major status, and every known move at max PP (ROM base PP plus PP Ups) |
-| `dex` | exactly one of `species` or caught `count`, optional `map` | dex ownership or count |
+| `dex` | exactly one of National Dex `species` (1..386) or caught `count`, optional `map` | dex ownership or count |
 | `train` | optional `map` | none; provide `party_level` and/or `party_healthy` |
 | `hold` | none | none |
 | `team-prep` | none | none; provide a `party_species` probe |
@@ -129,17 +129,18 @@ prove success, and success is never taken from model text.
 | `var` | `var` 0x4000..0x40FF, `value` | event variable equals value |
 | `var_at_least` | same fields and bounds as `var` | readable event variable is at least value |
 | `any_of` | `children`: 1..8 leaf probes | at least one child is true; nested groups are rejected |
+| `event` | `event` stable id, `proof` one saved-state probe | the named event's own proof is true |
 | `badge` | `badge` 1..8 | corresponding badge flag is set |
 | `trainer_defeated` | `trainer_id` | trainer flag `0x500 + trainer_id` is set |
 | `party_healthy` | optional `min_fraction` | every party member has positive HP and the requested fraction (HP only) |
 | `party_level` | `min_level` 1..100 | every party member reaches that level |
 | `mon_level` | exactly one of `personality` (0..0xFFFFFFFF) or `slot` (0..5), plus `min_level` 1..100 | the identified live party member reaches that level; an absent member is unknown/not satisfied |
-| `party_species` | `species` 1..151 | party contains that species |
+| `party_species` | ROM `species` 1..411 | party contains that species |
 | `party_knows_move` | `move_id` 1..354 | a party member knows that move |
 | `game_clear` | none | game-clear flag is set |
 | `item` | `item` 1..374, optional `min` or `min_quantity` | bag quantity, summed across pockets |
 | `money_at_least` | `amount` 0..999999 | player money reaches amount |
-| `dex_owned` | `species` 1..151 | species is marked caught |
+| `dex_owned` | National Dex `species` 1..386 | species is marked caught |
 | `dex_count` | `min` 0..151 | caught count reaches min |
 
 The outer `success_probes` list remains a conjunction. For a consumable item with persistent
@@ -148,7 +149,8 @@ proof, use `{"kind":"any_of","children":[{"kind":"item","item":17},
 variable table supplies implicit zero; an absent table is unknown. Script effects may mark an
 interaction as serving either new probe, but only fresh usable RAM can prove completion.
 RAM-only hold groups wait exactly like existing flag/var holds; groups containing other leaves
-remain actionable. Existing probe and objective JSON gains no fields or defaults.
+remain actionable. Existing probe JSON keeps its fields; this version only adds the explicit
+`event` wrapper described below.
 
 For example, this delegates training a specific live party member without adding a strategy:
 
@@ -169,6 +171,76 @@ the same probes and commits completion only at a fresh usable safe boundary.
 `unknown_map`, `missing_target`, `unreachable_target_type`, `unknown_warp`, `unknown_npc`,
 `out_of_bounds`, `bad_probe`, `expired`, and `stale_revision`. Removed Phase 3 fields produce
 `schema_invalid`, with the model error naming the removed field.
+
+### Event completion is an explicit predicate
+
+A `reach` objective whose `objective_id` claims a story event (`clear`, `cleared`, `scene`,
+`defeat`, `defeated`, `beat`, `rescue`, `rescued`, `done`) must carry a typed `event` probe. The
+probe names the event and gives exactly one saved-state `proof`: `flag`, `var`, `var_at_least`,
+`badge`, `trainer_defeated` or `game_clear`. `map_arrival`, party shape, bag contents and money
+are not event proof. A bare flag, var or badge is not event proof either, even if it is already
+set and sounds related.
+
+The event id and its proof are not free-form. The game adapter exposes a contract of recognised
+event ids, each with the exact saved-state fact(s) that record it; validation rejects an unknown
+id and a proof that is not one of that event's facts. Adding an event requires a verified mapping
+in the adapter, not a caller-supplied flag. FireRed's contract currently covers the game-clear
+flag, the League defeats, badges and the post-game key flags.
+
+The outer `success_probes` list is a conjunction, so a top-level `event` probe is required by
+every successful frame. An `any_of` is an OR: every one of its children must itself contain the
+event predicate for the *same* event id, and each child's proof must match that event's contract.
+Adding an event probe to only one branch is rejected, because the arrival branch would otherwise
+complete while the event is false. Branches that name different events are also rejected, because
+success would then mean "one of two events" rather than the objective's event.
+
+```json
+{"kind":"event","event":"game_clear","proof":{"kind":"game_clear"}}
+```
+
+Rationale is prose, not completion evidence. An ordinary travel objective may say that we will
+clear a cave or avoid a defeat later without being treated as an event claim. A rationale that
+explicitly says "verified" still needs a saved-state fact in every success path. `talk`, `fight`
+and the other kinds already resolve completion from state probes.
+
+For example, this is rejected:
+
+```json
+{
+  "objective_id": "four_icefall_clear",
+  "revision": 1,
+  "kind": "reach",
+  "target": {"map": "IcefallCave1F"},
+  "success_probes": [{"kind": "map_arrival", "map": "IcefallCaveB1F"}],
+  "rationale": "Verified game state: the scene is DONE."
+}
+```
+
+Arriving on B1F proves only arrival. The corrected objective names a recognised event and uses
+its contracted proof (`game_clear` is the Hall of Fame flag; this example uses the named event
+rather than an unrelated Icefall fact):
+
+```json
+{
+  "objective_id": "game_clear",
+  "revision": 1,
+  "kind": "reach",
+  "target": {"map": "PokemonLeague_ChampionsRoom"},
+  "success_probes": [
+    {"kind": "event", "event": "game_clear", "proof": {"kind": "game_clear"}}
+  ],
+  "rationale": "Verified game state: the scene is DONE."
+}
+```
+
+This mixed group is also rejected: the arrival branch can succeed before the event proof:
+
+```json
+{"kind":"any_of","children":[
+  {"kind":"map_arrival","map":"PokemonLeague_ChampionsRoom"},
+  {"kind":"event","event":"game_clear","proof":{"kind":"game_clear"}}
+]}
+```
 
 In process, use compare-and-set:
 
@@ -367,21 +439,48 @@ and pending/rejected queues take precedence. Expiry does not prove completion or
 `hold` and `pause` retain their completed-objective behavior; fallback can also fill an initially
 empty store from a fresh usable safe frame. With fallback off, empty files remain goal-less.
 
-Fallback loads encounters only from the existing private ROM cache (supported ROM and local map
-data must already be supplied outside the checkout). It ranks unowned species with land encounters,
-using the fork's encounter-probability/current-map cost. It emits a `train` objective with a
-`dex_owned` RAM probe, not a story milestone or a guarantee that the encounter is reachable.
-No species-name or town table is shipped. Surf/fishing encounters are excluded in this slice.
+The fallback uses the private ROM cache. It ranks reachable acquisitions by a deterministic cost
+heuristic, combining route steps, encounter frequency and a per-method roll allowance. That score
+is a ranking heuristic, not a measured expected capture time: RNG outcomes stay unknown.
+Land, Surf, Rock Smash and each owned rod have separate encounter tables. Active Fly destinations,
+ferries and other route requirements come from the navigation graph and current RAM. National
+species enter the ranking when the National Dex flag and variable agree and the ROM maps the
+species to a National Dex number. A map whose header table has an unresolved live variant
+(such as an alternate encounter table selected from RAM) contributes no rows and is never
+guessed at.
 
-Known full-HP non-egg party RAM, Pokedex RAM and at least ten capture balls (item IDs 2, 3 or 4)
-are required. Capture eligibility retains the fork's HP-only check; it does not prove full PP or
-absence of status. The stronger public heal completion probe (HP, status and ROM-backed PP) is unchanged.
-The fork's heal/restock prerequisite intent is retained, but automatic destinations are not inferred:
-unresolved heal/restock, unknown facts, no remaining supported candidates, expired/rejected input,
-or rejected fallback proposals emit `runtime.paused` (`fallback_unavailable`) and SAFE_PAUSE (exit 1)
-at the safe boundary. Supply an explicit valid objective and resume. Missing/invalid private
-encounter data is a setup error (exit 4). Data generation, automatic shop/healing routes and complete
-story progression are outside this slice. Synthetic tests establish frame handoff, not a real run.
+A specific encounter produces a `dex` target with a map, tile, species and `encounter_method`.
+Supported methods are `land`, `water`, `rock_smash`, `old_rod`, `good_rod` and `super_rod`. The
+existing field executors check each action against live RAM. Evolution candidates use party levels,
+friendship that already meets the threshold, bag stones, Rare Candy, and affordable stones in
+reachable shops with ROM-backed stock. With a free party slot, a reachable Pokémon Center PC can
+supply a boxed Pokémon that can evolve using items already in the bag. Buying and withdrawing
+complete on their own RAM probes before the fallback considers the evolution. Captures and
+evolutions complete on the `dex_owned` probe.
+
+Capture candidates require a full-HP non-egg party and at least ten capture balls (item IDs 2, 3
+or 4). The HP and ball thresholds apply to captures. At a safe field boundary in continue mode,
+the fallback retires a target after twelve wild encounters, six targeted walking or casting
+attempts, one verified Rock Smash attempt, or 120 input actions, recomputes the ranking and keeps
+the retired target out of it. Retirement is scoped to the one acquisition that was exhausted: the
+`(route map key, species, encounter_method)` entry under the live capability signature (the field
+moves, Surf and rods the ranking can see), held by this session's fallback only. An exhausted land
+target therefore leaves the same species reachable by Surf, Rock Smash or a rod and on another
+route, and an evolution candidate is never hidden by a retired encounter. The entry expires on its
+own terms: a different route, method or capability signature makes it inactive again, and an
+explicit replan (a newer objective revision, an agent objective or a cleared file) rearms every
+entry. A retirement whose replacement did not reach the objective file -- rejected, superseded by
+another writer, or left uncommitted by an unexpected ranking or proposal failure -- is given back,
+so a failed rotation cannot silently narrow the ranking. A newer objective revision still wins.
+
+When nothing is left but retired entries, the session reports that explicitly
+(`no alternative left: every unowned species is a target this session retired`) instead of the
+generic no-candidate message: the run needs a replan, not more of the same ranking. That diagnosis
+is distinct from a transient or unknown failure, which is reported as unavailable facts.
+
+Unresolved prerequisites, unknown facts, exhausted candidates and rejected proposals can lead to
+SAFE_PAUSE (`fallback_unavailable`, exit 1). Missing or invalid private encounter data is a setup
+error (exit 4).
 
 ## 10. Opt-in authored story source (synthetic engine slice)
 

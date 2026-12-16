@@ -215,7 +215,9 @@ def _collision(
         if state.border_id(cx + vx, cy + vy) == -1:  # CanCameraMoveInDirection
             return "outside", None
     map_elevation = state.elevation(x, y)
-    if elevation != 0 and map_elevation not in (0, 15) and map_elevation != elevation:
+    # IsElevationMismatchAt (src/event_object_movement.c:8346-8351): a mover at elevation 0
+    # has no elevation mismatch (0 and 15 are the "no elevation"/wildcard levels).
+    if elevation not in (0, 15) and map_elevation not in (0, 15) and map_elevation != elevation:
         return "elevation", None
     blocker = _object_at(state, x, y, elevation, skip)
     if blocker is not None:

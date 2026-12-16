@@ -28,7 +28,14 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
-from pokegent.goals.dex_fallback import DexFallback, FallbackUnavailable
+from pokegent.games.gen3.firered.rom.wild import ROD_ITEMS
+from pokegent.goals.dex_fallback import (
+    MAX_FIELD_ROLLS,
+    MAX_TARGET_ACTIONS,
+    MAX_WILD_ATTEMPTS,
+    DexFallback,
+    FallbackUnavailable,
+)
 from pokegent.goals.models import Objective, probe_leaves
 from pokegent.goals.store import ObjectiveStore, Proposal, StoreWarning
 from pokegent.goals.story import StoryComplete, StoryFallback
@@ -129,6 +136,50 @@ class _Held:
     revision: int = 0
 
 
+@dataclass
+class _DexAttempts:
+    actions: int = 0
+    encounters: int = 0
+    rolls: int = 0
+    rock_used: bool = False
+    in_battle: bool = False
+
+    @property
+    def exhausted(self) -> bool:
+        return (
+            self.actions >= MAX_TARGET_ACTIONS or self.encounters >= MAX_WILD_ATTEMPTS
+            or self.rolls >= MAX_FIELD_ROLLS or self.rock_used
+        )
+
+
+def _retired_target(fallback, objective: Objective | None, capability: frozenset[str]):
+    """Retire the exhausted ``dex_<species>`` target and return ``(fallback, entry)`` to undo it.
+
+    The exclusion belongs to the one acquisition it replaces, not to the whole species: retiring
+    only the ``(route map key, species, encounter_method)`` acquisition under the live capability
+    signature leaves the same species reachable through another method (a rod on water, Surf,
+    Rock Smash) and another route. ``None`` means this session's fallback does not own such a
+    ledger, or the objective is not a dex target it can name.
+    """
+    if objective is None or not hasattr(fallback, "retire"):
+        return None
+    species = objective.objective_id.removeprefix("dex_")
+    if not species.isascii() or not species.isdecimal():
+        return None
+    target = objective.target
+    method = target.encounter_method
+    route = None
+    if target.map is not None:
+        from pokegent.goals.validate import resolve_map
+
+        try:
+            route = resolve_map(target.map)
+        except Exception:
+            route = None
+    fallback.retire(route, int(species), method, capability)
+    return fallback, (route, int(species), method, capability)
+
+
 class ObjectiveSession:
     """Store + tracker + script behind one per-iteration goal. Never raises, never blocks."""
 
@@ -154,6 +205,8 @@ class ObjectiveSession:
         self.script = script
         self.fallback = fallback
         self.fallback_error: str | None = None
+        self._dex_attempts = _DexAttempts()
+        self._last_snapshot: StateSnapshot | None = None
         self._story_complete_revision: int | None = None
         self._review_pending: tuple[str, int] | None = None
         self._reviews_requested = 0
@@ -256,6 +309,15 @@ class ObjectiveSession:
             return []
         events = self.tracker.set_objective(resolved)
         self._held = _Held(resolved, new_rev)
+        self._dex_attempts = _DexAttempts()
+        if isinstance(self.fallback, DexFallback) and not (
+            resolved is not None and resolved.objective.set_by == "fallback:dex"
+        ):
+            # An external replan (a new objective revision, an agent objective, or a cleared
+            # file) rearms every retired acquisition, so the next ranking can consider them all
+            # again. The session's own fallback rotation keeps its retirement: that ledger is
+            # what stops the same acquisition from returning.
+            self.fallback.rearm()
         self._review_pending = None
         self._hold_waiting_reason = None
         if new_rev:
@@ -287,12 +349,62 @@ class ObjectiveSession:
 
     # -- after a perception --------------------------------------------------------------
 
+    def record_dex_action(self, frame, option, result) -> None:
+        obj = self.objective
+        if (
+            not isinstance(self.fallback, DexFallback) or obj is None
+            or obj.set_by != "fallback:dex" or obj.revision != frame.goal_revision
+            or obj.objective_id != frame.goal_id or not result.inputs_applied
+        ):
+            return
+        self._dex_attempts.actions += 1
+        method = obj.target.encounter_method
+        if option is None:
+            return
+        if (
+            method in ROD_ITEMS and option.executor_ref == "field.fish"
+            and option.executor_args.get("item_id") == ROD_ITEMS[method]
+        ) or (method in {"land", "water"} and option.executor_ref == "field.walk_in_grass"
+              and option.facts.get("serves_goal") is True):
+            self._dex_attempts.rolls += 1
+        target = option.facts.get("target")
+        if (
+            method == "rock_smash" and isinstance(target, Mapping)
+            and target.get("role") == "rock_smash" and option.facts.get("serves_goal") is True
+            and result.verified_outcome is True
+        ):
+            self._dex_attempts.rock_used = True
+
+    def _exhausted_dex(self, snapshot: StateSnapshot) -> Objective | None:
+        obj = self.objective
+        if (
+            not isinstance(self.fallback, DexFallback) or obj is None
+            or obj.set_by != "fallback:dex"
+        ):
+            return None
+        attempts = self._dex_attempts
+        method = obj.target.encounter_method
+        if snapshot.usable and method in {"land", "water", "rock_smash"}:
+            battle = getattr(snapshot, "battle", None)
+            active = bool(battle and battle.active)
+            resolved = self._held.resolved
+            player = snapshot.player
+            if (active and not attempts.in_battle and battle.kind == "wild"
+                    and getattr(battle, "valid", True) and player is not None
+                    and resolved.target.map_key == (player.map_group, player.map_num)):
+                attempts.encounters += 1
+                if method == "rock_smash":
+                    attempts.rock_used = True
+            attempts.in_battle = active
+        return obj if attempts.exhausted and not self.tracker.done else None
+
     def observe(
         self, snapshot: StateSnapshot, *, safe_boundary: bool = False,
         clear_completed: bool = False,
     ) -> tuple[ProgressEvent, ...]:
         """Evaluate the objective's success probes on a fresh snapshot."""
         self._story_complete_revision = None
+        self._last_snapshot = snapshot
         try:
             events = self.tracker.update(snapshot)
         except Exception:  # a tracker bug must not stop the game; the file stays the truth
@@ -342,13 +454,22 @@ class ObjectiveSession:
                     current = self.store.current()
                     if current is not None and current.revision == objective.revision:
                         self.fallback_error = "completion not durable; fallback withheld"
+        exhausted = self._exhausted_dex(snapshot)
         if safe_boundary and snapshot.usable and self.fallback is not None:
-            events += self._fallback_after_observe(snapshot)
+            events += self._fallback_after_observe(
+                snapshot, replace_exhausted=exhausted if clear_completed else None,
+            )
         return events
 
-    def _fallback_after_observe(self, snapshot: StateSnapshot) -> tuple[ProgressEvent, ...]:
+    def _fallback_after_observe(
+        self, snapshot: StateSnapshot, *, replace_exhausted: Objective | None = None,
+    ) -> tuple[ProgressEvent, ...]:
         revision = self.store.revision()
-        if self.store.current() is not None:
+        current = self.store.current()
+        if replace_exhausted is None:
+            if current is not None:
+                return ()
+        elif current != replace_exhausted or current.revision != revision:
             return ()
         script = self.script
         if script is not None and (script.stopped or
@@ -358,21 +479,53 @@ class ObjectiveSession:
         if self._rejection or self.store.expired():
             self.fallback_error = "objective rejected or expired; supply an explicit objective"
             return ()
+        retired = _retired_target(self.fallback, replace_exhausted, self._dex_capability_snapshot())
+        if replace_exhausted is not None and retired is None:
+            return ()
         try:
             proposal = self.fallback.from_snapshot(snapshot)
             result = self.store.propose({**proposal, "revision": revision + 1},
                                         expected_revision=revision)
             if not result.accepted:
-                self.fallback_error = "fallback proposal rejected; supply an explicit objective"
+                if retired is not None:
+                    # The ranking was run against a retirement that never reached the file: a
+                    # rejected or superseded proposal must not keep hiding that target.
+                    retired[0].release(*retired[1])
+                if self.store.revision() == revision:
+                    self.fallback_error = "fallback proposal rejected; supply an explicit objective"
+                return ()
             return self.refresh().events
         except StoryComplete:
             self.fallback_error = None
             self._story_complete_revision = revision
         except FallbackUnavailable as exc:
+            if retired is not None:
+                # The rotation never committed (the ranking named no candidate), so the tentative
+                # retirement is given back: an uncommitted rotation must not hide future
+                # candidates. The diagnosis below distinguishes genuine exhaustion.
+                retired[0].release(*retired[1])
             self.fallback_error = str(exc)
         except Exception:
+            if retired is not None:
+                # An unexpected ranking/propose failure left no replacement committed either.
+                retired[0].release(*retired[1])
             self.fallback_error = "fallback facts unavailable; supply an explicit objective"
         return ()
+
+    def _dex_capability_snapshot(self) -> frozenset[str]:
+        """The live encounter capabilities the ranking keys a retirement by (rods, Surf, moves)."""
+        from pokegent.navigation.capabilities import from_snapshot
+
+        snapshot = self._last_snapshot
+        if snapshot is None or not getattr(snapshot, "usable", False):
+            return frozenset()
+        try:
+            caps = from_snapshot(snapshot)
+        except Exception:
+            return frozenset()
+        return frozenset(caps.capabilities) | frozenset(
+            rod for rod, item in ROD_ITEMS.items() if item in caps.items
+        )
 
     def story_complete_if_current(self) -> bool:
         """Recheck the observed empty-store revision after callbacks, before terminal pause."""
