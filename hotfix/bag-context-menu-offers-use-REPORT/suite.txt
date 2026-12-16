@@ -1,0 +1,231 @@
+........................................................................ [  1%]
+........................................................................ [  2%]
+........................................................................ [  3%]
+........................................................................ [  4%]
+..............ss........................................................ [  6%]
+........................................................................ [  7%]
+........................................................................ [  8%]
+........................................................................ [  9%]
+........................................................................ [ 10%]
+........................................................................ [ 12%]
+........................................................................ [ 13%]
+........................................................................ [ 14%]
+........................................................................ [ 15%]
+........................................................................ [ 16%]
+........................................................................ [ 18%]
+...ss................................................................... [ 19%]
+........................................................................ [ 20%]
+........................s............................................... [ 21%]
+........................................................................ [ 22%]
+........................................................................ [ 24%]
+........................................................................ [ 25%]
+........................................................................ [ 26%]
+........................................................................ [ 27%]
+........................................................................ [ 28%]
+........................................................................ [ 30%]
+........................................................................ [ 31%]
+........................................................................ [ 32%]
+........................................................................ [ 33%]
+........................................................................ [ 34%]
+........................................................................ [ 36%]
+........................................................................ [ 37%]
+........................................................................ [ 38%]
+........................................................................ [ 39%]
+........................................................................ [ 40%]
+........................................................................ [ 42%]
+........................................................................ [ 43%]
+........................................................................ [ 44%]
+........................................................................ [ 45%]
+........................................................................ [ 46%]
+........................................................................ [ 48%]
+........................................................................ [ 49%]
+........................................................................ [ 50%]
+................................................................... [ 51%]
+........................................................................ [ 52%]
+........................................................................ [ 54%]
+........................................................................ [ 55%]
+........................................................................ [ 56%]
+........................................................................ [ 57%]
+........................................................................ [ 58%]
+........................................................................ [ 60%]
+........................................................................ [ 61%]
+........................................................................ [ 62%]
+........................................................................ [ 63%]
+........................................................................ [ 64%]
+........................................................................ [ 66%]
+........................................................................ [ 67%]
+........................................................................ [ 68%]
+........................................................................ [ 69%]
+........................................................................ [ 70%]
+........................................................................ [ 72%]
+........................................................................ [ 73%]
+.........s.............................................................. [ 74%]
+........................ssssssssssssssssssssssssssssssssssssssssssssss.. [ 75%]
+ssssssssssssssssssssssssssssssssssssssss................................ [ 76%]
+........................................................................ [ 78%]
+........................................................................ [ 79%]
+........................................................................ [ 80%]
+........................................................................ [ 81%]
+........................................................................ [ 82%]
+........................................................................ [ 84%]
+........................................................................ [ 85%]
+........................................................................ [ 86%]
+........................................................................ [ 87%]
+........................................................................ [ 88%]
+........................................................................ [ 90%]
+........................................................................ [ 91%]
+........................................................................ [ 92%]
+........................................................................ [ 93%]
+........................................................................ [ 94%]
+........................................s............................... [ 96%]
+........................................................................ [ 97%]
+........................................................................ [ 98%]
+..................................................................EEEE.. [ 99%]
+...............                                                          [100%]
+==================================== ERRORS ====================================
+_____ ERROR at setup of test_wheel_bundles_and_parses_reference_resources ______
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x79b9df525c50>, _basetemp=PosixP.../.hermes/profiles/pokejev-dev/cache/scratch/pytest-of-hermes/pytest-251'), _retention_count=3, _retention_policy='all')
+
+    @pytest.fixture(scope="module")
+    def built_wheel(tmp_path_factory) -> Path:
+        """The single shared first build; the paired build lives in the reproducibility test."""
+>       return _build_wheel(tmp_path_factory.mktemp("dist-first"), _clean_env())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_wheel_packages_references.py:72: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+dist = PosixPath('/home/hermes/.hermes/profiles/pokejev-dev/cache/scratch/pytest-of-hermes/pytest-251/dist-first0')
+env = {'SHELL': '/bin/bash', 'QT_ACCESSIBILITY': '1', 'PYTHONUNBUFFERED': '1', 'TERMINAL_DOCKER_FORWARD_ENV': '[]', ...}
+
+    def _build_wheel(dist: Path, env: dict) -> Path:
+        build = subprocess.run(
+            [sys.executable, "-m", "pip", "wheel", "--no-deps", "-w", str(dist), str(REPO)],
+            capture_output=True, text=True, cwd=str(REPO), env=env, timeout=_TIMEOUT,
+        )
+>       assert build.returncode == 0, (
+            "wheel build failed (required by issue #39 regression):\n"
+            f"stdout:\n{build.stdout[-900:]}\nstderr:\n{build.stderr[-900:]}"
+        )
+E       AssertionError: wheel build failed (required by issue #39 regression):
+E         stdout:
+E         
+E         stderr:
+E         /home/hermes/pokejev-private/pokegent-live/.venv/bin/python: No module named pip
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/pokejev-private/pokegent-live/.venv/bin/python', '-m', 'pip', 'wheel', '--no-deps..., returncode=1, stdout='', stderr='/home/hermes/pokejev-private/pokegent-live/.venv/bin/python: No module named pip\n').returncode
+
+tests/test_wheel_packages_references.py:60: AssertionError
+________ ERROR at setup of test_wheel_without_references_fails_isolated ________
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x79b9df525c50>, _basetemp=PosixP.../.hermes/profiles/pokejev-dev/cache/scratch/pytest-of-hermes/pytest-251'), _retention_count=3, _retention_policy='all')
+
+    @pytest.fixture(scope="module")
+    def built_wheel(tmp_path_factory) -> Path:
+        """The single shared first build; the paired build lives in the reproducibility test."""
+>       return _build_wheel(tmp_path_factory.mktemp("dist-first"), _clean_env())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_wheel_packages_references.py:72: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+dist = PosixPath('/home/hermes/.hermes/profiles/pokejev-dev/cache/scratch/pytest-of-hermes/pytest-251/dist-first0')
+env = {'SHELL': '/bin/bash', 'QT_ACCESSIBILITY': '1', 'PYTHONUNBUFFERED': '1', 'TERMINAL_DOCKER_FORWARD_ENV': '[]', ...}
+
+    def _build_wheel(dist: Path, env: dict) -> Path:
+        build = subprocess.run(
+            [sys.executable, "-m", "pip", "wheel", "--no-deps", "-w", str(dist), str(REPO)],
+            capture_output=True, text=True, cwd=str(REPO), env=env, timeout=_TIMEOUT,
+        )
+>       assert build.returncode == 0, (
+            "wheel build failed (required by issue #39 regression):\n"
+            f"stdout:\n{build.stdout[-900:]}\nstderr:\n{build.stderr[-900:]}"
+        )
+E       AssertionError: wheel build failed (required by issue #39 regression):
+E         stdout:
+E         
+E         stderr:
+E         /home/hermes/pokejev-private/pokegent-live/.venv/bin/python: No module named pip
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/pokejev-private/pokegent-live/.venv/bin/python', '-m', 'pip', 'wheel', '--no-deps..., returncode=1, stdout='', stderr='/home/hermes/pokejev-private/pokegent-live/.venv/bin/python: No module named pip\n').returncode
+
+tests/test_wheel_packages_references.py:60: AssertionError
+_________ ERROR at setup of test_wheel_build_is_reproducible_at_epoch __________
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x79b9df525c50>, _basetemp=PosixP.../.hermes/profiles/pokejev-dev/cache/scratch/pytest-of-hermes/pytest-251'), _retention_count=3, _retention_policy='all')
+
+    @pytest.fixture(scope="module")
+    def built_wheel(tmp_path_factory) -> Path:
+        """The single shared first build; the paired build lives in the reproducibility test."""
+>       return _build_wheel(tmp_path_factory.mktemp("dist-first"), _clean_env())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_wheel_packages_references.py:72: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+dist = PosixPath('/home/hermes/.hermes/profiles/pokejev-dev/cache/scratch/pytest-of-hermes/pytest-251/dist-first0')
+env = {'SHELL': '/bin/bash', 'QT_ACCESSIBILITY': '1', 'PYTHONUNBUFFERED': '1', 'TERMINAL_DOCKER_FORWARD_ENV': '[]', ...}
+
+    def _build_wheel(dist: Path, env: dict) -> Path:
+        build = subprocess.run(
+            [sys.executable, "-m", "pip", "wheel", "--no-deps", "-w", str(dist), str(REPO)],
+            capture_output=True, text=True, cwd=str(REPO), env=env, timeout=_TIMEOUT,
+        )
+>       assert build.returncode == 0, (
+            "wheel build failed (required by issue #39 regression):\n"
+            f"stdout:\n{build.stdout[-900:]}\nstderr:\n{build.stderr[-900:]}"
+        )
+E       AssertionError: wheel build failed (required by issue #39 regression):
+E         stdout:
+E         
+E         stderr:
+E         /home/hermes/pokejev-private/pokegent-live/.venv/bin/python: No module named pip
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/pokejev-private/pokegent-live/.venv/bin/python', '-m', 'pip', 'wheel', '--no-deps..., returncode=1, stdout='', stderr='/home/hermes/pokejev-private/pokegent-live/.venv/bin/python: No module named pip\n').returncode
+
+tests/test_wheel_packages_references.py:60: AssertionError
+___ ERROR at setup of test_source_member_comparison_rejects_one_byte_change ____
+
+tmp_path_factory = TempPathFactory(_given_basetemp=None, _trace=<pluggy._tracing.TagTracerSub object at 0x79b9df525c50>, _basetemp=PosixP.../.hermes/profiles/pokejev-dev/cache/scratch/pytest-of-hermes/pytest-251'), _retention_count=3, _retention_policy='all')
+
+    @pytest.fixture(scope="module")
+    def built_wheel(tmp_path_factory) -> Path:
+        """The single shared first build; the paired build lives in the reproducibility test."""
+>       return _build_wheel(tmp_path_factory.mktemp("dist-first"), _clean_env())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_wheel_packages_references.py:72: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+dist = PosixPath('/home/hermes/.hermes/profiles/pokejev-dev/cache/scratch/pytest-of-hermes/pytest-251/dist-first0')
+env = {'SHELL': '/bin/bash', 'QT_ACCESSIBILITY': '1', 'PYTHONUNBUFFERED': '1', 'TERMINAL_DOCKER_FORWARD_ENV': '[]', ...}
+
+    def _build_wheel(dist: Path, env: dict) -> Path:
+        build = subprocess.run(
+            [sys.executable, "-m", "pip", "wheel", "--no-deps", "-w", str(dist), str(REPO)],
+            capture_output=True, text=True, cwd=str(REPO), env=env, timeout=_TIMEOUT,
+        )
+>       assert build.returncode == 0, (
+            "wheel build failed (required by issue #39 regression):\n"
+            f"stdout:\n{build.stdout[-900:]}\nstderr:\n{build.stderr[-900:]}"
+        )
+E       AssertionError: wheel build failed (required by issue #39 regression):
+E         stdout:
+E         
+E         stderr:
+E         /home/hermes/pokejev-private/pokegent-live/.venv/bin/python: No module named pip
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['/home/hermes/pokejev-private/pokegent-live/.venv/bin/python', '-m', 'pip', 'wheel', '--no-deps..., returncode=1, stdout='', stderr='/home/hermes/pokejev-private/pokegent-live/.venv/bin/python: No module named pip\n').returncode
+
+tests/test_wheel_packages_references.py:60: AssertionError
+=========================== short test summary info ============================
+ERROR tests/test_wheel_packages_references.py::test_wheel_bundles_and_parses_reference_resources
+ERROR tests/test_wheel_packages_references.py::test_wheel_without_references_fails_isolated
+ERROR tests/test_wheel_packages_references.py::test_wheel_build_is_reproducible_at_epoch
+ERROR tests/test_wheel_packages_references.py::test_source_member_comparison_rejects_one_byte_change
+5889 passed, 93 skipped, 4 errors, 5 subtests passed in 463.23s (0:07:43)

@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter, deque
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 INEFFECTIVE_OPTION_LIMIT = 3
@@ -53,9 +53,15 @@ class ProgressMonitor:
         loop_signature_limit: int = 4,
         loop_min_cycles: int = 3,
         exit_cycle_guard: bool = False,
+        menu_decision_limit: int | None = None,
     ) -> None:
+        if menu_decision_limit is None:
+            # A menu screen changes neither position, party, bag nor flags, so its decisions
+            # can never retire the field budget honestly; give them their own, larger bound.
+            menu_decision_limit = decision_limit * 3
         for name, value in (
             ("decision_limit", decision_limit),
+            ("menu_decision_limit", menu_decision_limit),
             ("loop_window", loop_window),
             ("loop_distinct_limit", loop_distinct_limit),
             ("loop_signature_limit", loop_signature_limit),
@@ -64,9 +70,11 @@ class ProgressMonitor:
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise ValueError(f"{name} must be an integer >= 1")
         self.decision_limit = decision_limit
+        self.menu_decision_limit = menu_decision_limit
         self.last_progress_at = now
         self.last_progress_iteration = 0
         self.decisions_since_progress = 0
+        self.menu_decisions_since_progress = 0
         self._signature: str | None = None
         self._verified_before: str | None = None
         self.loop_window = loop_window
@@ -74,8 +82,8 @@ class ProgressMonitor:
         self.loop_signature_limit = loop_signature_limit
         self.loop_min_cycles = loop_min_cycles
         self._capacity = loop_window * loop_min_cycles
-        # Bounded (option_id, signature) pairs covering the FULL claimed interval.
-        self._window: list[tuple[str, str]] = []
+        # Bounded (option_id, signature, exact map) triples covering the FULL claimed interval.
+        self._window: list[tuple[str, str, tuple[int, int] | None]] = []
         if not isinstance(exit_cycle_guard, bool):
             raise ValueError("exit_cycle_guard must be a bool")
         self.exit_cycle_guard = exit_cycle_guard
@@ -83,7 +91,7 @@ class ProgressMonitor:
         self._cycle_window: deque[tuple[str, str, tuple[int, int]]] = deque(maxlen=9)
         self._cycle_map_key: tuple[int, int] | None = None
         #: #133: RAM-verified warp/edge hops in order, two copies of a 4-hop block.
-        self._hop_window: deque[tuple[str, str]] = deque(maxlen=8)
+        self._hop_window: deque[tuple[str, str, tuple[int, int] | None]] = deque(maxlen=8)
         self._hop_map_key: tuple[int, int] | None = None
         self._repeat_window: deque[str] = deque(maxlen=24)
         self._repeat_key: Any = None
@@ -175,13 +183,17 @@ class ProgressMonitor:
         option_id: str | None = None,
         cycle_verified: bool = False,
         repeat_eligible: bool = False,
+        menu: bool = False,
     ) -> None:
         if repeat_eligible and option_id:
             self._repeat_window.append(option_id)
-        self.decisions_since_progress += 1
+        if menu:
+            self.menu_decisions_since_progress += 1
+        else:
+            self.decisions_since_progress += 1
         self._verified_before = self._signature if verified else None
         if verified and option_id and self._signature is not None:
-            self._window.append((option_id, self._signature))
+            self._window.append((option_id, self._signature, self._hop_map_key))
             if len(self._window) > self._capacity:
                 del self._window[0]
         if self.exit_cycle_guard:
@@ -203,7 +215,7 @@ class ProgressMonitor:
                 and option_id.startswith(("warp:", "edge:"))
                 and self._signature is not None
                 and self._hop_map_key is not None):
-            self._hop_window.append((option_id, self._signature))
+            self._hop_window.append((option_id, self._signature, self._hop_map_key))
         else:
             self._hop_window.clear()
 
@@ -215,14 +227,16 @@ class ProgressMonitor:
         half = len(window) // 2
         first, second = window[:half], window[half:]
         if (first != second or self._signature != first[0][1]
-                or len({sig for _, sig in window}) < 2):
+                or len({sig for _, sig, _ in window}) < 2):
             return None
-        options = "/".join(sorted({oid for oid, _ in first}))
+        options = "/".join(sorted({oid for oid, _, _ in first}))
         return f"alternating_without_progress:hops={half},options={options}"
 
     def due_reason(self) -> str | None:
         if self.decisions_since_progress >= self.decision_limit:
             return f"decision_limit:{self.decisions_since_progress}"
+        if self.menu_decisions_since_progress >= self.menu_decision_limit:
+            return f"menu_limit:{self.menu_decisions_since_progress}"
         return self.loop_reason() or self.alternating_reason() or self.exit_cycle_reason()
 
     def exit_cycle_reason(self) -> str | None:
@@ -263,6 +277,10 @@ class ProgressMonitor:
             return None
         return "exit_cycle:entries=9,actions=3,maps=2"
 
+    def _loop_band(self) -> list[tuple[str, str, tuple[int, int] | None]]:
+        """The recent tail band that proves recurrence for the current loop verdict."""
+        return self._window[max(0, len(self._window) - self.loop_window):]
+
     def loop_reason(self) -> str | None:
         """``option_loop`` when the CURRENT tail is a closed loop of a few states/options.
 
@@ -289,33 +307,33 @@ class ProgressMonitor:
         """
         if len(self._window) != self._capacity:
             return None  # need the FULL claimed interval, not a tail
-        distinct_options = {opt for opt, _ in self._window}
+        distinct_options = {opt for opt, _, _ in self._window}
         if len(distinct_options) > self.loop_distinct_limit:
             return None
-        distinct_sigs = {sig for _, sig in self._window}
+        distinct_sigs = {sig for _, sig, _ in self._window}
 
         # Recurrence on the CURRENT tail: count genuine returns-after-leaving.
         # A return is a non-adjacent re-entry: sig[i] when i>0 differs from sig[i-1]
         # AND sig[i] was already present before position i in the tail.
-        band_start = max(0, len(self._window) - self.loop_window)
-        band = self._window[band_start:]
+        band = self._loop_band()
+        band_start = len(self._window) - len(band)
         tip_size = min(len(band), self.loop_signature_limit)
         tip = band[-tip_size:]
-        earlier_sigs = {sig for _, sig in self._window[:band_start]}
+        earlier_sigs = {sig for _, sig, _ in self._window[:band_start]}
         # With loop_min_cycles=1 the band IS the window, so there is no earlier interval.
         # Use the prefix before the tip as the "already visited" reference there; a window
         # with no prefix cannot prove escape and keeps the remaining gates unchanged.
-        reference_sigs = earlier_sigs or {sig for _, sig in band[:-tip_size]}
-        fresh_sigs = {sig for _, sig in band if sig not in reference_sigs}
+        reference_sigs = earlier_sigs or {sig for _, sig, _ in band[:-tip_size]}
+        fresh_sigs = {sig for _, sig, _ in band if sig not in reference_sigs}
         if len(fresh_sigs) > self.loop_signature_limit:
             return None  # the tail is still opening unseen states -> not a closed loop
-        if reference_sigs and any(sig not in reference_sigs for _, sig in tip):
+        if reference_sigs and any(sig not in reference_sigs for _, sig, _ in tip):
             # The newest decisions entered a state not seen earlier in the interval:
             # old recurrences alone must not stop a run that is still escaping.
             return None
         seen = set()
         returns = 0
-        for idx, (_, sig) in enumerate(band):
+        for idx, (_, sig, _) in enumerate(band):
             if idx > 0 and sig != band[idx - 1][1] and sig in seen:
                 returns += 1
             else:
@@ -325,10 +343,80 @@ class ProgressMonitor:
         return (f"option_loop:options={len(distinct_options)},"
                 f"sigs={len(distinct_sigs)},returns={returns},window={self._capacity}")
 
-    def reset_window(self, *, now: float, iteration: int, clear_loop: bool = False) -> None:
+    @staticmethod
+    def _has_map_return(
+        entries: Iterable[tuple[str, str, tuple[int, int] | None]],
+    ) -> bool:
+        """True when one contiguous run of exact maps leaves a map and returns to it.
+
+        A set of ``>1`` map identities is not enough: a one-way ``A -> B`` transition followed
+        by a long ``B``-only loop also sees two maps.  Unknown identities split the evidence, so
+        they can never bridge a departure and return into a cycle proof.
+        """
+        def closed(keys: list[tuple[int, int]]) -> bool:
+            compact: list[tuple[int, int]] = []
+            for key in keys:
+                if not compact or compact[-1] != key:
+                    compact.append(key)
+            first: dict[tuple[int, int], int] = {}
+            last: dict[tuple[int, int], int] = {}
+            for index, key in enumerate(compact):
+                first.setdefault(key, index)
+                last[key] = index
+            return any(last[key] - first[key] >= 2 for key in first)
+
+        run: list[tuple[int, int]] = []
+        for _, _, key in entries:
+            if key is None:
+                if closed(run):
+                    return True
+                run = []
+            else:
+                run.append(key)
+        return closed(run)
+
+    def map_cycle_proven(self, reason: str | None) -> bool:
+        """True only when the matching detector evidence shows a departure and return.
+
+        ``option_loop`` and ``alternating_without_progress`` can repeat choices on one map
+        (menus, same-map edge hops) or cross one way into a new map and never return; only a
+        verified return to the same exact map distinguishes a real map cycle.  For
+        ``option_loop`` that return must appear in the same current recurrence band that proves
+        the loop, so an old closed excursion followed by a single-map tail stays historical
+        evidence only.  ``exit_cycle`` already requires the two-map block shape.
+        """
+        if not isinstance(reason, str):
+            return False
+        if reason.startswith("option_loop:"):
+            # Keep the return evidence in the current recurrence band.  Extend its start
+            # backwards only across map identities already present in that band, so a return
+            # straddling the band boundary stays visible while an older excursion through a
+            # map the current tail no longer visits remains historical only.
+            band = self._loop_band()
+            current_maps = {key for _, _, key in band if key is not None}
+            start = len(self._window) - len(band)
+            while start > 0 and self._window[start - 1][2] in current_maps:
+                start -= 1
+            return self._has_map_return(self._window[start:])
+        if reason.startswith("alternating_without_progress:"):
+            return self._has_map_return(self._hop_window)
+        if reason.startswith("exit_cycle:"):
+            maps = {key for _, _, key in self._cycle_window if key is not None}
+            return len(maps) == 2
+        return False
+
+    def reset_window(
+        self, *, now: float, iteration: int, clear_loop: bool = False, keep_menu: bool = False
+    ) -> None:
         self.last_progress_at = now
         self.last_progress_iteration = iteration
         self.decisions_since_progress = 0
+        if not keep_menu:
+            # ``keep_menu`` is for evidence that speaks about the field only (a verified
+            # repeatable action such as a cast): it may retire the field budget it just
+            # spent, never the menu budget, or a run could launder a menu round trip by
+            # fishing between menus and never stop.
+            self.menu_decisions_since_progress = 0
         self._verified_before = None
         # Loop evidence is cleared ONLY on durable-progress rearm / recovery arm, never on
         # a positional ping (which changes position yet is still a closed loop, issue #35).

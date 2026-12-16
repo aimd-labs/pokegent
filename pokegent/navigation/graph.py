@@ -1308,6 +1308,13 @@ class NavigationGraph:
             return None
         elevation = state.elevation(nx, ny)
         dismount = source_info.surfable and not info.surfable and elevation == 3
+        # IsElevationMismatchAt (src/event_object_movement.c:8346-8351) returns FALSE when
+        # the mover's currentElevation is 0, and 15 is the wildcard/elevator level: neither
+        # has an elevation mismatch. Elevation-0 tiles (rock stairs, cave floors, bridges)
+        # are the game's conduit between elevation regions, so a mover standing
+        # on one may step onto any elevation. Commit 54b804c removed this exemption; with it
+        # gone the graph and the two walk executors must agree on the ROM rule, not on the
+        # stricter rule that sealed Cerulean Cave 1F's west half.
         if (
             not (info.surfable and capabilities.has("surf"))
             and not dismount

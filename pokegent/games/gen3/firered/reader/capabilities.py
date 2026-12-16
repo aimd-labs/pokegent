@@ -35,6 +35,26 @@ _FIELD_MOVES = {
 }
 
 
+def field_move_carriers(party, move_id: int) -> tuple:
+    """Party members the ROM will actually let use ``move_id`` in the field.
+
+    FireRed asks whether a party member *knows* the move, not whether it is
+    standing: ``ScrCmd_checkpartymove`` (``src/scrcmd.c``) skips eggs and
+    ``PartyHasMonWithSurf`` (``src/field_player_avatar.c``) never reads HP, so a
+    fainted carrier is still eligible -- removing it would strand the agent or
+    send it on a pointless healing detour.  An egg is not eligible even when the
+    move id sits in its slots, which is the case the three callers used to miss.
+    Badge and launch-geometry checks stay with the callers.
+    """
+    carriers = []
+    for mon in party:
+        if getattr(mon, "is_egg", False):
+            continue
+        if any(mv.move_id == move_id for mv in mon.moves):
+            carriers.append(mon)
+    return tuple(carriers)
+
+
 class FireRedCapabilities:
     """Capability predicates owned by the FireRed add-on.
 
@@ -65,9 +85,7 @@ def field_capability(snapshot: StateSnapshot, kind: str) -> Capability:
         return Capability(kind, known=snapshot.usable, available=snapshot.usable)
     name, move_id, badge, badge_name = entry
     known = snapshot.usable and snapshot.player is not None
-    carriers = tuple(
-        sorted({m.species for m in snapshot.party if any(mv.move_id == move_id for mv in m.moves)})
-    )
+    carriers = tuple(sorted({m.species for m in field_move_carriers(snapshot.party, move_id)}))
     badges = snapshot.player.badges if snapshot.player is not None else ()
     return Capability(
         name,
