@@ -35,11 +35,37 @@ def _ui(obs: Any) -> Any:
     return ui if ui is not None and getattr(ui, "valid", False) else None
 
 
+def fishing_task_live(obs: Any) -> bool:
+    """``Task_Fishing`` is active in a readable task list.
+
+    The task list is the only positive evidence that a cast is running: ``prevent_step`` is shared
+    by every other field lock (a script that locks controls, a strength push, an elevator), so it
+    cannot answer who owns the frame.
+    """
+    ui = _ui(obs)
+    tasks = None if ui is None else getattr(ui, "tasks", None)
+    if tasks is None or getattr(tasks, "valid", False) is not True:
+        return False
+    active = getattr(tasks, "active", None)
+    if active is None:
+        return False
+    return any(
+        getattr(getattr(task, "func", None), "name", None) == "Task_Fishing" for task in active
+    )
+
+
 def cast_started(obs: Any) -> bool:
-    """``Task_Fishing`` step 1: the avatar refuses ordinary steps while the rod task runs."""
+    """``Task_Fishing`` step 1: the avatar refuses ordinary steps while the rod task runs.
+
+    The flag is necessary but not sufficient. A frame whose ``prevent_step`` is set by something
+    other than the rod task -- or whose task list cannot be read -- is not a cast, so the macro
+    never acknowledges it: an A press there would land in whatever script owns the frame.
+    """
     ui = _ui(obs)
     field = None if ui is None else ui.field
-    return bool(field is not None and field.valid is True and field.prevent_step is True)
+    if not (field is not None and field.valid is True and field.prevent_step is True):
+        return False
+    return fishing_task_live(obs)
 
 
 def free_field_settled(obs: Any) -> bool:
@@ -135,7 +161,9 @@ def drive(obs: Any) -> Generator[WaitUntil | Tap, Any, str]:
         obs = yield WaitUntil(
             cast_started,
             max_frames=CAST_FRAMES,
-            failure_reason="fishing cast was not observed (prevent_step never set)",
+            failure_reason=(
+                "fishing cast was not observed (no live Task_Fishing behind prevent_step)"
+            ),
         )
     tracker = TerminalTracker()
     failure = "fishing attempt neither entered battle nor returned to a settled field"
