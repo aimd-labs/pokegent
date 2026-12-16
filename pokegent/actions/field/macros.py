@@ -202,6 +202,25 @@ def took_over(obs: Observation) -> bool:
     return bool(ui is not None and ui.valid and (ui.script.running or ui.script.controls_locked))
 
 
+def field_is_locked(obs: Observation) -> bool:
+    """True when field.prevent_step is set: a field lock owns the frame.
+
+    Task_Fishing sets prevent_step (not script lock), so the rod press applies when
+    the avatar refuses steps. fishing.drive() then owns the cast gate via fishing_task_live.
+    """
+    scene = obs.scene.scene_id
+    if scene.startswith(EFFECT_PREFIXES) or scene in EFFECT_SCENES:
+        return True
+    ui = obs.snapshot.ui
+    return bool(
+        ui is not None
+        and ui.valid
+        and ui.field is not None
+        and ui.field.valid is True
+        and ui.field.prevent_step is True
+    )
+
+
 def _tool_done_observation(snapshot, slot: int) -> bool:
     """The selected HM carrier learned Fly and every field-menu owner released the screen."""
     if not any(
@@ -2445,6 +2464,11 @@ class FieldMacros:
         def applied(current):
             if record.capability.consumable:
                 return fieldmenu.quantity(current.snapshot, item_id) < before_quantity
+            if record.capability.field_action == "rod":
+                # Task_Fishing sets field.prevent_step, not script lock: the rod press applies
+                # when the avatar refuses steps, not when controls lock. fishing.drive() then
+                # owns the cast gate via fishing_task_live.
+                return field_is_locked(current)
             return took_over(current)
 
         obs = yield WaitUntil(

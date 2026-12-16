@@ -49,31 +49,31 @@ class EffectClass(str, Enum):
 # One row per distinct fieldUseFunc that has gameplay semantics. ``cannot_use`` is important: many
 # inert/held/battle-only items point at that stub rather than NULL. Source: gItems pointer grouping,
 # names checked against pret/pokefirered src/data/items.json and src/item_use.c.
-FIELD_HANDLER_REFERENCES: dict[str, int] = {
-    "cannot_use": 0,
-    "medicine": 13,
-    "pp_restore": 34,
-    "encounter_flute": 42,
-    "sacred_ash": 45,
-    "rare_candy": 68,
-    "pp_up": 69,
-    "repel": 86,
-    "escape_rope": 85,
-    "evolution_stone": 93,
-    "mail": 121,
-    "enigma_berry": 175,
-    "bicycle": 360,
-    "coin_case": 260,
-    "itemfinder": 261,
-    "rod": 262,
-    "poke_flute": 350,
-    "town_map": 361,
-    "vs_seeker": 362,
-    "fame_checker": 363,
-    "tm_case": 364,
-    "berry_pouch": 365,
-    "teachy_tv": 366,
-    "powder_jar": 372,
+FIELD_HANDLER_REFERENCES: dict[str, tuple[int, ...]] = {
+    "cannot_use": (0,),
+    "medicine": (13,),
+    "pp_restore": (34,),
+    "encounter_flute": (42,),
+    "sacred_ash": (45,),
+    "rare_candy": (68,),
+    "pp_up": (69,),
+    "repel": (86,),
+    "escape_rope": (85,),
+    "evolution_stone": (93,),
+    "mail": (121,),
+    "enigma_berry": (175,),
+    "bicycle": (360,),
+    "coin_case": (260,),
+    "itemfinder": (261,),
+    "rod": (262, 263, 264),
+    "poke_flute": (350,),
+    "town_map": (361,),
+    "vs_seeker": (362,),
+    "fame_checker": (363,),
+    "tm_case": (364,),
+    "berry_pouch": (365,),
+    "teachy_tv": (366,),
+    "powder_jar": (372,),
 }
 
 # One row per battleUseFunc. This replaces the handler section of
@@ -141,12 +141,13 @@ class ItemRecord:
     data: ItemData
 
 
-def _roles_by_pointer(tables: GameTables, references: dict[str, int], attr: str) -> dict[int, str]:
+def _roles_by_pointer(tables: GameTables, references: dict[str, tuple[int, ...]], attr: str) -> dict[int, str]:
     roles: dict[int, str] = {}
-    for role, item_id in references.items():
-        pointer = int(getattr(tables.item(item_id), attr))
-        if pointer:
-            roles.setdefault(pointer, role)
+    for role, item_ids in references.items():
+        for item_id in item_ids:
+            pointer = int(getattr(tables.item(item_id), attr))
+            if pointer:
+                roles.setdefault(pointer, role)
     return roles
 
 
