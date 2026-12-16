@@ -1,12 +1,17 @@
-"""Elevation blocking must apply regardless of the player's own elevation.
+"""A mover at elevation 0 may step onto any elevation (ROM rule, corrected).
 
-Regression: the planner let an elevation-0 player walk *up* a cliff face
-(tile elevation 1) because the elevation check was gated on ``e != 0``.
-Matches the game's own rule (MapGridGetElevationAt / CheckForPlayerAvatarCollision):
-elevation 0 -> any non-wildcard map elevation is blocked, so the planner must
-never emit a ``walk north`` step onto an elevation-cliff tile from elevation 0.
+``IsElevationMismatchAt`` returns FALSE when the mover's ``currentElevation`` is 0
+(``src/event_object_movement.c:8346-8351``) and ``ObjectEventUpdateElevation`` sets
+``currentElevation`` from the tile, including 0 (ibid.:8400-8411). Elevation-0 tiles are
+the game's conduit between elevation regions, so this file asserts the ROM rule.
 
-Invented maps only (no ROM): a one-tile step north onto an elevation-1 cliff.
+History: the file originally asserted the opposite ("elevation 0 -> any non-wildcard map
+elevation is blocked") and cited ``MapGridGetElevationAt`` /
+``CheckForPlayerAvatarCollision``, which do not contain that rule. That premise made the
+west half of Cerulean Cave 1F unreachable in the planner. Nonzero-elevation cliffs are
+still blocked; ``tests/test_elevation_zero_mover_wildcard.py`` keeps that guard.
+
+Invented maps only (no ROM): a one-tile step north onto an elevation-1 tile.
 """
 
 from __future__ import annotations
@@ -74,13 +79,14 @@ def _state() -> MapState:
     )
 
 
-def test_walk_up_cliff_from_elevation_zero_is_blocked():
+def test_walk_onto_elevation_1_from_elevation_zero_is_allowed():
     state = _state()
     nav = N.Navigator(state)
     start = (START[0], START[1], 0)
     stepped = nav.step(start, "N")
-    assert stepped is None, (
-        "an elevation-0 player must not walk north onto an elevation-1 cliff tile"
+    assert stepped is not None, (
+        "a mover at elevation 0 has no elevation mismatch (IsElevationMismatchAt), so it "
+        "must be able to walk north onto the elevation-1 tile"
     )
 
 

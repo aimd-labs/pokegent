@@ -1308,14 +1308,17 @@ class NavigationGraph:
             return None
         elevation = state.elevation(nx, ny)
         dismount = source_info.surfable and not info.surfable and elevation == 3
-        # Elevation blocking applies at every player elevation, including 0 and 15 (wildcard).
-        # map_elevation 0 (level) and 15 (elevator/wildcard) remain passable, matching surf;
-        # a non-wildcard destination elevation that differs from the source is blocked.
-        # (Commit 1321892 removed the equivalent e != 0 guard from Navigator.step() and
-        # map_motion._collision(); _step_edge carried the same guard and missed it.)
+        # IsElevationMismatchAt (src/event_object_movement.c:8346-8351) returns FALSE when
+        # the mover's currentElevation is 0, and 15 is the wildcard/elevator level: neither
+        # has an elevation mismatch. Elevation-0 tiles (rock stairs, cave floors, bridges)
+        # are the game's conduit between elevation regions, so a mover standing
+        # on one may step onto any elevation. Commit 54b804c removed this exemption; with it
+        # gone the graph and the two walk executors must agree on the ROM rule, not on the
+        # stricter rule that sealed Cerulean Cave 1F's west half.
         if (
             not (info.surfable and capabilities.has("surf"))
             and not dismount
+            and node.elevation not in (0, 15)
             and elevation not in (0, 15, node.elevation)
         ):
             return None
