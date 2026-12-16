@@ -283,7 +283,12 @@ class Navigator:
             return None
         if self._edge_blocked(x, y, nx, ny, d):
             return None
-        if map_elev not in (0, 15) and map_elev != e:
+        # IsElevationMismatchAt (src/event_object_movement.c:8346-8351) returns FALSE when
+        # the mover's currentElevation is 0, and 15 is the wildcard/elevator level: neither
+        # has an elevation mismatch. Elevation-0 tiles (rock stairs, cave floors, bridges)
+        # are the game's conduit between elevation regions, so a mover standing on one may
+        # step onto any elevation.
+        if e not in (0, 15) and map_elev not in (0, 15) and map_elev != e:
             return None
         category = self.blocker_category(nx, ny, e)
         if category is not None:

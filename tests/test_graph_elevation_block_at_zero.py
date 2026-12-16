@@ -1,15 +1,14 @@
-"""Elevation blocking in the NavigationGraph must apply at any player elevation.
+"""``NavigationGraph`` must let a mover at elevation 0 reach any elevation (ROM rule).
 
-Regression: ``NavigationGraph.edges_from`` let an elevation-0 player walk *up*
-a cliff face (destination elevation 1) because ``_step_edge`` gated the
-elevation-cliff check on ``node.elevation not in (0, 15)`` — the same guard
-commit 1321892 removed from ``Navigator.step`` and ``map_motion._collision``,
-but missed here. Matches the game's own rule (MapGridGetElevationAt /
-CheckForPlayerAvatarCollision): elevation 0 -> any non-wildcard map elevation
-is blocked, so the planner must never emit a ``walk north`` step onto an
-elevation-cliff tile from elevation 0.
+``IsElevationMismatchAt`` returns FALSE for ``currentElevation == 0``
+(``src/event_object_movement.c:8346-8351``), so the elevation-0 node is the game's
+conduit between elevation regions and ``_step_edge`` must emit the walk.
 
-Invented maps only (no ROM): a one-tile step north onto an elevation-1 cliff.
+The file originally asserted the opposite and was RED on ``next`` (the elevation-cliff
+guard it described was never added to the source). Cliffs between two nonzero elevations
+stay blocked — see ``tests/test_elevation_zero_mover_wildcard.py``.
+
+Invented maps only (no ROM): a one-tile step north onto an elevation-1 tile.
 """
 
 from __future__ import annotations
@@ -93,7 +92,7 @@ def _graph() -> NavigationGraph:
     return NavigationGraph({KEY: _state()}, provider=_Provider())
 
 
-def test_graph_blocks_walk_onto_elevation_cliff_from_elevation_zero():
+def test_graph_emits_walk_onto_elevation_1_from_elevation_zero():
     state = _state()
     node = NavigationNode(KEY[0], KEY[1], START[0], START[1], 0)
     edges = _graph().edges_from(node, CapabilityState(), live=state)
@@ -102,8 +101,9 @@ def test_graph_blocks_walk_onto_elevation_cliff_from_elevation_zero():
         if e.destination.map_key == KEY
         and (e.destination.x, e.destination.y) == CLIFF_NORTH
     ]
-    assert not cliff_edges, (
-        "an elevation-0 player must not get a walk edge onto an elevation-1 cliff tile"
+    assert cliff_edges, (
+        "a mover at elevation 0 has no elevation mismatch, so the graph must emit the "
+        "walk edge onto the elevation-1 tile"
     )
 
 
