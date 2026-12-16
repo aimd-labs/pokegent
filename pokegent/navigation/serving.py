@@ -26,6 +26,26 @@ from pokegent.goals.validate import ResolvedObjective, resolve_map
 from pokegent.navigation.routing import MapGraph
 
 
+def patch_has_uncaught(facts: Mapping[str, Any]) -> bool | None:
+    """Does THIS patch's own encounter table still hold something to catch?
+
+    ``True`` when a row is known uncaught, ``False`` only when every row is known caught,
+    ``None`` when the frame carries no readable encounter detail (undecoded dex or no table).
+    A dex objective that names no species -- only a count -- is advanced by catching anything
+    new, so the answer has to come from the patch's rows: the map-level ``unseen_species`` list
+    says nothing about the tile the child would actually step into.
+    """
+    rows = [row for row in facts.get("encounters") or () if isinstance(row, Mapping)]
+    if not rows:
+        return None
+    caught = [row.get("caught") for row in rows]
+    if any(value is False for value in caught):
+        return True
+    if all(value is True for value in caught):
+        return False
+    return None
+
+
 def serves_goal(
     option: Any,
     objective: Objective | ResolvedObjective | None,
@@ -211,9 +231,15 @@ def serves_goal(
                 or any(row.get("item_id") == t.item for row in facts.get("mart_inventory", ()))
             )
         if obj.kind == "dex":
-            return kind == "grass" and (
-                t.species is None or t.species in facts.get("encounter_species", ())
-            )
+            if kind != "grass":
+                return False
+            if t.species is not None:
+                return t.species in facts.get("encounter_species", ())
+            # A species-less dex objective (only a count) is advanced by catching anything still
+            # missing, so a patch whose whole table is already owned serves nothing.  Live
+            # 2026-12-12: ``True`` here labelled every tall-grass patch "serves" and the player
+            # ground owned Ruin Valley grass; the map-level unseen list never entered the test.
+            return patch_has_uncaught(facts)
         return None
     if kind == "npc" and obj.kind in ("reach", "collect", "shop", "heal", "dex"):
         # On the way to a map a person is not a route step (pre-fork hop filter). Found live:

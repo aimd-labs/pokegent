@@ -27,6 +27,11 @@ def _key(state: MapState) -> tuple[int, int]:
     return (state.identity.group, state.identity.number)
 
 
+#: Scenes an avatar can be turned in.  A turn keeps the player where they were, so any other
+#: scene means the game answered the tap with something else (script, vision, battle, menu).
+_TURN_SCENES = frozenset({E.FREE, E.DARKNESS})
+
+
 def warp_done(ctx: VerifyContext) -> bool:
     return warp_failure_reason(ctx) is None
 
@@ -93,8 +98,28 @@ def waterfall_failure_reason(ctx: VerifyContext) -> str | None:
         return "waterfall_arrival_map_changed"
     destination = ctx.option.facts.get("waterfall_destination")
     if destination is None:
-        destination = (ctx.args["destination_x"], ctx.args["destination_y"])
-    if (after.player.avatar_x, after.player.avatar_y) != tuple(destination):
+        dest_x = ctx.args.get("destination_x")
+        dest_y = ctx.args.get("destination_y")
+        destination = None if dest_x is None or dest_y is None else (dest_x, dest_y)
+    arrival = (after.player.avatar_x, after.player.avatar_y)
+    if destination is not None and arrival == tuple(destination):
+        return None
+    # A climb cannot change the face's column: graph.py:1202 gates every kind="waterfall" edge
+    # to direction N (one +1-tile row per edge), so the expected column is the one in the
+    # verified source/destination geometry. Deriving it is what stops a northern tile on any
+    # other face -- or a sideways step -- from counting as an arrival; when the geometry is
+    # unreadable there is nothing to derive, so fail closed instead of treating the missing
+    # key as an ascent.
+    expected_x = destination[0] if destination is not None else ctx.args.get("source_x")
+    if expected_x is None:
+        return "waterfall_arrival_unreadable"
+    if after.player.avatar_x != expected_x:
+        return "waterfall_arrival_mismatch"
+    # FireRed's Waterfall climbs the WHOLE face in one action and settles the avatar on the
+    # face-top tile, north of the row the graph's single +1 edge destination predicted.
+    # Accept arrival ascended strictly north of the source row; keep exact-tile as a fallback.
+    source_y = ctx.args.get("source_y")
+    if source_y is None or after.player.avatar_y >= source_y:
         return "waterfall_arrival_mismatch"
     return None
 
@@ -166,12 +191,49 @@ def at_tile(ctx: VerifyContext) -> bool:
     )
 
 
+def facing_failure_reason(ctx: VerifyContext) -> str | None:
+    """Why a turn is not proved: the scene, the map or the tile said so first."""
+    after, before = ctx.after.map, ctx.before.map
+    if after is None or after.player is None or before is None or before.player is None:
+        return "map_unreadable"
+    if ctx.scene.scene_id not in _TURN_SCENES:
+        return f"left_movement_scene:{ctx.scene.scene_id}"
+    if _key(after) != _key(before):
+        return f"map_changed:{_key(before)[0]}.{_key(before)[1]}->{_key(after)[0]}.{_key(after)[1]}"
+    if (after.player.avatar_x, after.player.avatar_y) != (
+        before.player.avatar_x,
+        before.player.avatar_y,
+    ):
+        return (
+            "stand_tile_moved:"
+            f"({before.player.avatar_x},{before.player.avatar_y})"
+            f"->({after.player.avatar_x},{after.player.avatar_y})"
+        )
+    return "wrong_facing"
+
+
 def facing(ctx: VerifyContext) -> bool:
-    after = ctx.after.map
-    return bool(
-        after is not None and after.player is not None
-        and after.player.facing == ctx.args["turn_to"]
-    )  # fmt: skip
+    """A turn is proved only in the movement scene it was issued from, on the same tile.
+
+    The tap that turns is the cheapest input in the family, and the game can answer it with
+    anything: a warp on a door tile, a trainer's vision, a script.  Reporting a turn as proven
+    because the facing byte happens to match in a scene the turn did not stay in would credit the
+    action with an outcome the game gave it.  So the proof is the facing change **plus** the
+    scene, map and stand tile the action left unchanged; anything else is no proof at all.
+    """
+    after, before = ctx.after.map, ctx.before.map
+    if after is None or after.player is None or before is None or before.player is None:
+        return False
+    if ctx.scene.scene_id not in _TURN_SCENES:
+        return False
+    if _key(after) != _key(before):
+        return False
+    if (after.player.avatar_x, after.player.avatar_y) != (
+        before.player.avatar_x,
+        before.player.avatar_y,
+    ):
+        return False
+    return after.player.facing == ctx.args["turn_to"]
 
 
 def script_done(ctx: VerifyContext) -> bool:
@@ -477,7 +539,10 @@ def verifier_specs(*, item_catalog: ItemCatalog | None = None) -> list[VerifierS
         VerifierSpec("field.strength_armed", strength_armed, max_frames=90, max_wall_s=10.0),
         VerifierSpec(PC_BOULDER, boulder_progress, max_frames=90, max_wall_s=10.0),
         VerifierSpec(B.PC_AT_TILE, at_tile, max_frames=30, max_wall_s=10.0),
-        VerifierSpec(B.PC_FACING, facing, max_frames=30, max_wall_s=10.0),
+        VerifierSpec(
+            B.PC_FACING, facing, max_frames=30, max_wall_s=10.0,
+            failure_reason=facing_failure_reason,
+        ),
         VerifierSpec(B.PC_SCRIPT_DONE, script_done, max_frames=60, max_wall_s=10.0),
         VerifierSpec(B.PC_MENU_OPEN, start_menu_open, max_frames=180, max_wall_s=15.0),
         VerifierSpec("field.bike_on", bike_on, max_frames=180, max_wall_s=15.0),

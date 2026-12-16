@@ -1308,10 +1308,14 @@ class NavigationGraph:
             return None
         elevation = state.elevation(nx, ny)
         dismount = source_info.surfable and not info.surfable and elevation == 3
+        # Elevation blocking applies at every player elevation, including 0 and 15 (wildcard).
+        # map_elevation 0 (level) and 15 (elevator/wildcard) remain passable, matching surf;
+        # a non-wildcard destination elevation that differs from the source is blocked.
+        # (Commit 1321892 removed the equivalent e != 0 guard from Navigator.step() and
+        # map_motion._collision(); _step_edge carried the same guard and missed it.)
         if (
             not (info.surfable and capabilities.has("surf"))
             and not dismount
-            and node.elevation not in (0, 15)
             and elevation not in (0, 15, node.elevation)
         ):
             return None

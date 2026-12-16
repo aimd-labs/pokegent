@@ -1,0 +1,29 @@
+FF.                                                                      [100%]
+=================================== FAILURES ===================================
+____________________ test_the_item_context_menu_offers_use _____________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7ab378af4610>
+
+    def test_the_item_context_menu_offers_use(monkeypatch):
+        draft = _frame(monkeypatch, "context")
+        ids = [option.id for option in draft.options]
+>       assert "bag:use" in ids, f"the USE entry is missing from the context menu: {ids}"
+E       AssertionError: the USE entry is missing from the context menu: ['back']
+E       assert 'bag:use' in ['back']
+
+tests/test_battle_bag_context_menu.py:38: AssertionError
+________________ test_the_use_entry_presses_a_and_is_choosable _________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7ab378adff90>
+
+    def test_the_use_entry_presses_a_and_is_choosable(monkeypatch):
+        draft = _frame(monkeypatch, "context")
+>       use, = [option for option in draft.options if option.id == "bag:use"]
+        ^^^^
+E       ValueError: not enough values to unpack (expected 1, got 0)
+
+tests/test_battle_bag_context_menu.py:43: ValueError
+=========================== short test summary info ============================
+FAILED tests/test_battle_bag_context_menu.py::test_the_item_context_menu_offers_use
+FAILED tests/test_battle_bag_context_menu.py::test_the_use_entry_presses_a_and_is_choosable
+2 failed, 1 passed in 0.58s
