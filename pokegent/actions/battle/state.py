@@ -432,6 +432,11 @@ class BattleBlock(_F):
     #: field conditions of side 0 (player) and side 1 (opponent); None = not read (unknown)
     sides: tuple[SideInfo, SideInfo] | None = None
     outcome: int = 0
+    #: ``gBattleOutcome`` as it stands outside a battle: the ROM leaves the label of the LAST
+    #: battle there until the next one starts, while every other battle field is stale (m21 trap).
+    #: ``outcome`` stays 0 out here, so this is the only way to tell how a battle ended when no
+    #: frame landed on the ``battle.ended`` scene.
+    last_outcome: int = 0
     script_ptr: int = 0
     # : the battle script opcode at ``gBattlescriptCurrInstr`` (None: pointer not in ROM /
     # unreadable)
@@ -504,6 +509,31 @@ class BattleBlock(_F):
 
 
 # -- pure decoders ------------------------------------------------------------------------------
+
+#: The bag's item context menu has exactly two entries: USE under cursor 0, CANCEL under cursor 1.
+#: A is a USE only while the cursor reads this pair; on CANCEL, on an unfamiliar menu shape, or with
+#: unreadable menu evidence A is not a USE and must be neither offered nor pressed as one.
+BAG_CONTEXT_USE_CURSOR = (0, 1)
+
+
+def menu_cursor(snapshot) -> tuple[int, int] | None:
+    """``(cursor_pos, max_cursor_pos)`` of the multichoice/menu window, or None if unreadable.
+
+    ``None`` covers every unusable case (no snapshot, no UI block, window closed, the reader's own
+    inconsistency flag): callers must treat it as "no readable cursor" and fail closed rather than
+    guess which entry A would take.  Shared by the builder (does this frame's A mean USE?) and the
+    macros (does this press mean USE?), so both halves of a decision read the same evidence.
+    """
+    ui = getattr(snapshot, "ui", None)
+    menu = getattr(ui, "menu", None)
+    m = getattr(menu, "menu", None)
+    if m is None or not getattr(m, "window_in_use", False) or not getattr(m, "consistent", False):
+        return None
+    pos, top = getattr(m, "cursor_pos", None), getattr(m, "max_cursor_pos", None)
+    if not isinstance(pos, int) or not isinstance(top, int) or top < 0 or not 0 <= pos <= top:
+        return None
+    return pos, top
+
 
 
 def status_names(status1: int) -> tuple[str, ...]:

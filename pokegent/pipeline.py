@@ -68,6 +68,7 @@ TRANSIENT_INVALID_CODES: frozenset[tuple[str, str]] = frozenset(
         ("save_blocks", "pointer_changed"),
         ("player", "money_out_of_range"),
         ("player", "coins_out_of_range"),
+        ("player", "position_out_of_range"),
         ("bag", "bag_slot_invalid"),
         ("bag", "pc_item_slot_invalid"),
     }

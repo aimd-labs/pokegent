@@ -1308,8 +1308,26 @@ class NavigationGraph:
             return None
         elevation = state.elevation(nx, ny)
         dismount = source_info.surfable and not info.surfable and elevation == 3
+        # IsElevationMismatchAt (src/event_object_movement.c:8346-8351) returns FALSE when
+        # the mover's currentElevation is 0, and 15 is the wildcard/elevator level: neither
+        # has an elevation mismatch. Elevation-0 tiles (rock stairs, cave floors, bridges)
+        # are the game's conduit between elevation regions, so a mover standing
+        # on one may step onto any elevation. Commit 54b804c removed this exemption; with it
+        # gone the graph and the two walk executors must agree on the ROM rule, not on the
+        # stricter rule that sealed Cerulean Cave 1F's west half.
+        # start_surf (map_surf.py) mounts only from standing land at LAND_ELEVATION (3):
+        # an elevation-4 rock facing elevation-1 water answers not_standing_on_land and
+        # the engine refuses the step as "elevation".  The surf bypass may skip the
+        # elevation mismatch only for that legal mount; a mover already surfing keeps the
+        # normal rule (water tiles share elevation 1).
+        surf_mount = (
+            info.surfable
+            and capabilities.has("surf")
+            and not source_info.surfable
+            and node.elevation == 3
+        )
         if (
-            not (info.surfable and capabilities.has("surf"))
+            not surf_mount
             and not dismount
             and node.elevation not in (0, 15)
             and elevation not in (0, 15, node.elevation)

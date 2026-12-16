@@ -1,0 +1,39 @@
+diff --git a/tests/test_ruby_surfacing_pickup_surface.py b/tests/test_ruby_surfacing_pickup_surface.py
+index e67cbc9..4c02c72 100644
+--- a/tests/test_ruby_surfacing_pickup_surface.py
++++ b/tests/test_ruby_surfacing_pickup_surface.py
+@@ -46,12 +46,17 @@ def test_npc_kind_key_item_pickup_carries_approach_coordinates() -> None:
+     assert (target.x, target.y) == (source.x, source.y)
+ 
+ 
+-def test_item_ball_key_item_pickup_carries_approach_coordinates() -> None:
++def test_item_ball_key_item_pickup_resolves_stand_adjacent() -> None:
++    # An item_ball's own tile is blocked, so the resolved target keeps the ball's
++    # local id as ``npc`` and drops x/y: the adapter then routes to a stand tile via
++    # the planner's adjacent-tile matcher instead of treating the ball tile as a wall
++    # (see resolve_collect_navigation).
+     source = _source(kind="item_ball", x=29, y=11)
+     target = _resolve("collect", ResolvedTarget(item=RUBY),
+                       collect_sources=lambda snapshot, item: (source,))
+     assert target is not None
+-    assert (target.x, target.y) == (source.x, source.y)
++    assert target.npc == source.object_id
++    assert (target.x, target.y) == (None, None)
+ 
+ 
+ # Live Ruby is item 373 gifted by NPC local_id=1 at tile (7,7) on map (1,102).
+diff --git a/tests/test_ruin_valley_door_target_step_hotfix.py b/tests/test_ruin_valley_door_target_step_hotfix.py
+index 6d0a6b8..03d91c2 100644
+--- a/tests/test_ruin_valley_door_target_step_hotfix.py
++++ b/tests/test_ruin_valley_door_target_step_hotfix.py
+@@ -33,7 +33,9 @@ from pokegent.options.registry import BuildContext
+ from pokegent.state.scenes import SceneResult
+ 
+ OBJECTIVE_ID = "reach_dottedhole_sapphire"
+-DOTTED_HOLE = (3, 67)
++# ROM truth: SixIsland_DottedHole_1F is map group 1 number 115 (Ruin Valley itself is 3:61).
++# The builder compares the resolved target's map_key against cut_door.DOTTED_HOLE_MAP.
++DOTTED_HOLE = (1, 115)
+ 
+ 
+ def _resolved() -> ResolvedObjective:

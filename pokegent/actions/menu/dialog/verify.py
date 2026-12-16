@@ -119,6 +119,27 @@ def _list_moved(v: VerifyContext) -> bool:
     return now is not None and now != list_position(v.before)
 
 
+def _menu_advanced_for(sidecar: TextSidecar | None):
+    """A page row (``ferry:more``) turns the menu over instead of closing it.
+
+    Success is either the menu leaving (the step ended the menu) or the same menu still open with
+    a different readable text page.  Without the sidecar the page change cannot be proven.
+    """
+
+    def check(v: VerifyContext) -> bool:
+        ui = v.after.ui
+        if ui is None or not ui.valid:
+            return False
+        if not E.multichoice_open(ui):
+            return True
+        if sidecar is None:
+            return False
+        before, after = sidecar.identity(v.before), sidecar.identity(v.after)
+        return before is not None and after is not None and before != after
+
+    return check
+
+
 def verifier_specs(sidecar: TextSidecar | None = None) -> tuple[VerifierSpec, ...]:
     return (
         VerifierSpec(
@@ -136,4 +157,7 @@ def verifier_specs(sidecar: TextSidecar | None = None) -> tuple[VerifierSpec, ..
         VerifierSpec(B.POST_WHITEOUT_DONE, _whiteout_done, max_frames=60, max_wall_s=5.0),
         VerifierSpec(B.POST_LIST_CLOSED, _list_closed, max_frames=150, max_wall_s=8.0),
         VerifierSpec(B.POST_LIST_MOVED, _list_moved, max_frames=60, max_wall_s=5.0),
+        VerifierSpec(
+            B.POST_MENU_ADVANCED, _menu_advanced_for(sidecar), max_frames=90, max_wall_s=6.0
+        ),
     )
