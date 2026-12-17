@@ -377,7 +377,8 @@ def _at_cut_gate(moves, *, species=6, hm=True, badge=True, boulder=False, flags=
         badges=(K.BADGE_CASCADE, K.BADGE_RAINBOW) if badge else (K.BADGE_RAINBOW,),
     )
     ui = _ui()
-    field = ui.field.model_copy(update={"forced_movement": False})
+    # an idle frame with observed ready input (preventStep False, no forced move)
+    field = ui.field.model_copy(update={"forced_movement": False, "prevent_step": False})
     return snap.model_copy(update={
         "ui": ui.model_copy(update={"field": field}),
         "party": (SimpleNamespace(

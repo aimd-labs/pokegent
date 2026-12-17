@@ -57,6 +57,7 @@ def _tunnel_like_snapshot() -> StateSnapshot:
             moving=False,
             turning=False,
             forced_movement=False,
+            prevent_step=False,
         ),
         confidence={"main": 1.0, "tasks": 1.0, "menu": 1.0, "field": 1.0},
     )

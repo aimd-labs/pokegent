@@ -10,6 +10,9 @@ controllable overworld ``callback2 = CB2_Overworld``, script ``shutdown`` / mode
                        ``controls_locked`` False, avatar not mid-step, no fade, no UI task, no
                        active
                        text printer
+input held             the same, but ``preventStep`` set or unknown, or a forced-movement tile will
+                       move the avatar before the keypad is read (:func:`input_withheld`):
+                       ``field.free`` with ``busy=True``
 stepping / turning     the same, but ``field.moving`` (tile transition) or ``field.turning``:
                        claimed as ``field.free`` with ``busy=True`` (wait, never press)
 script running         locked or running script, nothing on screen: NOT ours (the dialog family
@@ -159,6 +162,97 @@ def _wall_between(state: MapState, a: tuple[int, int], b: tuple[int, int]) -> bo
     return False
 
 
+# -- input ownership ----------------------------------------------------------------------------
+
+
+def forced_push(state: MapState) -> str | None:
+    """Direction the avatar's current tile pushes it (pret ``sForcedMovementFuncs``), else ``None``.
+
+    Ice slips in the avatar's movement direction (its facing once a step has been taken); the
+    other forced tiles push a fixed way, a waterfall pushes south.
+    """
+    player = state.player
+    if player is None:
+        return None
+    info = behavior_info(state.behavior(player.avatar_x, player.avatar_y))
+    if info.ice:
+        return player.facing or "unknown"
+    if info.forced is not None:
+        return info.forced
+    if info.waterfall:
+        return "S"
+    return None
+
+
+def forced_movement_pending(snapshot: StateSnapshot) -> bool | None:
+    """The game, not the d-pad, decides the avatar's next step; ``None`` when not provable.
+
+    pret ``field_player_avatar.c`` ``player_step``: while ``PLAYER_AVATAR_FLAG_FORCED`` is set a
+    forced move is active. Otherwise, unless ``PLAYER_AVATAR_FLAG_CONTROLLABLE`` is set (map
+    arrival / return to field: one free step before the tile check), a standing avatar on a
+    forced tile is moved by ``TryDoMetatileBehaviorForcedMovement`` before keypad input is read.
+    When that push collides (``CheckForPlayerAvatarCollision`` below ``COLLISION_STOP_SURFING``)
+    the game clears the forced flag and reads the keypad: ice against a wall stays playable.
+    """
+    ui = snapshot.ui
+    fe = ui.field if ui is not None else None
+    if fe is None or not fe.valid or fe.forced_movement is None:
+        return None
+    if fe.forced_movement:
+        return True
+    state = snapshot.map
+    if state is None or state.player is None:
+        return None
+    try:
+        push = forced_push(state)
+    except Exception:  # unreadable tile behavior
+        return None
+    if push is None:
+        return False
+    if fe.controllable_flag is None:
+        return None
+    if fe.controllable_flag:
+        return False  # the tile check is skipped for this step (arrival onto a forced tile)
+    if push == "unknown":
+        return None
+    from pokegent.games.gen3.firered.maps.map_motion import predict_step
+
+    try:
+        outcome = predict_step(state, push).outcome  # type: ignore[arg-type]
+    except Exception:
+        return None
+    return outcome != "blocked"
+
+
+def input_withheld(snapshot: StateSnapshot, *, map_required: bool = True) -> str | None:
+    """Why the d-pad is not the player's on this frame; ``None`` when it positively is.
+
+    Ready input ownership needs ``gPlayerAvatar.preventStep`` observed False (``player_step``
+    returns before reading the keypad otherwise; unknown withholds) and no active or pending
+    forced movement (see :func:`forced_movement_pending`).
+
+    A pending slide can only be ruled out from the map. ``map_required=False`` is for the
+    field-free boundary of macros, which must agree with the classifier's non-busy
+    ``map_unavailable`` frame (some cave maps never read): there the UI facts decide alone.
+    The primitive controls keep the default and need the map.
+    """
+    ui = snapshot.ui
+    fe = ui.field if ui is not None else None
+    if fe is None or not fe.valid or fe.prevent_step is None:
+        return "step input unknown"
+    if fe.prevent_step:
+        return "step input held by the game"
+    state = getattr(snapshot, "map", None)
+    if not map_required and fe.forced_movement is False and (state is None or state.player is None):
+        return None
+    pending = forced_movement_pending(snapshot)
+    if pending is None:
+        return "forced movement unknown"
+    if pending:
+        return "forced movement" if fe.forced_movement else "forced movement pending"
+    return None
+
+
 # -- the classifier -----------------------------------------------------------------------------
 
 
@@ -244,6 +338,10 @@ def classify(snapshot: StateSnapshot) -> Verdict | None:
         return Verdict(FREE, 0.85, True, {**base, "phase": "fade", "fade": fe.fade_direction})
     if fe.moving or fe.turning:
         return Verdict(FREE, 0.95, True, {**base, "phase": "turning" if fe.turning else "stepping"})
+    if fe.prevent_step is not False:
+        # player_step returns before the keypad while preventStep is set (fishing, mat jumps,
+        # field effects); unknown is not ready either
+        return Verdict(FREE, 0.85, True, {**base, "phase": "prevent_step"})
     if snapshot.map is None or snapshot.map.player is None:
         # the map reader fails for a few frames around a warp (and deterministically on some
         # cave maps such as the Three Island Dunsparce Tunnel).  We reach this line only with
@@ -254,4 +352,6 @@ def classify(snapshot: StateSnapshot) -> Verdict | None:
         return Verdict(FREE, 0.8, False, {**base, "phase": "map_unavailable"})
     if not snapshot.map.player.position_consistent:
         return Verdict(FREE, 0.9, True, {**base, "phase": "position_settling"})
+    if forced_movement_pending(snapshot) is not False:
+        return Verdict(FREE, 0.85, True, {**base, "phase": "forced_movement_pending"})
     return Verdict(FREE, 0.95, False, {**base, "phase": "controllable"})
