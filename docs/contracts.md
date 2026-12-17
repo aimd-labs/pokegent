@@ -648,3 +648,41 @@ not a match, or the backend cannot supply it. `/screenshot`, ordinary `/frame` p
 `/briefing`, the choice SDK and
 the provider payload are unchanged; text-only clients keep the existing contract. No ROM, save,
 native backend, network or provider dependency is involved.
+
+## 22. visual-diagnosis/1 (additive): an optional advisory answer on an escalated handoff
+
+With `hybrid.visual_diagnosis` (default `false`, requires `decider: hybrid` and a configured,
+enabled System One provider), an already-escalated agent handoff may carry one top-level
+`diagnosis` request on the served frame (schema `visual_diagnosis_request/1`). The request names
+the decision and server frame identity, one bounded trigger from `unknown_scene`,
+`absent_expected_options`, `bounded_no_progress`, `surprising_outcome`, `disagreement` or
+`explicit_request`, unavailable-option reasons, compact recent feedback, and -- when the runner
+attached a decision-bound capture record for this exact decision -- the JSON-safe
+`capture-evidence/1` summary as `image_evidence`. Pixels are never embedded: the request
+references the existing `/screenshot` and `/capture` endpoints, and the served `image` digest is
+advertised only while the bound record is actually usable at the serving instant, otherwise
+`null`.
+
+The agent may answer once with `POST /diagnose` (schema `visual_diagnosis/1`): at most four
+bounded `scene`/`object`/`dialog`/`menu` claims, at most two `reobserve`/`replan`/
+`missing_action` follow-ups, or an explicit abstention that carries neither. A claim-bearing
+answer must echo the exact client-observed image digest in `image_sha256`; the server rejects it
+unless the bound capture record is fresh, usable, associated as a `match`, and carries the same
+live digest. A missing, mismatched, stale, unavailable, or superseded identity is refused
+(`409`; `400` for malformed shape or digest), and an oversized body is refused (`413`). Only one
+answer is accepted per pending request; the final lock rechecks the current request/frame, pending
+choice, stale-decision verdict, and evidence freshness before recording it. An accepted answer is
+stored as one JSON-safe record marked `advisory_only: true` with unverified semantic claims
+(`verification: unverified`, or `unverifiable` when the answer makes no claims), a separate
+`evidence_association: match` when a digest-bound image was inspected, and that evidence digest.
+It is surfaced through the `decision.diagnosis.requested`/`decision.diagnosis.completed` events.
+The stored record always retains the one immutable digest validated at the final acceptance
+linearization point: a claim-bearing answer is refused rather than recorded when that record
+cannot carry the exact verified digest, so the answer is never stored with a null association or
+a null evidence digest while its claims remain.
+
+The diagnosis never authorizes a choice, never changes option legality, never writes RAM or game
+state, never creates an action id or executor reference, and never becomes a second input writer.
+The agent still chooses from the frame through `POST /choose`; `/frame` without an escalation,
+`/capture`, `/screenshot`, `/briefing`, the choice SDK and the provider payload are unchanged. No
+ROM, save, native backend, network or provider dependency is involved.

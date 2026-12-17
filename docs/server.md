@@ -147,6 +147,27 @@ interrupted capture returns `409` or `503` with the reason and no image, and `?d
 request whose decision has been superseded. `/screenshot`, `/frame` and the default provider payload
 are unchanged.
 
+### Optional visual diagnosis (opt-in)
+
+With `hybrid.visual_diagnosis: true` (default `false`; requires `decider: hybrid` and a
+configured, enabled System One provider), an already-escalated agent handoff may carry one
+top-level `diagnosis` request on `GET /frame`: the decision and frame identity, one bounded
+trigger, unavailable-option reasons, compact recent feedback, and the digest of the
+decision-bound capture record when the runner attached one (`GET /capture` remains the only way
+to obtain pixels; a request never embeds image bytes and reports `"image": null` when the bound
+record is not usable at the serving instant).
+
+The agent may answer once with `POST /diagnose`: at most four bounded `scene`/`object`/`dialog`/
+`menu` claims, at most two `reobserve`/`replan`/`missing_action` follow-ups, or an abstention.
+A claim-bearing answer must echo the exact client-observed image digest; the server rechecks that
+digest, the still-current request/frame, the pending choice, and evidence freshness under its final
+lock, and accepts at most one answer per request. The answer is advisory only -- it never
+authorizes a choice, changes legality, writes RAM, or creates an action id; the agent still
+chooses through `POST /choose`. A mismatched or superseded identity, a missing/stale/mismatched
+digest, a replay, or a malformed body is refused with `409`/`400`/`413` and changes nothing about
+the pending decision. See [optional visual diagnosis](visual-diagnosis.md) for the request and
+response schema.
+
 ## System One and hybrid modes
 
 System One is optional: use `--decider system1` for it directly, or `--decider hybrid` to keep

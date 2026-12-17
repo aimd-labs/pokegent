@@ -18,6 +18,7 @@ hybrid:
   escalate_on_no_progress: true
   escalate_unknown_scene: true
   force_agent_after_repeats: 2
+  # visual_diagnosis: true # opt-in, read-only agent sidecar; see docs/visual-diagnosis.md
 battle:
   opponent_knowledge: guide # guide | fair_play
 field:
