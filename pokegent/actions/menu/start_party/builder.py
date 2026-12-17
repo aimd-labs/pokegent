@@ -279,6 +279,14 @@ def _cant_use_here(snapshot: StateSnapshot, key: str) -> str | None:
     # entry is directed there instead of being a legal action.
     if key == "party_action:field_move:70":
         return "use_strength_beside_the_boulder"
+    # Same class, live-0746: Cut (move 15) is target-dependent too.  Confirm inside a Pokemon
+    # Center closes the party and the ROM answers the overworld cut interaction with a scripted
+    # message the ``select`` selector cannot dismiss -> 1832 frames to E_WAIT_TIMEOUT_FRAMES, three
+    # identical attempts, run ended.  Cut targets are owned by the field family (``cut:<id>`` from
+    # ``field.free`` is offered only when a cuttable tree is adjacent, so no dialog is ever left
+    # dangling), so direct the party-action entry there.
+    if key == "party_action:field_move:15":
+        return "use_cut_beside_the_tree"
     return None
 
 

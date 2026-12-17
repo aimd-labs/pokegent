@@ -60,6 +60,9 @@ POST_PC_DESTINATION = "dialog.pc_destination"
 POST_WHITEOUT_DONE = "dialog.whiteout_done"
 POST_LIST_CLOSED = "dialog.list_closed"
 POST_LIST_MOVED = "dialog.list_moved"
+POST_MENU_ADVANCED = "menu.advanced"
+# Rows that turn the menu to its other page instead of closing it.
+PAGE_STEP_KEYS = frozenset({"ferry:more", "route:ferry:more"})
 
 TASK_YES_NO = "Task_YesNoMenu_HandleInput"
 TASK_MULTICHOICE = "Task_MultichoiceMenu_HandleInput"
@@ -646,7 +649,13 @@ class DialogBuilder:
                     if legality.chooseable
                     else None,
                     executor_args={"index": i} if legality.chooseable else {},
-                    postcondition_ref=(POST_PC_DESTINATION if is_pc else POST_PROMPT_CLOSED)
+                    postcondition_ref=(
+                        POST_PC_DESTINATION
+                        if is_pc
+                        else POST_MENU_ADVANCED
+                        if key in PAGE_STEP_KEYS
+                        else POST_PROMPT_CLOSED
+                    )
                     if legality.chooseable
                     else None,
                     risk=Risk.NORMAL,
@@ -663,6 +672,7 @@ class DialogBuilder:
                         "menu_outcome": f"selects '{label}'",
                         "menu_risk": "none",
                         "menu_reversible": True,
+                        **({"page_step": True} if key in PAGE_STEP_KEYS else {}),
                         **menu_facts,
                     },
                     semantic_prompt=question,
@@ -673,6 +683,8 @@ class DialogBuilder:
                     expected_postcondition=(
                         "The selected PC destination scene is reached."
                         if is_pc
+                        else "The menu turns to its other page and stays open."
+                        if key in PAGE_STEP_KEYS
                         else "The menu closes and the script continues."
                     ),
                     action_contract=ActionContract(

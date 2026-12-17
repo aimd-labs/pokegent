@@ -68,6 +68,7 @@ from pokegent.options.models import (
     DecisionFrame,
     Legality,
     PayloadLeakError,
+    RejectedChoiceLimit,
     StaleDecision,
     check_choice,
     to_system_one_payload,
@@ -131,6 +132,49 @@ PERMANENT_REJECTED_CODES = frozenset(
 #: failure is a hard recovery limit: even a CONTINUE-answering sink may not churn it (mirrors
 #: the second-exhausted-window rule); the terminal policy is the existing SAFE_PAUSE one.
 PERMANENT_REJECTED_LIMIT = 3
+
+#: Typed recovery reasons for no-progress verdicts (issue #133). Every bounded recovery stop or
+#: pause names one of these reasons in the ``progress.stuck`` details, the escalation request and
+#: ``summary.stop_details`` (key ``recovery_reason``). A typed reason states only what the run
+#: actually observed; prerequisite or replacement suggestions stay with the supervising agent.
+RECOVERY_REASON_NO_EFFECT = "no_effect_action"
+RECOVERY_REASON_BLOCKED = "blocked_path"
+RECOVERY_REASON_MAP_CYCLE = "map_cycle"
+RECOVERY_REASON_EMULATOR = "emulator_failure"
+RECOVERY_REASON_UNKNOWN_SCENE = "scene_unknown"
+RECOVERY_REASON_UNSUPPORTED = "prompt_unsupported"
+RECOVERY_REASON_DECISION_LIMIT = "decision_limit"
+RECOVERY_REASON_OPTION_LOOP = "option_loop"
+RECOVERY_REASON_ALTERNATING = "alternating_without_progress"
+RECOVERY_REASON_EXIT_CYCLE = "exit_cycle"
+RECOVERY_REASON_RECOVERY_EXHAUSTED = "recovery_window_exhausted"
+RECOVERY_REASON_NO_BUILDER = "no_builder"
+RECOVERY_REASON_OBJECTIVE_REVIEW = "objective_review"
+RECOVERY_REASON_UNKNOWN = "unknown"
+
+
+def _blocked_path_reason(kind: EscalationKind, details: Mapping) -> str:
+    """Typed recovery reason for an escalation: an explicit observation wins, then the kind."""
+    explicit = details.get("recovery_reason")
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    if kind is EscalationKind.NO_PROGRESS:
+        # The no-progress detectors already name their verified class in details; anything
+        # reaching the escalation without one is an unproductive action.
+        return RECOVERY_REASON_NO_EFFECT
+    if kind is EscalationKind.BUSY_STUCK:
+        return "scene_busy_stuck"
+    if kind is EscalationKind.UNKNOWN_SCENE:
+        return RECOVERY_REASON_UNKNOWN_SCENE
+    if kind is EscalationKind.UNSUPPORTED_SCENE or kind is EscalationKind.ESCALATE_SCENE:
+        return RECOVERY_REASON_UNSUPPORTED
+    if kind is EscalationKind.NO_BUILDER:
+        return RECOVERY_REASON_NO_BUILDER
+    if kind is EscalationKind.NO_LEGAL_OPTION:
+        return "no_legal_option"
+    if kind is EscalationKind.OBJECTIVE_REVIEW:
+        return RECOVERY_REASON_OBJECTIVE_REVIEW
+    return RECOVERY_REASON_UNKNOWN
 
 
 def _executor_args_key(option) -> tuple:
@@ -1097,6 +1141,23 @@ class Runner:
         if callable(notify):
             notify()
 
+    def _no_progress_recovery_reason(self, reason: str) -> str:
+        """Classify a bounded no-progress verdict by the detector evidence it observed."""
+        if reason == "agent recovery window exhausted":
+            return RECOVERY_REASON_RECOVERY_EXHAUSTED
+        if reason.startswith("decision_limit:"):
+            return RECOVERY_REASON_DECISION_LIMIT
+        if reason.startswith("option_loop:"):
+            return (RECOVERY_REASON_MAP_CYCLE if self._progress.map_cycle_proven(reason)
+                    else RECOVERY_REASON_OPTION_LOOP)
+        if reason.startswith("alternating_without_progress:"):
+            return (RECOVERY_REASON_MAP_CYCLE if self._progress.map_cycle_proven(reason)
+                    else RECOVERY_REASON_ALTERNATING)
+        if reason.startswith("exit_cycle:"):
+            return (RECOVERY_REASON_MAP_CYCLE if self._progress.map_cycle_proven(reason)
+                    else RECOVERY_REASON_EXIT_CYCLE)
+        return RECOVERY_REASON_UNKNOWN
+
     def _report_no_progress(self, reason: str, frame: DecisionFrame | None) -> RunStatus | None:
         """Report a detector verdict, then escalate through the bounded hybrid recovery gate."""
         scene_id = frame.scene_id if frame is not None else None
@@ -1105,6 +1166,9 @@ class Runner:
             "reason": reason,
             "decisions_since_progress": self._progress.decisions_since_progress,
             "last_progress_iteration": self._progress.last_progress_iteration,
+            # The typed reason names the detector's actual observation (issue #133), never an
+            # inferred cause: only loop evidence with two exact maps is a map cycle.
+            "recovery_reason": self._no_progress_recovery_reason(reason),
             **self._objective_ids(),
         }
         self._stop_reason_override = ("no_progress", {"reason": reason, **details})
@@ -1258,7 +1322,7 @@ class Runner:
                 EscalationKind.BUSY_STUCK,
                 perception.scene.scene_id,
                 ErrorCode.E_BUSY_STUCK,
-                {"waited_frames": outcome.frames},
+                {"waited_frames": outcome.frames, "recovery_reason": "scene_busy_stuck"},
             )
         return None
 
@@ -1389,20 +1453,25 @@ class Runner:
             return None
         self._no_options_streak = 0
         reasons = bounded_pause_reasons(frame)
+        blocked_route = frame.context.get("blocked_route")
+        details = {
+            "diagnostics": [
+                {
+                    "id": o.id,
+                    "legality": o.legality.value,
+                    **({"reason": o.facts["reason"]} if "reason" in o.facts else {}),
+                }
+                for o in frame.diagnostics
+            ]
+        }
+        if isinstance(blocked_route, str) and blocked_route:
+            # A field no-options frame is only a blocked path when the builder observed one.
+            details["recovery_reason"] = RECOVERY_REASON_BLOCKED
         return self._escalate(
             EscalationKind.NO_LEGAL_OPTION,
             frame.scene_id,
             ErrorCode.E_NO_LEGAL_OPTION,
-            {
-                "diagnostics": [
-                    {
-                        "id": o.id,
-                        "legality": o.legality.value,
-                        **({"reason": o.facts["reason"]} if "reason" in o.facts else {}),
-                    }
-                    for o in frame.diagnostics
-                ]
-            },
+            details,
             pause_details={"reasons": list(reasons)} if reasons else None,
         )
 
@@ -1421,8 +1490,14 @@ class Runner:
             block = getattr(perception.snapshot, "battle", None)
             if block is not None:
                 battle_details["battle_raw"] = battle_raw_details(
-                    block, perception.snapshot.snapshot_seq
+                    block,
+                    perception.snapshot.snapshot_seq,
+                    bag=getattr(perception.snapshot, "bag", None),
                 )
+        controls = frame.context.get("controls")
+        if isinstance(controls, Mapping) and isinstance(controls.get("withheld"), str):
+            # core field controls (#673) were withheld on this frame: say why, never silently
+            battle_details["controls_withheld"] = controls["withheld"]
         self._emit(
             EventType.OPTIONS_BUILT,
             scene_id=frame.scene_id,
@@ -1774,6 +1849,35 @@ class Runner:
                 # decision starts from a clear budget.
                 self._decision_stale_streak = 0
                 break
+            except RejectedChoiceLimit as exc:
+                last_decision = getattr(self.decider, "last_decision", None)
+                if isinstance(last_decision, dict):
+                    self._emit_shadow_observation(shown, last_decision, None)
+                self.counters.invalid_choices += 1
+                self.counters.stuck += 1
+                details = {
+                    "reason": (
+                        f"repeated rejected choice {exc.option_id}: "
+                        f"{exc.code.value} ({exc.repeats} identical)"
+                    ),
+                    "option_id": exc.option_id,
+                    "repeats": exc.repeats,
+                    "error_code": exc.code.value,
+                    **self._objective_ids(),
+                }
+                self._emit(
+                    EventType.PROGRESS_STUCK,
+                    scene_id=frame.scene_id,
+                    outcome="rejected_choice",
+                    details=details,
+                )
+                return self._stop_stuck(
+                    EscalationKind.NO_PROGRESS,
+                    frame.scene_id,
+                    exc.code,
+                    details,
+                    terminal=True,
+                )
             except StaleDecision as exc:
                 key = (frame.scene_id, self._goal_key(frame))
                 self._decision_stales[key] = self._decision_stales.get(key, 0) + 1
@@ -1919,6 +2023,7 @@ class Runner:
                 pause_details={"reasons": list(self._lost_decider_reasons(last_error, code))},
             )
 
+        frame = self._adopt_direct_request(frame, result)
         problem = check_choice(frame, result, allow_all=result.provider_id in {"agent", "external"})
         if problem is not None:
             last_decision = getattr(self.decider, "last_decision", None)
@@ -2043,6 +2148,70 @@ class Runner:
                 details={"attempts": outage_attempt},
             )
         return frame, result.option_id
+
+    def _adopt_direct_request(self, frame: DecisionFrame, result: ChoiceResult) -> DecisionFrame:
+        """Free mode (#690): carry an agent's ``press`` on the frame as the shared walk control.
+
+        Stage one of the direct-action log. The press is not checked against the candidate
+        list; the executor revalidates it against fresh RAM before any input (stage two) and
+        reports the verified movement outcome (stage three).
+        """
+        from pokegent.actions.field import direct
+
+        take = getattr(self.decider, "take_direct_request", None)
+        request = take() if callable(take) else None
+        if request is None or getattr(self.decider, "free_actions", False) is not True:
+            return frame
+        parsed = direct.parse_option_id(result.option_id)
+        if parsed is None or result.provider_id not in {"agent", "external"}:
+            return frame
+        offered = result.option_id in frame.all_chooseable_ids()
+        self._emit(
+            EventType.DIRECT_ACTION_REQUESTED,
+            scene_id=frame.scene_id,
+            request_id=frame.decision_id,
+            provider=result.provider_id,
+            outcome="requested",
+            details={**request, "option_id": result.option_id, "offered": offered},
+        )
+        return direct.with_press(frame, *parsed)
+
+    def _log_direct_result(self, frame: DecisionFrame, option_id: str, result: Any) -> None:
+        """Stages two and three of the direct-action log for an executed press."""
+        from pokegent.actions.field import direct
+
+        if not direct.is_direct(frame.get(option_id)):
+            return
+        status = getattr(getattr(result, "status", None), "value", None)
+        outcome = getattr(result, "movement_outcome", None) or (
+            direct.REJECTED if status == "rejected" else direct.UNVERIFIED
+        )
+        base = {"scene_id": frame.scene_id, "request_id": frame.decision_id}
+        error = getattr(result, "error_code", None)
+        self._emit(
+            EventType.DIRECT_ACTION_RESOLVED,
+            outcome="rejected" if status == "rejected" else "accepted",
+            details={
+                "option_id": option_id,
+                "reason": getattr(result, "reason", "") if status == "rejected" else "",
+                "error_code": error.value if error is not None and status == "rejected" else None,
+            },
+            **base,
+        )
+        if status == "rejected":
+            return
+        self._emit(
+            EventType.DIRECT_ACTION_OUTCOME,
+            outcome=outcome,
+            details={
+                "option_id": option_id,
+                "status": status,
+                "verified": getattr(result, "verified_outcome", None),
+                "interrupted_scene": getattr(result, "interrupted_scene", None),
+                "failure_reason": getattr(result, "failure_reason", None),
+            },
+            **base,
+        )
 
     def _emit_shadow_observation(
         self,
@@ -2325,6 +2494,7 @@ class Runner:
             )
         if self.executor.last_emulator_frame is not None:
             self._frame_no = self.executor.last_emulator_frame
+        self._log_direct_result(frame, option_id, result)
         if warp_key is not None:
             if self._interrupted_by_battle(result) and result.inputs_applied:
                 self._warp_battle_interrupts[warp_key] = warp_repeats + 1
@@ -2399,6 +2569,7 @@ class Runner:
                 "reason": result.reason,
                 "option_id": option_id,
                 "repeats": warp_repeats,
+                "recovery_reason": RECOVERY_REASON_BLOCKED,
                 **self._objective_ids(),
             }
             self.counters.stuck += 1
@@ -2448,6 +2619,11 @@ class Runner:
                 # the escalation carry the real failure code, not generic E_NO_PROGRESS
                 # (issue #133). Transient STALE_CODES keep their shape and their counter.
                 details["error_code"] = result.error_code.value
+                details["recovery_reason"] = (
+                    RECOVERY_REASON_EMULATOR
+                    if result.error_code is ErrorCode.E_EMULATOR
+                    else "rejected_choice"
+                )
                 details["reason"] = (
                     f"repeated rejected action {option_id}: "
                     f"{result.error_code.value} ({repeats} repeats)"
@@ -2519,6 +2695,7 @@ class Runner:
                         "option_id": option_id,
                         "repeats": self.config.no_progress_limit,
                         "scope": "objective+map",
+                        "recovery_reason": "postcondition_failed",
                         **self._objective_ids(),
                     },
                 )
@@ -2532,7 +2709,8 @@ class Runner:
                     EscalationKind.NO_PROGRESS,
                     frame.scene_id,
                     ErrorCode.E_NO_PROGRESS,
-                    {"option_id": option_id, "repeats": self.config.no_progress_limit},
+                    {"option_id": option_id, "repeats": self.config.no_progress_limit,
+                     "recovery_reason": "postcondition_failed"},
                 )
         elif result.status is ActionStatus.APPLIED:
             self._postcondition_attempts.pop((frame.scene_id, option_id), None)
@@ -2578,6 +2756,7 @@ class Runner:
                         "fingerprint": frame.state_fingerprint,
                         "repeats": self.config.no_progress_limit,
                         "window": self.config.no_progress_window,
+                        "recovery_reason": RECOVERY_REASON_NO_EFFECT,
                         **self._objective_ids(),
                     },
                 )
@@ -2589,7 +2768,8 @@ class Runner:
                     EscalationKind.NO_PROGRESS,
                     frame.scene_id,
                     ErrorCode.E_NO_PROGRESS,
-                    {"option_id": option_id, "repeats": self.config.no_progress_limit},
+                    {"option_id": option_id, "repeats": self.config.no_progress_limit,
+                     "recovery_reason": RECOVERY_REASON_NO_EFFECT},
                 )
         return None
 
@@ -2662,6 +2842,8 @@ class Runner:
         self._dialog_blocks.append(record)
 
     def _record_result(self, frame: DecisionFrame, option_id: str, result: ActionResult) -> None:
+        if isinstance(self.objectives, ObjectiveSession):
+            self.objectives.record_dex_action(frame, frame.get(option_id), result)
         if self._last_snapshot is not None and isinstance(self.perceiver, Perceiver):
             builder = self.perceiver.builders.for_scene(frame.scene_id)
             if isinstance(builder, FieldBuilder):
@@ -2687,6 +2869,7 @@ class Runner:
             "status": result.status.value,
             "error_code": result.error_code.value if result.error_code else None,
             "reason": result.reason,
+            "interrupted_scene": result.interrupted_scene,
             "elapsed_frames": result.elapsed_frames,
             "before_hash": result.before_hash,
             "after_hash": result.after_hash,
@@ -2786,6 +2969,9 @@ class Runner:
                 return review_status
         self.counters.escalations += 1
         self.coverage.escalated(scene_id or "scene.unknown")
+        # Every escalation the sink answers names its typed recovery reason (issue #133): a
+        # recorded failure recovers or pauses with a clear reason instead of an untyped kind.
+        details = {**details, "recovery_reason": _blocked_path_reason(kind, details)}
         self._emit(
             EventType.ESCALATION_REQUESTED,
             scene_id=scene_id,

@@ -119,7 +119,80 @@ def test_controls_are_withheld_without_a_controllable_avatar(change, monkeypatch
     else:
         scene = SceneResult(scene_id="field.free", confidence=1, busy=True, detector="synthetic")
     snap = snap.model_copy(update={"ui": ui})
-    assert not any(o.id.startswith("ctl:") for o in _frame_options(snap, scene))
+    draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=scene))
+    assert not any(o.id.startswith("ctl:") for o in draft.options)
+    # never silent: the draft says why (options.built publishes it as controls_withheld)
+    assert isinstance(draft.context["controls"]["withheld"], str)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ("script", "field not free: script running"),
+        ("locked", "field not free: script holds input"),
+        ("forced", "field not free: forced movement"),
+        ("menu", "field not free: start menu open"),
+        ("callback", "field not free: callback CB2_FadeIn"),
+    ],
+)
+def test_a_withheld_control_set_names_the_layer_that_blocks_it(change, reason, monkeypatch):
+    """Live 12.12. Sevault Canyon: after a battle the frame said only "field not free (script,
+    lock, menu or forced movement)", so the player had to guess which layer held the field. The
+    reason must name the RAM layer that fails, without changing when the controls are withheld.
+    """
+    _planner_blind(monkeypatch)
+    snap = _start()
+    ui = snap.ui
+    assert ui is not None
+    if change == "script":
+        script = ui.script.model_copy(update={"running": True, "status_name": "running"})
+        ui = ui.model_copy(update={"script": script})
+    elif change == "locked":
+        script = ui.script.model_copy(update={"controls_locked": True})
+        ui = ui.model_copy(update={"script": script})
+    elif change == "forced":
+        ui = ui.model_copy(update={"field": ui.field.model_copy(update={"forced_movement": True})})
+    elif change == "menu":
+        start = _ui(start=START_MENU, menu_type="start_menu").menu.start_menu
+        ui = ui.model_copy(update={"menu": ui.menu.model_copy(update={"start_menu": start})})
+    else:
+        assert ui.main.callback2 is not None
+        callback = ui.main.callback2.model_copy(update={"name": "CB2_FadeIn"})
+        ui = ui.model_copy(update={"main": ui.main.model_copy(update={"callback2": callback})})
+    snap = snap.model_copy(update={"ui": ui})
+    draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=FREE))
+    assert not any(o.id.startswith("ctl:") for o in draft.options)
+    assert draft.context["controls"] == {"withheld": reason}
+
+
+def _with_player(snap, **update):
+    player = snap.map.player.model_copy(update=update)
+    return snap.model_copy(update={"map": snap.map.model_copy(update={"player": player})})
+
+
+def test_controls_are_offered_on_an_idle_frame_whatever_the_avatar_controllable_bit(monkeypatch):
+    """Live 11.12. (Icefall Cave, maps 1:110-112): PLAYER_AVATAR_FLAG_CONTROLLABLE is 0 on most idle
+    overworld frames, so gating on it withheld the controls after every field action."""
+    _planner_blind(monkeypatch)
+    for flag in (False, True):
+        snap = _with_player(_start(), controllable_flag=flag)
+        draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=FREE))
+        assert {"ctl:walk:N:1", "ctl:press:a"} <= _ids(draft.options), flag
+        assert "withheld" not in draft.context["controls"]
+
+
+@pytest.mark.parametrize(("update", "reason"), [
+    ({"moving": True}, "player moving"),
+    ({"forced": True}, "forced movement"),
+])  # fmt: skip
+def test_a_moving_or_forced_avatar_withholds_the_controls_with_a_reason(
+    update, reason, monkeypatch
+):
+    _planner_blind(monkeypatch)
+    snap = _with_player(_start(), **update)
+    draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=FREE))
+    assert not any(o.id.startswith("ctl:") for o in draft.options)
+    assert draft.context["controls"] == {"withheld": reason}
 
 
 def test_the_observation_names_position_facing_and_surroundings():
@@ -318,6 +391,27 @@ class _Field:
         return None
 
 
+BUSY_FREE = SceneResult(scene_id="field.free", confidence=1, busy=True, detector="synthetic")
+BUSY_BATTLE = SceneResult(scene_id="battle.entering", confidence=1, busy=True, detector="synthetic")
+
+
+class _EncounterField(_Field):
+    """A step here rolls a wild encounter: the field stays busy, then the battle claims it."""
+
+    def __init__(self, snap, blocked=frozenset(), *, battle_at=420):
+        super().__init__(snap, blocked)
+        self.battle_at = battle_at
+        self.started = snap.emulator_frame or 0
+
+    def observe(self):
+        elapsed = (self.snap.emulator_frame or 0) - self.started
+        if elapsed >= self.battle_at:
+            return Observation(self.snap, BUSY_BATTLE)
+        if elapsed > 0:
+            return Observation(self.snap, BUSY_FREE)
+        return Observation(self.snap, FREE)
+
+
 @pytest.fixture
 def run(monkeypatch):
     def party_cut(_self, _ctx):
@@ -379,6 +473,22 @@ def test_walk_stops_at_the_first_blocked_step_within_its_budget(run):
     assert (game.snap.map.player.x, game.snap.map.player.y) == (22, 30)
     # One turn, two steps, one refused step: never the full eight.
     assert game.taps == ["right", "right", "right", "right"]
+
+
+def test_walk_that_rolls_a_wild_encounter_is_not_a_timeout(run):
+    """live-0753: 9 walks died with ``E_WAIT_TIMEOUT_FRAMES`` although the step did start a battle.
+
+    A wild encounter keeps the field busy through its intro (measured: the battle scene reads
+    ~300+ frames after the step), so the post-step busy wait expired on a *handoff* and the
+    player was handed a phantom failure for an action that worked.  Synthetic frames only:
+    nothing here is native evidence.
+    """
+    game = _EncounterField(_start(), battle_at=420)
+    player = game.snap.map.player
+    game._place(player.x, player.y, "E")
+    result = run(game, "ctl:walk:E:8")
+    assert result.error_code is not ErrorCode.E_WAIT_TIMEOUT_FRAMES, result.reason
+    assert result.status is ActionStatus.APPLIED, result.reason
 
 
 def test_face_and_press_are_verified(run):
@@ -455,12 +565,24 @@ def test_hybrid_escalates_a_controls_only_frame_without_calling_system_one(monke
     assert result.option_id == "ctl:walk:N:1"
 
 
-def test_hybrid_system_one_sees_only_planner_options(monkeypatch):
+def test_controls_persist_alongside_served_planner_options(monkeypatch):
+    # Regression: a free-field tile carrying served planner options must keep the
+    # always-available core controls in the frame the decider serves. #673 words them
+    # "always available", so a resolved planner route must never strip ctl:walk and the
+    # context.controls observation from the frame (Icefall Cave 1F: ctl vanished after
+    # one ctl:walk once served nav found the exit warp).
     claim = ChoiceResult(option_id=OPTION_ID, confidence=0.99, probabilities={OPTION_ID: 0.99},
                          provider_id="mock", model_id="mock", decision_id="d1")  # fmt: skip
     decider, seen = _hybrid(monkeypatch, claim)
     options = [o for o in _frame_options(_start()) if o.chooseable]
-    result = decider.decide(_decision_frame(options))
+    # A frame with BOTH served planner options and core controls.
+    ctl = [o for o in options if controls.is_control(o)]
+    planner = [o for o in options if not controls.is_control(o)]
+    served = _decision_frame((*planner, *ctl))
+    result = decider.decide(served)
     assert result.option_id == OPTION_ID
-    assert not any(o.id.startswith("ctl:") for o in seen[0].options)
-    assert "controls" not in seen[0].context
+    # The served frame must still offer the walking controls alongside the planner options.
+    seen_ids = {o.id for o in seen[0].options}
+    assert "ctl:walk:N:1" in seen_ids
+    assert "controls" in seen[0].context
+    assert any(controls.is_control(o) for o in seen[0].options)

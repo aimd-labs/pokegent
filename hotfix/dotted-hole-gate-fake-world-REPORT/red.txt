@@ -1,0 +1,43 @@
+F...F                                                                    [100%]
+=================================== FAILURES ===================================
+____________ test_physically_blocked_boulder_gate_demotes_goal_warp ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76bcab461690>
+
+    def test_physically_blocked_boulder_gate_demotes_goal_warp(monkeypatch):
+        warp = _run(
+            monkeypatch,
+            boulders=[_Boulder((4, 10))],
+            world=_FakeWorld(reached={(1, 10), (2, 10), (3, 10)}),
+            results={Goal("warp", (0,)): NoPlan(goal=Goal("warp", (0,)), reason="unsolvable")},
+        )
+    
+>       assert warp.legality in (Legality.UNAVAILABLE, Legality.UNSUPPORTED), warp.legality
+E       AssertionError: LEGAL
+E       assert <Legality.LEGAL: 'LEGAL'> in (<Legality.UNAVAILABLE: 'UNAVAILABLE'>, <Legality.UNSUPPORTED: 'UNSUPPORTED'>)
+E        +  where <Legality.LEGAL: 'LEGAL'> = Option(id='warp:91:7:0', label='Go through the cave entrance to Dotted Hole 1F', description='invented', legality=<Leg...None, effect_description=None, irreversible=False, source_task=None, expected_postcondition=None, action_contract=None).legality
+
+tests/test_dotted_hole_unsolvable_gate_blocks_warp.py:125: AssertionError
+______________ test_rearms_after_state_change_makes_gate_solvable ______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x76bcab457f50>
+
+    def test_rearms_after_state_change_makes_gate_solvable(monkeypatch):
+        away = _WARP_ID
+        blocked = {Goal("warp", (0,)): NoPlan(goal=Goal("warp", (0,)), reason="unsolvable")}
+        cleared = {}  # solver now sees every exit done/reachable: the gate is no longer blocked
+    
+        # frame 1: proven-unsolvable gate -> demoted
+        warp1 = _run(
+            monkeypatch, boulders=[_Boulder((4, 10))],
+            world=_FakeWorld(reached={(1, 10), (2, 10), (3, 10)}), results=blocked,
+        )
+>       assert not warp1.chooseable and warp1.id == away
+E       AssertionError: assert (not True)
+E        +  where True = Option(id='warp:91:7:0', label='Go through the cave entrance to Dotted Hole 1F', description='invented', legality=<Leg...None, effect_description=None, irreversible=False, source_task=None, expected_postcondition=None, action_contract=None).chooseable
+
+tests/test_dotted_hole_unsolvable_gate_blocks_warp.py:196: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_dotted_hole_unsolvable_gate_blocks_warp.py::test_physically_blocked_boulder_gate_demotes_goal_warp
+FAILED tests/test_dotted_hole_unsolvable_gate_blocks_warp.py::test_rearms_after_state_change_makes_gate_solvable
+2 failed, 3 passed in 0.66s

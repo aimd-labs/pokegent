@@ -162,6 +162,34 @@ def _wall_between(state: MapState, a: tuple[int, int], b: tuple[int, int]) -> bo
 # -- the classifier -----------------------------------------------------------------------------
 
 
+def parked_waitstate(ui: UiEvidence | None) -> bool:
+    """A bytecode field script parked in waitstate with the controls already released.
+
+    The game's overworld loop reads the pad in that state, so it is a normal controllable field:
+    live-0415..0422, a Rock Smash battle ended and the script stayed in waitstate (the battle ran
+    ``EventScript_UseRockSmash``, the party took a level-up 78->79 and the game resumed the script
+    in waitstate) while the player could still walk.  #486/#487 replaced the earlier #485 busy
+    claim with this rule; the field *controls* gate (#673) must agree with it, or a frame the
+    detector calls ``field.free`` offers talk/item/bike but no walk (live-0752, Sevault Canyon).
+
+    Only the *stationary* waitstate relaxes.  A pending warp, a mid-step or an active fade means
+    the avatar is not decision-ready (entering a map transition, or mid-animation): those frames
+    stay busy/withheld (issue 487).
+    """
+    if ui is None or not getattr(ui, "valid", False):
+        return False
+    script, fe = ui.script, ui.field
+    return bool(
+        script.running is True
+        and script.status_name == "waiting"
+        and script.mode_name == "bytecode"
+        and not script.controls_locked
+        and not fe.warp_pending
+        and not fe.moving
+        and not fe.fade_active
+    )
+
+
 def classify(snapshot: StateSnapshot) -> Verdict | None:
     """The one field claim for ``snapshot``, or ``None`` (not ours / not provable)."""
     ui = snapshot.ui
@@ -192,26 +220,7 @@ def classify(snapshot: StateSnapshot) -> Verdict | None:
     # ``script.native`` is only set while the script mode is native, so it cannot be stale.
     if script.native is not None and script.native.name in MESSAGE_BOX_WAITS:
         return None
-    # A bytecode script parked in waitstate with the controls already released does not take input
-    # away: the game's own overworld loop reads the pad while it waits (live-0415..0422: a Rock
-    # Smash battle ended and the script stayed in waitstate; the player could walk).
-    # live-0415 detail for why the script stayed: the Rock Smash ran EventScript_UseRockSmash,
-    # the battle ended, the party took a level-up 78->79 and the game resumed the script in
-    # waitstate (still 'running'/bytecode, controls released). The classification below only makes
-    # that residual waitstate *playable* -- it does not end the script.
-    parked = (
-        script.running is True
-        and script.status_name == "waiting"
-        and script.mode_name == "bytecode"
-        and not script.controls_locked
-        # The relaxation is only the *stationary* waitstate. A pending warp, a mid-step or an
-        # active fade means the player is not decision-ready (they are entering a map transition,
-        # or the avatar is mid-animation): that frame must stay busy / None and never read as the
-        # controllable ``field.free`` the relaxation below enables (issue 487).
-        and not ui.field.warp_pending
-        and not ui.field.moving
-        and not ui.field.fade_active
-    )
+    parked = parked_waitstate(ui)
     if (script.running and not parked) or script.controls_locked:
         # a script (cutscene, trainer approach, scripted walk) holds the controls
         # a trainer approach is a RUNNING script with the controls locked and no fade; a locked
