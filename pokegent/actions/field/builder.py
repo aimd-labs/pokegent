@@ -736,9 +736,9 @@ class FieldBuilder:
             source.object_id
             for source in collect_sources
             if source.map_key == map_key
-            and source.kind == "npc"
+            and getattr(source, "kind", None) == "npc"
             and source.status == "locked"
-            and source.spawned_by is None
+            and getattr(source, "spawned_by", None) is None
         )
         targets = T.enumerate_targets(
             state,
@@ -2462,9 +2462,9 @@ class FieldBuilder:
         player_map = (state.identity.group, state.identity.number)
         out: list[Option] = []
         for source in collect_sources:
-            if source.kind != "npc" or source.status != "locked":
+            if getattr(source, "kind", None) != "npc" or source.status != "locked":
                 continue
-            if source.spawned_by is not None:
+            if getattr(source, "spawned_by", None) is not None:
                 continue
             # The hidden gem-giver's ROM position can differ from the reachable pedestal
             # tile the sealed-floor walk-fallback parks the player on (live Mt Ember Ruby
