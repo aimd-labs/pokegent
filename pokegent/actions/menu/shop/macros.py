@@ -229,7 +229,17 @@ def _sell_failure_cleanup(actor, perceiver, _ctx: StepContext) -> None:
         button = None
         bag = ui.menu.bag
         yes_no = ui.menu.yes_no
-        if yes_no is not None and yes_no.window_in_use:
+        start = getattr(ui.menu, "start_menu", None) if ui.menu is not None else None
+        if (
+            start is not None
+            and start.task_active is True
+            and getattr(ui, "menu_type", None) == "start_menu"
+        ):
+            # A START menu opened mid-sell (e.g. a stray START press at step 1) is not a
+            # shop scene: E.classify returns None for it. Close it with B so the shop
+            # prompt can be reached again instead of timing out at 600 frames.
+            button = "b"
+        elif yes_no is not None and yes_no.window_in_use:
             button = "b"
         elif ui.text.waiting_for_button:
             button = "a"
