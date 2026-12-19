@@ -8,11 +8,11 @@ from pathlib import Path
 
 from pokegent import local_data
 from pokegent.games.gen3.firered.rom import local_setup, rom_cache
+from pokegent.games.gen3.firered.rom.profile_input import load_profile_input
 from pokegent.games.gen3.firered.rom.rom_data import (
     ProfileError,
     UnsupportedRomError,
     identify_rom_image,
-    load_profiles,
     require_supported,
 )
 from pokegent.games.gen3.firered.rom.setup_source import PRET_COMMIT, TREE_SHA256
@@ -30,9 +30,10 @@ def current_identity(rom: str | os.PathLike[str] | None):
             if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 0x2000000:
                 raise ValueError('invalid ROM')
             image = handle.read(info.st_size + 1)
-        profiles = load_profiles()
-        identification = identify_rom_image(image, profiles)
-        profile = require_supported(identification, profiles)
+        # One reading of the profile document for identification, admission and the cache check.
+        profile_input = load_profile_input()
+        identification = identify_rom_image(image, profile_input.profiles)
+        profile = require_supported(identification, profile_input.profiles)
         if profile.profile_id != 'firered-us-rev0' or profile.pret_commit != PRET_COMMIT:
             raise ValueError('unsupported profile')
         setup = Path(os.environ[local_data.LOCAL_DATA_ENV]).expanduser().resolve()
@@ -45,7 +46,7 @@ def current_identity(rom: str | os.PathLike[str] | None):
         if index != hashlib.sha256((setup / 'pret_map_groups.json').read_bytes()).hexdigest():
             raise ValueError('index mismatch')
         cache = rom_cache.cache_root() / identification.sha1
-        if not rom_cache._valid_cache(cache, identification.sha1):
+        if not rom_cache._valid_cache(cache, identification.sha1, profile_input.sha256):
             raise ValueError('invalid cache')
         # Detect changes during admission, without claiming continuous filesystem authentication.
         local_setup._rerun(setup, expected)

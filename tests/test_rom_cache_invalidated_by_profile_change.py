@@ -17,10 +17,16 @@ from pathlib import Path
 
 import pytest
 
+from pokegent.games.gen3.firered.rom import profile_input as pi
 from pokegent.games.gen3.firered.rom import rom_cache as rc
 from pokegent.games.gen3.firered.rom.rom_data import PROFILES_PATH_ENV, default_profiles_path
 
 _ROM_SHA1 = "0123456789abcdef0123456789abcdef01234567"
+
+
+def _digest() -> str:
+    """The digest a build would record right now, through the same snapshot the build uses."""
+    return pi.load_profile_input().sha256
 
 
 @pytest.fixture
@@ -42,7 +48,7 @@ def _write_cache(directory: Path) -> None:
         "sha1": _ROM_SHA1,
         "generator_sha256": rc._generator_fingerprint(),
         "map_index_sha256": rc._map_index_digest(),
-        "profile_document_sha256": rc._profile_document_sha256(),
+        "profile_document_sha256": _digest(),
         "artifacts": list(rc.CACHE_FILES),
         "sha256": rc._artifact_digests(directory),
     }
@@ -50,29 +56,21 @@ def _write_cache(directory: Path) -> None:
 
 
 def test_profile_digest_tracks_the_profile_document(profile_copy: Path) -> None:
-    before = rc._profile_document_sha256()
-    profile_copy.write_text(
-        profile_copy.read_text(encoding="utf-8").replace(
-            "address: 0x08259754", "address: 0x0825973C"
-        ),
-        encoding="utf-8",
-    )
-    assert rc._profile_document_sha256() != before
+    before = _digest()
+    with profile_copy.open("a", encoding="utf-8") as handle:
+        handle.write("\n# a corrected address, re-indented, or a comment: any byte change counts\n")
+    assert _digest() != before
 
 
 def test_a_cache_from_the_previous_profile_is_rejected(profile_copy: Path, tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     _write_cache(cache)
-    assert rc._valid_cache(cache, _ROM_SHA1) is True
+    assert rc._valid_cache(cache, _ROM_SHA1, _digest()) is True
 
-    # The upgrade: same Python sources, same map index, one address in the profile corrected.
-    profile_copy.write_text(
-        profile_copy.read_text(encoding="utf-8").replace(
-            "address: 0x08259754", "address: 0x0825973C"
-        ),
-        encoding="utf-8",
-    )
-    assert rc._valid_cache(cache, _ROM_SHA1) is False
+    # The upgrade: same Python sources, same map index, the profile document touched.
+    with profile_copy.open("a", encoding="utf-8") as handle:
+        handle.write("\n# a corrected address, re-indented, or a comment: any byte change counts\n")
+    assert rc._valid_cache(cache, _ROM_SHA1, _digest()) is False
 
 
 def test_a_manifest_without_a_profile_digest_is_rejected(
@@ -84,4 +82,4 @@ def test_a_manifest_without_a_profile_digest_is_rejected(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest.pop("profile_document_sha256")
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    assert rc._valid_cache(cache, _ROM_SHA1) is False
+    assert rc._valid_cache(cache, _ROM_SHA1, _digest()) is False
