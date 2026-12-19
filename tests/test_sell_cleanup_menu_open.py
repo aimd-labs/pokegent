@@ -7,7 +7,7 @@ executor raised "unexpected scene 'menu.open' after step 1" and ran
 ``RuntimeError("sell failure cleanup did not restore the shop prompt")`` and the
 shop stayed closed with the item unsold.
 
-Contract: when the failing step's scene is ``menu.open``, the cleanup presses B
+Contract: when the START menu is open (``menu.open``), the cleanup presses B
 (the universal escape for an open START/system menu) until it returns to the shop
 prompt instead of raising.
 
@@ -18,23 +18,47 @@ from types import SimpleNamespace as NS
 
 from pokegent.actions.menu.shop import macros as M
 from pokegent.actions.menu.shop import refs as R
-from pokegent.actions.menu.system_flow import refs as SREF
-from pokegent.pipeline import Observation
 
-MENU_OPEN = NS(scene_id=SREF.MENU_OPEN, busy=False)
 SHOP_PROMPT = NS(scene_id=R.SHOP_PROMPT, busy=False)
-SELL_ITEM = NS(item_id=1, quantity=1)
 
 
-def _snap(*, scene="menu.open", valid=True):
+def _snap(start_menu_open: bool, valid: bool = True):
+    """Build a snapshot whose UI is either at the START menu or at the shop prompt.
+
+    Synthetic fixture only: nothing here is native evidence.
+    """
+    if start_menu_open:
+        menu = NS(
+            valid=True,
+            start_menu=NS(task_active=True, cursor_pos=0, num_items=5),
+            bag=None,
+            yes_no=None,
+        )
+        menu_type = "start_menu"
+    else:
+        menu = NS(
+            valid=True,
+            start_menu=None,
+            menu=NS(
+                cursor_pos=0,
+                min_cursor_pos=0,
+                max_cursor_pos=2,
+                window_in_use=True,
+                consistent=True,
+            ),
+            bag=None,
+            yes_no=None,
+        )
+        menu_type = None
     ui = NS(
         valid=valid,
         callback_id=None,
         main=NS(valid=True, in_battle=False, held_keys=0),
         tasks=NS(active=()),
         text=NS(waiting_for_button=False, printing=False),
-        menu=NS(valid=True, bag=None, yes_no=None),
+        menu=menu,
         field=NS(fade_active=False),
+        menu_type=menu_type,
     )
     return NS(
         usable=True,
@@ -45,7 +69,7 @@ def _snap(*, scene="menu.open", valid=True):
         health=NS(valid=True),
         ui=ui,
         party=(),
-        bag=(NS(pocket="items", items=(SELL_ITEM,)),),
+        bag=(NS(pocket="items", items=[NS(item_id=1, quantity=1)]),),
         player=NS(map_group=0, map_num=0, money=0),
         map=None,
         flags=None,
@@ -61,7 +85,7 @@ class _P:
     def observe(self):
         snap = self.snapshots[min(self.index, len(self.snapshots) - 1)]
         self.index += 1
-        return Observation(snap, MENU_OPEN)
+        return NS(snapshot=snap)
 
 
 class _A:
@@ -76,16 +100,27 @@ class _A:
         self.advances += frames
 
 
-def _classifier(sequence):
-    def classify(snapshot):
-        return sequence.pop(0)
-
-    return classify
+def _classify(snapshot):
+    """classify() returns None for menu.open (not a shop scene), SHOP_PROMPT otherwise."""
+    ui = snapshot.ui
+    if ui is None or not ui.valid:
+        return None
+    menu = getattr(ui, "menu", None)
+    if menu is None:
+        return None
+    start = getattr(menu, "start_menu", None)
+    if (
+        start is not None
+        and getattr(start, "task_active", False)
+        and getattr(ui, "menu_type", None) == "start_menu"
+    ):
+        return None  # menu.open — not a shop scene
+    return SHOP_PROMPT
 
 
 def test_cleanup_presses_b_for_menu_open_then_restores_shop_prompt(monkeypatch):
-    monkeypatch.setattr(M.E, "classify", _classifier([MENU_OPEN, MENU_OPEN, SHOP_PROMPT]))
-    perceiver = _P([_snap(), _snap(), _snap(scene="prompt")])
+    monkeypatch.setattr(M.E, "classify", _classify)
+    perceiver = _P([_snap(True), _snap(True), _snap(False)])
     actor = _A()
     ctx = NS()
     M._sell_failure_cleanup(actor, perceiver, ctx)
@@ -94,10 +129,11 @@ def test_cleanup_presses_b_for_menu_open_then_restores_shop_prompt(monkeypatch):
 
 
 def test_cleanup_still_bounds_menu_open_presses_then_fails_closed(monkeypatch):
-    monkeypatch.setattr(M.E, "classify", _classifier([MENU_OPEN] * 700))
-    perceiver = _P([_snap()] * 700)
+    monkeypatch.setattr(M.E, "classify", _classify)
+    perceiver = _P([_snap(True)] * 700)
     actor = _A()
     ctx = NS()
+
     import pytest
 
     with pytest.raises(RuntimeError, match="exceeded its verified input budget"):
