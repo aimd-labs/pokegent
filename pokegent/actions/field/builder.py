@@ -137,6 +137,129 @@ def _party_species_name(member: Any, tables: Any) -> str:
     return nickname or f"species {int(member.species)}"
 
 
+# -- field.free map observation (issue #827) ---------------------------------------------------
+#
+# Bounded, player-readable RAM/ROM map facts shown in the field.free frame: the avatar's tile
+# and its four neighbours, this map's warps, the live NPC/trainer objects, and the visible
+# item-ball spots. Only public-safe values end up here: no executor references, pointers,
+# scripts or nav stable keys (the payload leak guard would reject them anyway).
+
+_MAP_INFO_WARP_LIMIT = 8
+_MAP_INFO_OBJECT_LIMIT = 10
+_MAP_INFO_ITEM_LIMIT = 6
+_MAP_INFO_NEXT_DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1))
+# Object roles that are scenery, not something the player would talk to.
+_MAP_INFO_SCENERY_ROLES = frozenset(
+    {"item_ball", "cut_tree", "rock_smash", "boulder", "berry_tree"}
+)
+
+
+def _tile_facts(tile: Any) -> dict[str, Any]:
+    """A compact, leak-safe summary of one :class:`Tile` for the model.
+
+    Static collision/terrain knowledge only. ``terrain_walkable`` is not a legal
+    movement claim: the executor must never derive the right to step from it
+    (legality depends on elevation/occupancy checks owned by the Navigator).
+    """
+    return {
+        "terrain_walkable": tile.walkable,
+        "surfable": tile.surfable,
+        "terrain": tile.terrain,
+        "behavior": tile.behavior_name,
+        "ledge": tile.ledge,
+        "forced_move": tile.forced_move,
+        "tall_grass": tile.tall_grass,
+        "ice": tile.ice,
+        "interactive": tile.interactive,
+        "warp": tile.warp_index is not None,
+    }
+
+
+def map_info_observation(
+    state: MapState, player: Any, world_view: WorldView | None
+) -> dict[str, Any]:
+    """Build the ``map_info`` context for a ``field.free`` frame (#827).
+
+    Everything is derived from the live map state read from RAM (plus ROM-declared
+    warps and item spots of the current map). Sparse keys are omitted so an empty
+    map stays small; each list is capped so the payload stays bounded.
+    """
+    info: dict[str, Any] = {"avatar": {"x": player.x, "y": player.y}}
+    here = state.tile(player.x, player.y)
+    info["tile"] = _tile_facts(here)
+    neighbours: dict[str, Any] = {}
+    for dx, dy in _MAP_INFO_NEXT_DIRECTIONS:
+        nx, ny = player.x + dx, player.y + dy
+        if state.in_grid(nx, ny):
+            key = f"{dx:+d},{dy:+d}".replace("+0", "0")
+            neighbours[key] = _tile_facts(state.tile(nx, ny))
+    if neighbours:
+        info["neighbours"] = neighbours
+    warps = []
+    for warp in state.warps:
+        if len(warps) >= _MAP_INFO_WARP_LIMIT:
+            break
+        # Observation scope (#827 review): only warps whose tile is currently
+        # seen/in view are exposed; unseen warps stay out entirely.
+        if state.tile(warp.x, warp.y).knowledge != "observed":
+            continue
+        # Destination knowledge: there is no discovery capability for warp
+        # destinations yet, so a visible entry exposes only its footprint.
+        # dest_name/dest_* and dynamic are ROM-technical fields, never
+        # player-visible knowledge (coach policy 2026-12-20, #690 thread).
+        warps.append(
+            {
+                "index": warp.index,
+                "x": warp.x,
+                "y": warp.y,
+            }
+        )
+    if warps:
+        info["warps"] = warps
+    people = sorted(
+        (
+            obj
+            for obj in state.objects
+            if obj.role not in _MAP_INFO_SCENERY_ROLES
+            and obj.spawned
+            and obj.live is not None
+            and not obj.live.invisible
+            and not obj.live.off_screen
+        ),
+        key=lambda obj: (abs(obj.x - player.x) + abs(obj.y - player.y), obj.local_id),
+    )[:_MAP_INFO_OBJECT_LIMIT]
+    if people:
+        info["npcs"] = [
+            {
+                "id": obj.local_id,
+                "x": obj.x,
+                "y": obj.y,
+                "role": obj.role,
+                "knowledge": obj.knowledge,
+            }
+            for obj in people
+        ]
+    if world_view is not None:
+        visible_balls = {
+            obj.local_id
+            for obj in state.objects
+            if obj.role == "item_ball"
+            and obj.spawned
+            and obj.live is not None
+            and not obj.live.invisible
+            and not obj.live.off_screen
+            and obj.hidden_flag_set is not True
+        }
+        item_spots = [
+            {"x": item.x, "y": item.y, "kind": "item_ball"}
+            for item in world_view.items
+            if item.source == "object" and item.ref in visible_balls
+        ][:_MAP_INFO_ITEM_LIMIT]
+        if item_spots:
+            info["item_spots"] = item_spots
+    return info
+
+
 def _usable_escape_moves(map_state, party) -> tuple[tuple[int, str, int], ...]:
     """Return RAM-proven Dig/Teleport carriers usable on the current ROM map."""
     identity = snapshot_map_identity(map_state)
@@ -1415,6 +1538,9 @@ class FieldBuilder:
             "map": T.pretty_map_name(ident.name),
             "facing": _COMPASS.get(p.facing or "", "unknown"),
         }
+        map_info = map_info_observation(state, p, world_view)
+        if map_info:
+            context["map_info"] = map_info
         if collect_sources:
             context["collect_sources"] = [
                 {
