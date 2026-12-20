@@ -480,10 +480,14 @@ class NavigationPlanner:
         capability (Surf), ``plan_to_maps`` quietly serves the next reachable map in the
         requested set.  When any requested map is reachable only once a capability the party
         lacks is granted, attach a ``blocked_route_fact`` naming that capability and the
-        unreachable intended map, and add the requirement to ``unmet``, so the caller can see
-        the gate instead of chasing a worse-odds alternate.  The reachable route is preserved
-        (the player still has a plan).  Probes are skipped under an active objective-frame
-        budget so they can never flip a valid served plan into budget exhaustion.
+        unreachable intended map, so the caller can see the gate instead of chasing a
+        worse-odds alternate.  The reachable route is preserved (the player still has a plan),
+        and the requirement is kept OUT of ``unmet``: ``unmet`` is what the *served* route
+        needs, so merging the alternate's gate into it made a served plan with a real cost
+        report ``reachable`` False and had ``blocked_route``/``route_needs`` describe the route
+        the player is taking as blocked on that capability (closed #686 review).  Probes are
+        skipped under an active objective-frame budget so they can never flip a valid served
+        plan into budget exhaustion.
         """
         if objective_frame_budget_state() is not None:
             return None
@@ -509,11 +513,7 @@ class NavigationPlanner:
                     f"{self._map_name(target_key)} unreachable from the current position: "
                     f"needs {unmet}; serving {self._map_name(served_key)} as a reachable alternate"
                 )
-                return replace(
-                    plan,
-                    unmet=plan.unmet + (unmet,),
-                    blocked_route_fact=fact,
-                )
+                return replace(plan, blocked_route_fact=fact)
         return None
 
     def _probe_map_reachable(
