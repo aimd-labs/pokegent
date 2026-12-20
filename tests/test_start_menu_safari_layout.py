@@ -11,6 +11,7 @@ ROM uses: FLAG_SYS_SAFARI_MODE.
 Synthetic RAM/UI only; no emulator.
 """
 
+import pytest
 from test_field_start_menu_entry import START_MENU, _snap, _ui
 from test_start_bag_unsupported import _start_snapshot
 
@@ -67,25 +68,29 @@ def test_normal_field_layout_is_unchanged():
     assert keys.index("start:bag") == 2
 
 
-def test_start_role_index_resolves_safari_shift():
+def test_start_role_cursor_resolves_safari_shift():
     snapshot = _safari_snapshot(cursor=0)
-    assert M._start_role_index(snapshot, M.START_POKEMON) == 2
-    assert M._start_role_index(snapshot, M.START_BAG) == 3
-    # A non-role offset is passed through untouched.
-    assert M._start_role_index(snapshot, 4) == 4
+    assert M.FieldMacros._start_role_cursor(snapshot, M.START_POKEMON) == 2
+    assert M.FieldMacros._start_role_cursor(snapshot, M.START_BAG) == 3
+    # A role that is absent from the decoded layout is never guessed.
+    with pytest.raises(RuntimeError):
+        M.FieldMacros._start_role_cursor(snapshot, "start:unknown")
 
 
-def test_start_role_index_normal_field_keeps_fixed_indices():
+def test_start_role_cursor_normal_field_keeps_fixed_indices():
     snapshot = _start_snapshot()
-    assert M._start_role_index(snapshot, M.START_POKEMON) == 1
-    assert M._start_role_index(snapshot, M.START_BAG) == 2
+    assert M.FieldMacros._start_role_cursor(snapshot, M.START_POKEMON) == 1
+    assert M.FieldMacros._start_role_cursor(snapshot, M.START_BAG) == 2
 
 
-def test_start_role_index_falls_back_to_flag_when_menu_undecodable():
-    # Decode requires menu.task_active; a task-less snapshot must still resolve
-    # via the Safari flag, which is how the ROM decides the layout.
+def test_start_role_cursor_fails_closed_when_menu_undecodable():
+    # Decode requires menu.task_active; a task-less snapshot must fail closed
+    # instead of trusting a flag, so a select never presses A on an unverified
+    # row (the flag alone stays valid for decoding, not for guessing indices).
     snapshot = _snap().model_copy(
         update={"flags": FlagSet(set_ids=(C.FLAG_SYS_SAFARI_MODE,))}
     )
-    assert M._start_role_index(snapshot, M.START_BAG) == 3
-    assert M._start_role_index(snapshot, M.START_POKEMON) == 2
+    with pytest.raises(RuntimeError):
+        M.FieldMacros._start_role_cursor(snapshot, M.START_BAG)
+    with pytest.raises(RuntimeError):
+        M.FieldMacros._start_role_cursor(snapshot, M.START_POKEMON)
