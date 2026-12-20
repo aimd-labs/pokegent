@@ -1012,7 +1012,9 @@ class FieldBuilder:
             navigation_plan.target.local_id
             if navigation_plan is not None and navigation_plan.target.local_id is not None
             else objective_target.npc
-            if objective_target is not None
+            if objective_target is not None and objective_target.npc is not None
+            else getattr(getattr(resolved, "target", None), "npc", None)
+            if resolved is not None
             else None
         )
         world_view = self.world.view(snap) if self.world is not None else None
