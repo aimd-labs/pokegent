@@ -37,6 +37,10 @@ MAX_TOTAL_EVS = 510
 FLAGS_COUNT = 0x900
 NUM_FLAG_BYTES = (FLAGS_COUNT + 7) // 8  # 0x120
 SYS_FLAGS = 0x800
+# Set by EnterSafariMode (src/safari_zone.c) while inside the Safari Zone; the ROM
+# then builds the START menu with RETIRE prepended (src/start_menu.c
+# SetUpStartMenu_SafariZone), shifting POKEMON and BAG one position down.
+FLAG_SYS_SAFARI_MODE = SYS_FLAGS + 0x0
 FLAG_BADGE01_GET = SYS_FLAGS + 0x20
 NUM_BADGES = 8
 # include/constants/flags.h: boss clear flags (PRET_COMMIT above).
