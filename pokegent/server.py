@@ -56,7 +56,8 @@ WHEN_ANY = "any"
 WHEN_STEADY = "steady"
 WHEN_VALUES = (WHEN_ANY, WHEN_STEADY)
 #: Scenes the reader reports while the game is between maps or inside a script: the world is not
-#: ours to act in, so `when=steady` keeps waiting instead of returning them (see field/evidence).
+#: ours to act in, so `when=steady` marks their frame as a legal wait instead of handing it to a
+#: consumer that would fail on it (see field/evidence).
 STEADY_HOLD_SCENES = frozenset(
     {
         "field.map_transition",
@@ -66,6 +67,20 @@ STEADY_HOLD_SCENES = frozenset(
         "field.turning",
     }
 )
+#: Additive `/frame?when=steady` payload key: why a served frame must not be acted on.
+STEADY_WAIT_KEY = "wait"
+
+
+def _steady_wait_record(scene: str) -> dict[str, Any]:
+    """Machine-readable reason a `when=steady` consumer must not act on this frame.
+
+    The runner publishes these scenes while the world is between maps or inside a script and
+    withholds the controls on purpose; the transition itself is bounded by the runner's settle
+    budget, not by this poll.  Served, not hidden: a consumer that sees the record knows it is
+    in a legal wait (and that nothing was consumed), instead of being handed a frame it cannot
+    legally answer.
+    """
+    return {"kind": "transition", "scene": scene, "controls": "withheld", "owner": "runner"}
 #: Private, never-served identity used to bind optional image evidence to one decision (#619).
 _CAPTURE_IDENTITY_KEY = "_capture_identity"
 #: A consumer may attach an already bound image to this pending frame.
@@ -1133,21 +1148,29 @@ class ExternalDecider:
         ``{id, label, cost_steps, flags}`` plus one legend line per flag used; option ids are
         unchanged, so `/choose` reads exactly the same ids. The default stays byte-identical.
 
-        ``when="steady"`` keeps the poll open while the served scene is one the reader reports
-        for "not our turn" (map load, scripted movement, the avatar mid-step): the reply is then
-        the same empty-poller body a timeout already returns, never a frame with no options.
+        ``when="steady"`` marks a frame whose scene the reader reports for "not our turn" (a map
+        load, scripted movement, the avatar mid-step) with an explicit ``wait`` record instead of
+        hiding it: the frame is served exactly as the runner published it, with its own
+        ``frame_id``, and ``wait.kind == "transition"`` says the controls are withheld on purpose
+        and the runner owns the bounded no-input transition behind it.  An earlier cut kept the
+        poll open instead, so a consumer could only make progress once a *second* chooser retired
+        the hidden frame; holding the frame of a single executor can also walk straight into the
+        handoff budget.  The scene filter is not a readiness guarantee: it names the scenes where
+        the world is not ours to act in, so a frame in any other scene - including one the runner
+        published with no options - is served untouched.
         """
         with self._condition:
             timeout = self.frame_wait_timeout if wait_timeout is None else wait_timeout
             deadline = time.monotonic() + timeout
 
+            def hold_scene() -> str | None:
+                if when != WHEN_STEADY or self._frame is None:
+                    return None
+                scene = str(self._frame.get("scene") or "")
+                return scene if scene in STEADY_HOLD_SCENES else None
+
             def settled() -> bool:
-                frame = self._frame
-                if frame is None:
-                    return False
-                if when != WHEN_STEADY:
-                    return True
-                return str(frame.get("scene") or "") not in STEADY_HOLD_SCENES
+                return self._frame is not None
 
             while not settled() and self._status not in {"safe_pause", "stopped"}:
                 remaining = deadline - time.monotonic()
@@ -1166,6 +1189,9 @@ class ExternalDecider:
                     result["diagnostics"] = diagnostic_rows or {"total": 0, "items": []}
                 if detail == DETAIL_COMPACT:
                     _serve_compact(result, compact_rows or {})
+                wait_scene = hold_scene()
+                if wait_scene is not None:
+                    result[STEADY_WAIT_KEY] = _steady_wait_record(wait_scene)
                 status_result = (200, result)
             else:
                 status = self._status
