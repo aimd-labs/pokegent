@@ -59,7 +59,6 @@ from pokegent.games.gen3.firered.reader.ui_schemas import (
     stale_yes_no_window,
     yes_no_window_open,
 )
-from pokegent.games.gen3.firered.rom import constants as C
 from pokegent.games.gen3.moves.learn import confirm_learning
 from pokegent.games.gen3.moves.learn import replace_move as forget_move_macro
 from pokegent.pipeline import Observation
