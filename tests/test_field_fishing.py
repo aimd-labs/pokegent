@@ -170,6 +170,19 @@ def test_a_foreign_lock_is_not_a_fishing_cast():
     )
 
 
+def test_a_foreign_lock_never_passes_the_drive_cast_gate():
+    from pokegent.actions.field import fishing
+
+    gen = fishing.drive(
+        _obs("field.free", prevent_step=True, tasks=_tasks("Task_MessageWait"))
+    )
+    step = next(gen)
+    assert isinstance(step, WaitUntil)
+    assert step.max_frames == fishing.CAST_FRAMES
+    assert step.predicate is fishing.cast_started
+    gen.close()
+
+
 def test_unreadable_prevent_step_never_passes_the_cast_gate():
     from pokegent.actions.field import fishing
 
@@ -248,14 +261,20 @@ def test_verifier_rejects_an_unrelated_free_snapshot():
     )
 
 
+def _task(name="Task_Fishing", slot=3):
+    return SimpleNamespace(slot=slot, func=SimpleNamespace(name=name, ptr=0x08000001), data=())
+
+
 def _tasks(*names):
     return SimpleNamespace(
         valid=True,
-        active=[SimpleNamespace(func=SimpleNamespace(name=name)) for name in names],
+        active=tuple(_task(name, slot=slot) for slot, name in enumerate(names)),
+        signatures=tuple(sorted(names)),
+        count=len(names),
     )
 
 
-UNREADABLE_TASKS = SimpleNamespace(valid=False)
+UNREADABLE_TASKS = SimpleNamespace(valid=False, active=(), signatures=(), count=None)
 
 
 def _obs(
@@ -273,7 +292,7 @@ def _obs(
         field=SimpleNamespace(valid=True, prevent_step=prevent_step, fade_active=False),
         text=SimpleNamespace(valid=True, any_active=text_waiting, waiting_for_button=text_waiting),
         script=SimpleNamespace(valid=True, controls_locked=controls_locked),
-        tasks=tasks,
+        tasks=_tasks() if tasks is None else tasks,
     )
     return SimpleNamespace(
         scene=SimpleNamespace(scene_id=scene, busy=False),
