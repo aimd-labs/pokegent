@@ -17,6 +17,7 @@ Two rules shape the models:
 from __future__ import annotations
 
 import struct
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -186,6 +187,36 @@ BattleKind = Literal[
 # Battles whose decisions are local to this cartridge.  Link battles deliberately stay outside
 # the autonomous adapter: a local key press is a protocol decision shared with another console.
 LOCAL_BATTLE_KINDS = frozenset({"wild", "trainer", "double", "safari", "ghost", "tutorial"})
+
+#: Frames an open battle episode may pass through without corroborated exit evidence before the
+#: debt is dropped. ``gBattleOutcome`` keeps the label of the LAST battle until the next one starts,
+#: so a debt left open long enough would be closed by a byte that another battle wrote.
+BATTLE_EPISODE_MAX_UNRESOLVED = 8
+
+
+@dataclass
+class BattleEpisode:
+    """One battle, from the frame that entered it to the frame that positively left it.
+
+    ``ident`` is the snapshot sequence the battle was entered at. It is what keeps the episode's
+    identity across uncertain observations -- a dropped or unreadable frame neither restarts nor
+    closes the episode -- and what detects a restored state: a frame whose sequence predates the
+    battle cannot describe how it ended.
+    """
+
+    ident: int
+    in_battle: bool = True
+    #: the episode already produced its row (through ``battle.ended``) and must not produce another
+    spent: bool = False
+    unresolved: int = 0
+
+    def describes(self, snapshot_seq: int) -> bool:
+        return snapshot_seq >= self.ident
+
+    def withhold(self) -> bool:
+        """Count a frame that could not corroborate the exit; True when the debt is dropped."""
+        self.unresolved += 1
+        return self.unresolved >= BATTLE_EPISODE_MAX_UNRESOLVED
 
 
 class _F(BaseModel):
