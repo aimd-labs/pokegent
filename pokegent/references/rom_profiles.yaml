@@ -284,10 +284,10 @@ profiles:
         source: "scan: referenced 58-entry u16 TM01..TM50/HM01..HM08 move-id table; pointers at 0x08125A8C and 0x08125AAC; decomp: gTMHMMoves"
         verified_by: ["rom_scan: host ROM, 2026-10-10: TM38 -> FIRE BLAST (126), HM02 -> FLY (19), all 58 ids name valid ROM moves"]
       gEvolutionTable:
-        address: 0x0825973C
+        address: 0x08259754
         size: 16480
         source: "scan: gEvolutionTable[412][5] struct Evolution records; Clefairy record is EVO_ITEM/MOON_STONE/CLEFABLE; decomp: src/data/pokemon/evolution.h"
-        verified_by: ["rom_scan: host ROM, 2026-10-10: Clefairy evolves with Moon Stone into Clefable; Eevee has Fire/Thunder/Water Stone records"]
+        verified_by: ["rom_scan: host ROM BPRE rev0 sha1 41cb23d8dccc, 2026-12-12: all 412 rows decode to valid records (method 1..15, target 1..411) at this base and 3 garbage records at 0x0825973C; Eevee has 5 records incl. Fire/Thunder/Water Stone + Espeon/Umbreon, species 0/Vaporeon/Hitmontop rows empty"]
       sInGameTrades:
         address: 0x0826CF8C
         size: 540
@@ -678,6 +678,11 @@ profiles:
           - "ui_survey: historical local validation over 1279 raw mGBA states of this ROM in local RAM fixtures (RAM images), 2026-10-08: seen as gMain.callback2 in 1 states"
           - "rom_pool_refs: historical local validation on the host ROM (read-only), literal pool of CB2_LoadMap holds its pointer; CB2_LoadMap2 holds CB2_Overworld"
           - "ui_probe: historical local validation, real inputs on the real emulator via EmulatorActor, 2026-10-08, scenario overworld_warp: callback2 for the frames before the field resumes"
+      CB2_ChangeMapMain:
+        address: 0x080C9BD0
+        source: "discovered: pret pokefirered.sym (pret/pokefirered symbols branch, FireRed USA Rev 0) 080c9bd0 l 00000016 CB2_ChangeMapMain; decomp: static void CB2_ChangeMapMain (src/field_fadetransition.c: RunTasks / AnimateSprites / BuildOamBuffer / UpdatePaletteFade while ChangeMap fades the new map in)"
+        verified_by:
+          - "ui_survey: live run live-0730, 2026-12-12T04:02:05Z, three consecutive snapshots on map 3,49 (Three Island Dunsparce Tunnel warp) read gMain.callback2 = 0x080C9BD0 with inBattle clear and active task 0x080C9E30 (Task_FlashTransition_Exit_0) then 0x080C9EF0 (Task_FlashTransition_Exit_2); exit.json records the same pointers as fn:0x080C9BD0 / fn:0x080C9EF0"
       CB2_DoChangeMap:
         address: 0x080C9BFC
         source: "earlier AIMD Labs runtime reference: live pokemon-agent b49c8d9 firered/symbols.py CB2_DO_CHANGE_MAP (claims pret pokefirered.sym 338ec9d95); decomp: CB2_DoChangeMap (src/field_fadetransition.c?)"

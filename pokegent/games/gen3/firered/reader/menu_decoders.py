@@ -46,6 +46,24 @@ START_TARGETS = {
     "EXIT": {"scene": "field.free", "callback": "CB2_Overworld", "family": "field"},
 }
 
+# Inside the Safari Zone the ROM prepends RETIRE to the START menu
+# (src/start_menu.c SetUpStartMenu_SafariZone): the same engine that lists
+# POKEMON at index 1 / BAG at index 2 on a normal field lists POKEMON at 2 and
+# BAG at 3 there.  The menu has no SAVE row and always shows the Pokedex row.
+SAFARI_START_LABELS = ("RETIRE", "POKEDEX", "POKEMON", "BAG", "PLAYER", "OPTIONS", "EXIT")
+START_TARGETS_BY_LABEL = {
+    "RETIRE": {"scene": "field.free", "callback": "CB2_Overworld", "family": "field"},
+    **START_TARGETS,
+    # Safari's PLAYER row is the trainer card screen, same target as PLAYER CARD.
+    "PLAYER": START_TARGETS["PLAYER CARD"],
+}
+SAFARI_COUNT = len(SAFARI_START_LABELS)
+
+# The wanted START rows by role.  Only the roles the engine navigates to are
+# listed; both layouts share the same stable keys so navigation can resolve the
+# live index instead of trusting a fixed position.
+START_ROLE_KEYS = ("POKEMON", "BAG")
+
 
 def _bounded_pointer(address: int, size: int) -> bool:
     return any(
@@ -285,7 +303,13 @@ def decode_elevator_menu(
 
 
 def decode_start_menu(snapshot: StateSnapshot) -> MenuModel | None:
-    """Decode the fixed FireRed START labels using the RAM-reported item count."""
+    """Decode the FireRed START labels using the RAM-reported item count.
+
+    The Safari Zone menu prepends RETIRE (src/start_menu.c
+    SetUpStartMenu_SafariZone), so POKEMON and BAG shift one position down and
+    the menu has no SAVE row.  The layout is chosen by FLAG_SYS_SAFARI_MODE,
+    the same flag the ROM's own GetSafariZoneFlag reads.
+    """
     ui = snapshot.ui
     menu = ui.menu.start_menu if ui and ui.valid else None
     if menu is None or menu.task_active is not True:
@@ -293,7 +317,10 @@ def decode_start_menu(snapshot: StateSnapshot) -> MenuModel | None:
     count = menu.num_items
     if snapshot.flags is None:
         return None
-    labels = START_LABELS if snapshot.flags.is_set(C.FLAG_SYS_POKEDEX_GET) else START_LABELS[1:]
+    if snapshot.flags.is_set(C.FLAG_SYS_SAFARI_MODE):
+        labels = SAFARI_START_LABELS
+    else:
+        labels = START_LABELS if snapshot.flags.is_set(C.FLAG_SYS_POKEDEX_GET) else START_LABELS[1:]
     if not 0 < count <= len(labels):
         return None
     entries = tuple(
@@ -301,7 +328,7 @@ def decode_start_menu(snapshot: StateSnapshot) -> MenuModel | None:
             stable_key=f"start:{label.lower().replace(' ', '_')}",
             label=label,
             effect=f"open {label}",
-            target_screen=START_TARGETS[label],
+            target_screen=START_TARGETS_BY_LABEL[label],
         )
         for label in labels[:count]
     )

@@ -127,13 +127,28 @@ class RegionGraph:
             for trans in info.get("trans", ()):
                 src_region, dest_region = int(trans["from"]), int(trans["to"])
                 needs = tuple(trans.get("needs", ()))
+                kind = str(trans.get("kind", "transition"))
                 self._add(
                     (src_map[0], src_map[1], src_region),
                     (src_map[0], src_map[1], dest_region),
                     int(trans.get("cost", 1)),
                     needs,
-                    str(trans.get("kind", "transition")),
+                    kind,
                 )
+                # A one-way LEDGE DROP is physically enterable in search even though re-ascending
+                # is impossible: the player can descend OFF the ledge and be on the region it drops
+                # onto.  The drop's landing region must therefore be reachable from its source side,
+                # or any region that a ledge enters (e.g. Icefall 1F's elevated pool holding the
+                # Back warp) is cut out of the reachable set and its objective (map transitions it
+                # opens) is unsatisfiable.  Add the reverse edge so the drop counts as enterable.
+                if kind == "ledge":
+                    self._add(
+                        (src_map[0], src_map[1], dest_region),
+                        (src_map[0], src_map[1], src_region),
+                        int(trans.get("cost", 1)),
+                        needs,
+                        kind,
+                    )
 
     def _add(
         self, src: RegionKey, dest: RegionKey, cost: int, needs: tuple[str, ...], kind: str

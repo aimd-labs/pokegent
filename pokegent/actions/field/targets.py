@@ -933,8 +933,13 @@ def _step_off_and_back(nav: N.Navigator, start: N.Node) -> tuple[N.Move, ...] | 
 
 
 def unreachable_reason(state: MapState, target: Target, base: N.Navigator) -> str:
-    """Typed reason a target has no path now: the first cumulative relaxation that creates one
-    (``blocked_by_npc`` ... ``forced_movement``), else ``no_path``."""
+    """Typed reason a target has no path now: the first cumulative relaxation that creates one.
+
+    The ladder names the narrowest thing missing, ending at ``forced_movement`` (forced tiles are
+    all the route needs) / ``forced_blocked_by_static`` (an item ball or standing NPC sits on the
+    forced run) / ``forced_needs_field_move``, and only then the cumulative catch-all; a target
+    nothing relaxes is ``no_path``.
+    """
     for reason, constraints in N.relaxation_levels():
         nav = N.Navigator(state, constraints)
         search = nav.search()
