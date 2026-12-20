@@ -83,8 +83,8 @@ FOLDED: dict[str, CoverageDisposition] = {
     ),
     **_folded(
         ("menu.fly_map",),
-        "Fly macro owns the map selection and bounded cancel recovery",
-        "ExecutorSpec:field.fly_map_cancel",
+        "Fly macro owns the map readiness wait, the selection and bounded cancel recovery",
+        "ExecutorSpec:field.fly_map_wait + field.fly_map_resume + field.fly_map_cancel",
         "menu.fly_map",
     ),
     **_folded(

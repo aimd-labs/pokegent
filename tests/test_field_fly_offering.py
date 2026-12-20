@@ -301,3 +301,62 @@ def test_in_sevii_propagates_unexpected_lookup_errors(monkeypatch):
     monkeypatch.setattr(fly.map_names, "map_name", broken)
     with pytest.raises(ValueError):
         fly.in_sevii(0, 0)
+
+
+# -- menu.fly_map frame: readiness wait vs destination list ----------------------------------
+
+
+def _fly_map_draft(snap):
+    ctx = BuildContext(
+        snapshot=snap,
+        scene=SceneResult(scene_id="menu.fly_map", confidence=1, detector="invented"),
+    )
+    return FieldBuilder(field_menu=False).build(ctx)
+
+
+def test_fly_map_not_ready_offers_wait_and_cancel_but_no_destination(destinations):
+    snap = _snapshot(_outdoor_state()).model_copy(
+        update={
+            "ui": SimpleNamespace(
+                valid=True,
+                fly_map=SimpleNamespace(
+                    input_ready=False, cursor_x=None, cursor_y=None, region=0
+                ),
+            )
+        }
+    )
+    draft = _fly_map_draft(snap)
+    ids = [option.id for option in draft.options]
+    assert ids[0] == "wait_fly_ready"
+    assert "cancel" in ids
+    assert not [option.id for option in draft.options if option.id.startswith("fly:")]
+    wait = next(option for option in draft.options if option.id == "wait_fly_ready")
+    assert wait.chooseable
+    assert wait.executor_ref == "field.fly_map_wait"
+    assert wait.postcondition_ref == "field.fly_map_ready"
+
+
+def test_fly_map_ready_offers_destinations_without_wait(destinations):
+    snap = _snapshot(_outdoor_state()).model_copy(
+        update={
+            "ui": SimpleNamespace(
+                valid=True,
+                fly_map=SimpleNamespace(
+                    input_ready=True,
+                    cursor_x=2,
+                    cursor_y=2,
+                    region=0,
+                    selected_mapsec=1,
+                    selected_type=2,
+                ),
+            )
+        }
+    )
+    draft = _fly_map_draft(snap)
+    ids = [option.id for option in draft.options]
+    assert "wait_fly_ready" not in ids
+    assert [option.id for option in draft.options if option.id.startswith("fly:")] == [
+        "fly:DemoExit",
+        "fly:DemoLake",
+    ]
+    assert "cancel" in ids

@@ -288,6 +288,21 @@ def fly_map_cancelled(ctx: VerifyContext) -> bool:
     return ctx.scene.scene_id == E.FREE
 
 
+def fly_map_ready(ctx: VerifyContext) -> bool:
+    """The open Fly map reached its RAM-verified input state.
+
+    The region map builds asynchronously; a wait that returns while the scene is still
+    ``menu.fly_map`` is only success when the live cursor evidence is input-ready, so the
+    next decision frame can offer destinations. Leaving the scene also counts as done
+    (the map closed by other means; the next frame governs).
+    """
+    if ctx.scene.scene_id != "menu.fly_map":
+        return True
+    ui = getattr(ctx.after, "ui", None)
+    info = getattr(ui, "fly_map", None) if ui is not None else None
+    return info is not None and info.input_ready is True
+
+
 def dig_teleport_done(ctx: VerifyContext) -> bool:
     before, after = ctx.before.map, ctx.after.map
     return bool(
@@ -562,6 +577,7 @@ def verifier_specs(*, item_catalog: ItemCatalog | None = None) -> list[VerifierS
         ),
         VerifierSpec(B.PC_FLY, fly_done, max_frames=180, max_wall_s=20.0),
         VerifierSpec(B.PC_FLY_MAP_CANCEL, fly_map_cancelled, max_frames=1800, max_wall_s=90.0),
+        VerifierSpec(B.PC_FLY_MAP_WAIT, fly_map_ready, max_frames=240, max_wall_s=15.0),
         VerifierSpec(B.PC_DIG_TELEPORT, dig_teleport_done, max_frames=1800, max_wall_s=45.0),
         VerifierSpec(B.PC_TOOL, tool_done, max_frames=180, max_wall_s=20.0),
         VerifierSpec("field.item_used", item_used, max_frames=240, max_wall_s=20.0),

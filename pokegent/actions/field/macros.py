@@ -961,6 +961,14 @@ class FieldMacros:
                 macro_manages_busy=True,
             ),  # fmt: skip
             ExecutorSpec(
+                B.FLY_MAP_WAIT,
+                ExecutionKind.DETERMINISTIC,
+                self.wait_fly_map_ready,
+                allowed_scenes=frozenset({"menu.fly_map", UNKNOWN}),
+                max_frames=600,
+                settle_frames=240,
+            ),  # fmt: skip
+            ExecutorSpec(
                 B.FLY_MAP_CANCEL,
                 ExecutionKind.MACRO,
                 self.cancel_fly_map,
@@ -2979,6 +2987,26 @@ class FieldMacros:
             ),
             max_frames=2400,
             max_wall_s=90.0,
+        )
+
+    @staticmethod
+    def wait_fly_map_ready(ctx: StepContext) -> Step:
+        """Wait until the open Fly map reaches its input-ready state.
+
+        The region map builds asynchronously: states 0..3 draw the map and wait for the
+        palette fade; state 4 is the first that reads buttons (GetRegionMapInput).  A frame
+        served during the build has no RAM-verified cursor, so the model should wait rather
+        than cancel a map that is about to become usable.  Fail closed if the map never
+        becomes readable or the scene leaves ``menu.fly_map``.
+        """
+        return WaitUntil(
+            lambda o: (
+                (info := getattr(getattr(o.snapshot, "ui", None), "fly_map", None)) is not None
+                and getattr(info, "input_ready", None) is True
+            )
+            or o.scene.scene_id != "menu.fly_map",
+            max_frames=600,
+            failure_reason="Fly map never reached its RAM-verified input state",
         )
 
     def resume_fly_map(self, ctx):
