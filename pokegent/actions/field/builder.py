@@ -119,7 +119,9 @@ TEACH_HM = cut_door.TEACH_HM
 USE_FLASH = "field.use_flash"
 FLY_MAP_CANCEL = "field.fly_map_cancel"
 FLY_MAP_RESUME = "field.fly_map_resume"
+FLY_MAP_WAIT = "field.fly_map_wait"
 PC_FLY_MAP_CANCEL = "field.fly_map_cancelled"
+PC_FLY_MAP_WAIT = "field.fly_map_ready"
 
 
 def _party_species_name(member: Any, tables: Any) -> str:
@@ -694,6 +696,31 @@ class FieldBuilder:
                         ),
                     )
                 )
+        # The region map builds asynchronously: Task_FlyMap states 0..3 draw the map and wait
+        # for the palette fade, state 4 is the first that reads buttons.  A frame served during
+        # the build has no RAM-verified cursor yet (can_select False), so no destination may be
+        # guessed -- but offering only Cancel would force the player to close a map that was
+        # about to become usable.  Give the model a bounded wait; once the cursor is verified
+        # the fingerprint changes and the next decision frame carries the destination list.
+        if not can_select:
+            options.insert(
+                0,
+                Option(
+                    id="wait_fly_ready",
+                    label="Wait for the Fly map to become ready",
+                    description=(
+                        "The Fly map is still drawing/animating (cursor not RAM-verified yet). "
+                        "Wait a moment; destinations appear once the cursor is input-ready."
+                    ),
+                    legality=Legality.LEGAL,
+                    facts={"effect": "wait for fly map input state", "target": {"kind": "wait"}},
+                    executor_ref=FLY_MAP_WAIT,
+                    risk=Risk.LOW,
+                    postcondition_ref=PC_FLY_MAP_WAIT,
+                    verb="WAIT",
+                    expected_postcondition="The Fly map cursor is RAM-verified as input-ready.",
+                ),
+            )
         options.append(
             Option(
                 id="cancel",

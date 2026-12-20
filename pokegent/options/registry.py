@@ -33,7 +33,9 @@ _FORBID_REFS = {
         }
     ),
     "storage": frozenset({"system_flow.pc_storage"}),
-    "fly": frozenset({"field.use_fly", "field.fly_map_resume", "field.fly_map_cancel"}),
+    "fly": frozenset(
+        {"field.use_fly", "field.fly_map_resume", "field.fly_map_wait", "field.fly_map_cancel"}
+    ),
     "shop": frozenset(
         {
             "shop.main_cursor",
