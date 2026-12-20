@@ -59,6 +59,7 @@ from pokegent.games.gen3.firered.reader.ui_schemas import (
     stale_yes_no_window,
     yes_no_window_open,
 )
+from pokegent.games.gen3.firered.rom import constants as C
 from pokegent.games.gen3.moves.learn import confirm_learning
 from pokegent.games.gen3.moves.learn import replace_move as forget_move_macro
 from pokegent.pipeline import Observation
@@ -98,10 +99,31 @@ TRANSITION_WAIT_FRAMES = 6
 BIKE_ITEM = 360
 MENU_HOLD, MENU_WAIT = 4, 20
 START_POKEMON, START_BAG = 1, 2
+# Inside the Safari Zone the ROM prepends RETIRE to the START menu, so the bag
+# row moves from index 2 to 3 (and POKEMON from 1 to 2).  These constants stay
+# as the *role* selectors (the normal-field position); the live index is
+# resolved from the decoded menu so navigation works on both layouts.
 TM_CASE_ITEM, TM_CASE_POCKET = I.ITEM_TM_CASE, 1
 KEY_ITEMS_POCKET = 1
 # TM/HM teaching uses the verified TM Case path above.
 TMHM_POCKET = 3
+
+
+def _start_role_index(snapshot, wanted: int) -> int:
+    """Resolve a wanted START role (START_POKEMON/START_BAG) to its live index.
+
+    On a normal field POKEMON is 1 and BAG is 2.  Inside the Safari Zone the ROM
+    prepends RETIRE (src/start_menu.c SetUpStartMenu_SafariZone), so the same
+    rows sit at 2 and 3.  The ROM decides the layout with GetSafariZoneFlag() =
+    FlagGet(FLAG_SYS_SAFARI_MODE); mirror that exact flag instead of guessing
+    from the decoded rows, so the fixed field indices stay authoritative on both
+    layouts (decode is used only as an extra proof when it succeeds).
+    """
+    if wanted not in (START_POKEMON, START_BAG):
+        return wanted
+    if snapshot.flags is not None and snapshot.flags.is_set(C.FLAG_SYS_SAFARI_MODE):
+        return wanted + 1
+    return wanted
 
 
 def party_item_use_verified(
@@ -1073,14 +1095,15 @@ class FieldMacros:
         ui = obs.snapshot.ui
         if ui is None or ui.menu.start_menu is None:
             raise RuntimeError("Bicycle bag path could not open the START menu")
+        bag_index = _start_role_index(obs.snapshot, START_BAG)
         cursor = ui.menu.start_menu.cursor_pos
-        while cursor < 2:
+        while cursor < bag_index:
             obs = yield Tap("down", hold_frames=4, wait_frames=8)
             ui = obs.snapshot.ui
             if ui is None or ui.menu.start_menu is None:
                 raise RuntimeError("START menu disappeared while selecting Bag")
             cursor = ui.menu.start_menu.cursor_pos
-        while cursor > 2:
+        while cursor > bag_index:
             obs = yield Tap("up", hold_frames=4, wait_frames=8)
             ui = obs.snapshot.ui
             if ui is None or ui.menu.start_menu is None:
@@ -1380,7 +1403,7 @@ class FieldMacros:
         obs = yield from cls._move_cursor_gated(
             ctx,
             obs,
-            START_BAG,
+            _start_role_index(obs.snapshot, START_BAG),
             lambda snapshot: cls._start_menu(snapshot).cursor_pos,
             label="START Bag",
             limit=8,
@@ -1575,10 +1598,11 @@ class FieldMacros:
     @classmethod
     def _select_start(cls, ctx, wanted: int):
         obs = yield from cls._open_start(ctx)
+        target = _start_role_index(obs.snapshot, wanted)
         obs = yield from cls._move_cursor(
             ctx,
             obs,
-            wanted,
+            target,
             lambda snapshot: cls._start_menu(snapshot).cursor_pos,
             limit=8,
         )
