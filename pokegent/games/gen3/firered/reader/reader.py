@@ -721,12 +721,12 @@ class FireRedReader:
         # A display-only clock must not make otherwise legal state unusable.
         try:
             values = {}
-            for unit, field in (
+            for unit, fld in (
                 ("hours", "playTimeHours"),
                 ("minutes", "playTimeMinutes"),
                 ("seconds", "playTimeSeconds"),
             ):
-                offset, size = self._field(field, "SaveBlock2")
+                offset, size = self._field(fld, "SaveBlock2")
                 raw = sb2[offset : offset + size]
                 if len(raw) != size:
                     return None
