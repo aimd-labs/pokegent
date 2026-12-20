@@ -15,7 +15,7 @@ from pokegent.actions.field.verify import verifier_specs
 from pokegent.actions.items.options import ItemOptionBuilder
 from pokegent.actions.menu.dialog.detect import build_detectors as dialog_detectors
 from pokegent.errors import ErrorCode
-from pokegent.games.gen3.firered.reader.schemas import BagItem, BagPocket
+from pokegent.games.gen3.firered.reader.schemas import BagItem, BagPocket, FlagSet
 from pokegent.games.gen3.firered.reader.ui import UiEvidenceReader
 from pokegent.games.gen3.firered.reader.ui_schemas import (
     MenuEvidence,
@@ -23,6 +23,7 @@ from pokegent.games.gen3.firered.reader.ui_schemas import (
     SMenuInfo,
     StartMenuInfo,
 )
+from pokegent.games.gen3.firered.rom import constants as C
 from pokegent.games.gen3.firered.rom.rom_data import load_profiles
 from pokegent.options.models import DecisionFrame
 from pokegent.pipeline import Observation, Perception, PerceptionKind
@@ -143,7 +144,7 @@ class _FishingIO:
             ui, scene = self._field_ui(), "menu.start"
             ui = ui.model_copy(update={"menu": ui.menu.model_copy(update={
                 "start_menu": StartMenuInfo(
-                    cursor_pos=2, num_items=5, window_id=1, task_active=True,
+                    cursor_pos=2, num_items=7, window_id=1, task_active=True,
                 ),
             })})
         else:
@@ -164,6 +165,11 @@ class _FishingIO:
             ),),
             "snapshot_seq": self.frames + 1,
             "emulator_frame": self.frames,
+            # The START stage resolves the Bag row from the RAM layout: national
+            # rows need the Pokedex flag (BAG = row 2).
+            "flags": (
+                FlagSet(set_ids=(C.FLAG_SYS_POKEDEX_GET,)) if self.phase == "start" else FlagSet()
+            ),
         })
         if self.phase == "cast" and scene != "battle.entering":
             return Observation(snapshot, self.detectors.detect(snapshot))

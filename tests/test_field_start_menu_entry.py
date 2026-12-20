@@ -30,7 +30,8 @@ from pokegent.options.registry import BuildContext
 from pokegent.pipeline import Observation
 from pokegent.state.scenes import SceneResult
 
-START_MENU = {"cursor_pos": 0, "num_items": 2, "window_id": 0, "task_active": True}
+# Early-game START layout (FLAG_SYS_POKEDEX_GET unset): 6 rows, POKEMON first.
+START_MENU = {"cursor_pos": 0, "num_items": 6, "window_id": 0, "task_active": True}
 
 
 def _fn(name):

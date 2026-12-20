@@ -20,7 +20,9 @@ from pokegent.actions._exec.menu_executor import CursorExecutionError
 from pokegent.actions._exec.models import Advance, Interrupt, Tap, WaitUntil
 from pokegent.actions.field import fly
 from pokegent.actions.field.macros import FieldMacros
+from pokegent.games.gen3.firered.reader.schemas import FlagSet
 from pokegent.games.gen3.firered.reader.ui_schemas import UiEvidence
+from pokegent.games.gen3.firered.rom import constants as C
 from pokegent.pipeline import Observation
 from pokegent.state.scenes import SceneResult
 
@@ -56,7 +58,8 @@ def _task(name, slot=0):
 
 
 def _start_menu(cursor=1):
-    return {"cursor_pos": cursor, "num_items": 8, "window_id": 0, "task_active": True}
+    # Real national START layout (POKEDEX flag set): 7 rows, POKEMON at 1.
+    return {"cursor_pos": cursor, "num_items": 7, "window_id": 0, "task_active": True}
 
 
 def _action_window(cursor=0, maximum=1):
@@ -161,6 +164,9 @@ def _snap(*, ui, moves, state=None):
             "map": _map_state() if state is None else state,
             "party": (_member(0, moves), _member(1, ())),
             "ui": ui,
+            # The START stage resolves roles from the RAM layout: national rows
+            # require the Pokedex flag so POKEMON stays at row 1.
+            "flags": FlagSet(set_ids=(C.FLAG_SYS_POKEDEX_GET,)),
         }
     )
 

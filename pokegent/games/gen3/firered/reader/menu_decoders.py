@@ -59,10 +59,9 @@ START_TARGETS_BY_LABEL = {
 }
 SAFARI_COUNT = len(SAFARI_START_LABELS)
 
-# The wanted START rows by role.  Only the roles the engine navigates to are
-# listed; both layouts share the same stable keys so navigation can resolve the
-# live index instead of trusting a fixed position.
-START_ROLE_KEYS = ("POKEMON", "BAG")
+# The wanted START roles by stable key.  Both layouts share the same keys so
+# navigation can resolve the live index instead of trusting a fixed position.
+START_ROLE_KEYS = ("start:pokemon", "start:bag")
 
 
 def _bounded_pointer(address: int, size: int) -> bool:
@@ -321,7 +320,10 @@ def decode_start_menu(snapshot: StateSnapshot) -> MenuModel | None:
         labels = SAFARI_START_LABELS
     else:
         labels = START_LABELS if snapshot.flags.is_set(C.FLAG_SYS_POKEDEX_GET) else START_LABELS[1:]
-    if not 0 < count <= len(labels):
+    # The START menu renders the FULL flag-derived row set; a shorter RAM count means a
+    # stale or conflicting read, never a real shortened menu, so fail closed instead of
+    # decoding a wrong layout (keeps selectors from confirming an unverified row).
+    if count != len(labels):
         return None
     entries = tuple(
         MenuEntry(
@@ -330,7 +332,7 @@ def decode_start_menu(snapshot: StateSnapshot) -> MenuModel | None:
             effect=f"open {label}",
             target_screen=START_TARGETS_BY_LABEL[label],
         )
-        for label in labels[:count]
+        for label in labels
     )
     selected = menu.cursor_pos
     return MenuModel(

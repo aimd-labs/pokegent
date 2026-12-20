@@ -98,32 +98,15 @@ TRANSITION_WAITS = 60
 TRANSITION_WAIT_FRAMES = 6
 BIKE_ITEM = 360
 MENU_HOLD, MENU_WAIT = 4, 20
-START_POKEMON, START_BAG = 1, 2
-# Inside the Safari Zone the ROM prepends RETIRE to the START menu, so the bag
-# row moves from index 2 to 3 (and POKEMON from 1 to 2).  These constants stay
-# as the *role* selectors (the normal-field position); the live index is
-# resolved from the decoded menu so navigation works on both layouts.
+# START roles are STABLE KEYS in the RAM-backed start-menu layout, not raw row indices:
+# early game (FLAG_SYS_POKEDEX_GET unset) renders POKEMON at index 0 and BAG at index 1,
+# so resolving roles through the decoded layout keeps every caller on the true row.
+START_POKEMON = "start:pokemon"
+START_BAG = "start:bag"
 TM_CASE_ITEM, TM_CASE_POCKET = I.ITEM_TM_CASE, 1
 KEY_ITEMS_POCKET = 1
 # TM/HM teaching uses the verified TM Case path above.
 TMHM_POCKET = 3
-
-
-def _start_role_index(snapshot, wanted: int) -> int:
-    """Resolve a wanted START role (START_POKEMON/START_BAG) to its live index.
-
-    On a normal field POKEMON is 1 and BAG is 2.  Inside the Safari Zone the ROM
-    prepends RETIRE (src/start_menu.c SetUpStartMenu_SafariZone), so the same
-    rows sit at 2 and 3.  The ROM decides the layout with GetSafariZoneFlag() =
-    FlagGet(FLAG_SYS_SAFARI_MODE); mirror that exact flag instead of guessing
-    from the decoded rows, so the fixed field indices stay authoritative on both
-    layouts (decode is used only as an extra proof when it succeeds).
-    """
-    if wanted not in (START_POKEMON, START_BAG):
-        return wanted
-    if snapshot.flags is not None and snapshot.flags.is_set(C.FLAG_SYS_SAFARI_MODE):
-        return wanted + 1
-    return wanted
 
 
 def party_item_use_verified(
@@ -1103,20 +1086,21 @@ class FieldMacros:
         ui = obs.snapshot.ui
         if ui is None or ui.menu.start_menu is None:
             raise RuntimeError("Bicycle bag path could not open the START menu")
-        bag_index = _start_role_index(obs.snapshot, START_BAG)
-        cursor = ui.menu.start_menu.cursor_pos
-        while cursor < bag_index:
-            obs = yield Tap("down", hold_frames=4, wait_frames=8)
-            ui = obs.snapshot.ui
-            if ui is None or ui.menu.start_menu is None:
-                raise RuntimeError("START menu disappeared while selecting Bag")
-            cursor = ui.menu.start_menu.cursor_pos
-        while cursor > bag_index:
-            obs = yield Tap("up", hold_frames=4, wait_frames=8)
-            ui = obs.snapshot.ui
-            if ui is None or ui.menu.start_menu is None:
-                raise RuntimeError("START menu disappeared while selecting Bag")
-            cursor = ui.menu.start_menu.cursor_pos
+        index = type(self)._start_role_cursor(obs.snapshot, START_BAG)
+        obs = yield from type(self)._move_cursor_gated(
+            ctx,
+            obs,
+            index,
+            lambda snapshot: type(self)._start_menu(snapshot).cursor_pos,
+            label="START Bag",
+            limit=8,
+        )
+        key = type(self)._selected_start_key(obs.snapshot)
+        if key != START_BAG:
+            raise RuntimeError(
+                f"Bicycle START Bag cursor converged but the selected key is {key!r}; "
+                "not confirming an unverified row"
+            )
         obs = yield Tap("a", hold_frames=4, wait_frames=120)
         ui = obs.snapshot.ui
         if ui is None or ui.menu.bag is None or not ui.menu.bag.bag_open:
@@ -1288,6 +1272,42 @@ class FieldMacros:
         return menu
 
     @classmethod
+    def _start_menu_model(cls, snapshot):
+        """The ONE coherent RAM-backed START layout (labels + cursor + selected key).
+
+        Fails closed when the layout evidence is missing or conflicting (None from the
+        decoder, empty rows, or a count that does not match the flag-derived START rows).
+        """
+        from pokegent.games.gen3.firered.reader.menu_decoders import decode_start_menu
+
+        model = decode_start_menu(snapshot)
+        if model is None or not model.entries:
+            raise RuntimeError("start menu layout is not readable or is conflicting")
+        return model
+
+    @classmethod
+    def _start_role_cursor(cls, snapshot, role: str) -> int:
+        """Row index of a START role inside the RAM-backed layout, or fail closed.
+
+        Mirrors the decoder: when FLAG_SYS_POKEDEX_GET is unset the game renders
+        ``START_LABELS[1:]``, so POKEMON is row 0 and BAG row 1; the fixed national
+        offsets (POKEMON=1, BAG=2) are wrong there.  A role that is absent from the
+        decoded layout (conflicting flags/labels) is never guessed.
+        """
+        model = cls._start_menu_model(snapshot)
+        for index, entry in enumerate(model.entries):
+            if entry.stable_key == role:
+                return index
+        raise RuntimeError(f"START role {role!r} is not present in the decoded layout")
+
+    @classmethod
+    def _selected_start_key(cls, snapshot) -> str | None:
+        try:
+            return cls._start_menu_model(snapshot).selected_key
+        except RuntimeError:
+            return None
+
+    @classmethod
     def _s_menu(cls, snapshot):
         menu = cls._ui(snapshot).menu.menu
         if menu is None or not menu.window_in_use or not menu.consistent:
@@ -1408,14 +1428,21 @@ class FieldMacros:
                 max_frames=90,
                 failure_reason="teach_tm could not open an input-ready START menu",
             )
+        index = cls._start_role_cursor(obs.snapshot, START_BAG)
         obs = yield from cls._move_cursor_gated(
             ctx,
             obs,
-            _start_role_index(obs.snapshot, START_BAG),
+            index,
             lambda snapshot: cls._start_menu(snapshot).cursor_pos,
             label="START Bag",
             limit=8,
         )
+        key = cls._selected_start_key(obs.snapshot)
+        if key != START_BAG:
+            raise RuntimeError(
+                f"START Bag cursor converged but the selected key is {key!r}; "
+                "not confirming an unverified row"
+            )
         obs = yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
 
         def bag_ready(current):
@@ -1604,16 +1631,25 @@ class FieldMacros:
         )
 
     @classmethod
-    def _select_start(cls, ctx, wanted: int):
+    def _select_start(cls, ctx, wanted: str):
         obs = yield from cls._open_start(ctx)
-        target = _start_role_index(obs.snapshot, wanted)
-        obs = yield from cls._move_cursor(
+        # Resolve the role from the coherent RAM-backed layout (flags may shift rows),
+        # move one verified row at a time, and NEVER press A on an unverified key.
+        index = cls._start_role_cursor(obs.snapshot, wanted)
+        obs = yield from cls._move_cursor_gated(
             ctx,
             obs,
-            target,
+            index,
             lambda snapshot: cls._start_menu(snapshot).cursor_pos,
+            label=f"START {wanted}",
             limit=8,
         )
+        key = cls._selected_start_key(obs.snapshot)
+        if key != wanted:
+            raise RuntimeError(
+                f"START {wanted} cursor converged but the selected key is {key!r}; "
+                "not confirming an unverified row"
+            )
         obs = yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
         if wanted == START_BAG:
             obs = yield WaitUntil(
