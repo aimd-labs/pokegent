@@ -243,6 +243,8 @@ def _snapshot(
     carrier: bool = True,
     badges: tuple[int, ...] = (K.BADGE_CASCADE,),
     flags_readable: bool = True,
+    cut_pp: int = 15,
+    is_egg: bool = False,
 ):
     base = snapshot()
     party = (
@@ -250,7 +252,8 @@ def _snapshot(
             SimpleNamespace(
                 slot=0,
                 species=6,
-                moves=(SimpleNamespace(move_id=I.MOVE_CUT, pp=15),),
+                is_egg=is_egg,
+                moves=(SimpleNamespace(move_id=I.MOVE_CUT, pp=cut_pp),),
             ),
         )
         if carrier
@@ -318,6 +321,33 @@ def test_absent_when_flags_are_unreadable():
 
 def test_absent_without_a_cut_carrier():
     assert _cut_door(_snapshot(carrier=False)) == []
+
+
+def test_zero_battle_pp_carrier_gets_the_same_door_option_as_a_positive_pp_one():
+    """The ROM's party-menu Cut checks move identity, not battle PP (#807)."""
+    zero, = _cut_door(_snapshot(cut_pp=0))
+    positive, = _cut_door(_snapshot(cut_pp=15))
+    assert zero.chooseable
+    assert dict(zero.executor_args) == dict(positive.executor_args)
+    assert zero.postcondition_ref == positive.postcondition_ref
+
+
+def test_zero_pp_cut_carrier_offers_no_lesson_and_no_pp_diagnostic():
+    snap = _at_cut_gate((I.MOVE_CUT, 0, 0, 0))
+    member = snap.party[0]
+    zero_pp = SimpleNamespace(
+        **{**vars(member), "moves": (SimpleNamespace(move_id=I.MOVE_CUT, pp=0),)}
+    )
+    snap = snap.model_copy(update={"party": (zero_pp,)})
+    options = _goal_options(snap)
+    assert not [o for o in options if o.executor_ref == "field.teach_hm"]
+    assert not [o for o in options if o.facts.get("capability") == "cut"]
+    assert [o for o in options if o.id == OPTION_ID and o.chooseable]
+
+
+def test_zero_pp_cut_carrier_still_needs_the_badge_and_a_non_egg_member():
+    assert _cut_door(_snapshot(cut_pp=0, badges=())) == []
+    assert _cut_door(_snapshot(cut_pp=0, is_egg=True)) == []
 
 
 def test_absent_without_the_cascade_badge():

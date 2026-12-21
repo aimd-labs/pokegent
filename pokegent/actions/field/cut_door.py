@@ -15,6 +15,7 @@ from pokegent.actions.field import targets as T
 from pokegent.actions.field.capabilities import field_capability
 from pokegent.games.gen3 import mechanics_ids as I
 from pokegent.games.gen3.firered.maps.map_schema import MapState
+from pokegent.games.gen3.firered.reader.capabilities import field_move_carriers
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.games.gen3.firered.rom.move_mappings import HM_MOVE_IDS
 from pokegent.goals.models import Objective
@@ -77,17 +78,13 @@ def target(
 
 
 def carrier_slot(snapshot: StateSnapshot) -> int | None:
-    """The first party member that knows Cut with PP left; None when no carrier is proven."""
-    for member in snapshot.party:
-        if getattr(member, "is_egg", False):
-            continue
-        for move in member.moves:
-            if int(move.move_id) != I.MOVE_CUT:
-                continue
-            if int(getattr(move, "pp", 0) or 0) <= 0:
-                continue
-            return int(member.slot)
-    return None
+    """The first non-egg party member that knows Cut; None when no carrier is proven.
+
+    The ROM's party-menu field move checks move identity, not battle PP, so a Cut with
+    0 PP still opens the door.
+    """
+    carriers = field_move_carriers(snapshot.party, I.MOVE_CUT)
+    return int(carriers[0].slot) if carriers else None
 
 
 def gate_closed(snapshot: StateSnapshot, state: MapState) -> bool:
@@ -185,7 +182,6 @@ def carrier_offer(
         missing["start_menu"] = "input-ready START menu access"
 
     compatible = False
-    exhausted_cut = False
     candidates = []
     if tables is None or tables.tmhm_move(I.ITEM_HM01_CUT) != I.MOVE_CUT:
         missing["hm01_mapping"] = "verified HM01 compatibility data"
@@ -195,7 +191,6 @@ def carrier_offer(
                 continue
             cut_moves = [move for move in member.moves if move.move_id == I.MOVE_CUT]
             if cut_moves:
-                exhausted_cut |= all(move.pp <= 0 for move in cut_moves)
                 continue
             if tables.can_learn_tmhm(member.species, I.ITEM_HM01_CUT) is not True:
                 continue
@@ -205,9 +200,7 @@ def carrier_offer(
                 power, forget = replacement
                 candidates.append((power, member.slot, forget, member.personality))
         if not candidates:
-            if exhausted_cut:
-                missing["cut_pp"] = "PP for the party's existing Cut move"
-            elif compatible:
+            if compatible:
                 missing["safe_move_slot"] = "a move slot that can be replaced safely"
             else:
                 missing["compatible_party_member"] = "a compatible Pokémon in the party"
