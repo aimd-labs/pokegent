@@ -179,6 +179,45 @@ def _map_changed(before, current) -> bool:
     )
 
 
+def _exit_yes_no_pair(ui) -> bool:
+    """The exit-area prompt's raw pair owns the sMenu slot: an allocated yes/no window plus a
+    live two-entry sMenu on that same window.
+
+    The confirming A of Dig/Teleport can leave the party action evidence (active hint and
+    action ids) readable for a frame or two while the exit-area prompt
+    (``Task_HandleFieldMoveExitAreaYesNoInput``) replaces the action list on the sMenu slot.
+    In this flow that pair is the prompt, whose input task may lag the window allocation by
+    one frame -- never a stale leftover, because the action list owned the slot until the
+    confirming A.
+    """
+    if not ui.valid or ui.menu is None:
+        return False
+    yn, sm = ui.menu.yes_no, ui.menu.menu
+    return bool(
+        yn is not None
+        and yn.window_in_use
+        and sm is not None
+        and sm.window_in_use
+        and sm.consistent
+        and sm.window_id == yn.window_id
+        and sm.min_cursor_pos == 0
+        and sm.max_cursor_pos == 1
+    )
+
+
+def _exit_yes_no_prompt_verified(ui) -> bool:
+    """The post-confirm prompt provably owns input, per the dialog ownership helpers (#117)."""
+    return D.party_exit_yes_no_open(ui) or D.yes_no_open(ui) or D.yes_no_task_menu_open(ui)
+
+
+def _dig_warp_leaving(obs, before) -> bool:
+    """The Dig/Teleport warp is already underway: an unnamed fade or a readable changed map."""
+    if obs.scene.scene_id in ("field.map_transition", UNKNOWN):
+        return True
+    m = obs.snapshot.map
+    return m is not None and _map_key(m) != _map_key(before)
+
+
 def _directional_warp_started(obs: Observation, start_map: tuple[int, int]) -> bool:
     """Whether a held arrow/stair direction has committed to one map transition.
 
@@ -1348,6 +1387,13 @@ class FieldMacros:
         ui = getattr(snapshot, "ui", None)
         party = ui.menu.party if ui is not None and ui.valid and ui.menu is not None else None
         if party is None or party.active_hint is False or not party.action_ids:
+            return None
+        # The confirming A of Dig/Teleport hands the sMenu slot to the exit-area YES/NO prompt
+        # while the party action evidence still lags: reading that two-entry prompt as the
+        # action list looks like a cursor that "moved away" from the confirmed move.  A prompt
+        # pair owning the slot is a surface change, not a moved cursor, so the confirm readback
+        # must see "no model" here (#864).
+        if _exit_yes_no_pair(ui):
             return None
         from pokegent.games.gen3.firered.reader.menu_decoders import decode_party_action
 
@@ -3219,14 +3265,82 @@ class FieldMacros:
             readback_retries=2,
             confirm_retries=2,
         )
-        yield WaitUntil(
-            lambda current: (
-                current.snapshot.map is not None
-                and (current.snapshot.map.identity.group, current.snapshot.map.identity.number)
-                != (before.identity.group, before.identity.number)
-            ),
-            max_frames=1800,
-            max_wall_s=45.0,
+        yield from self._complete_dig_teleport(obs, before)
+
+    def _complete_dig_teleport(self, obs, before):
+        """Own the Dig/Teleport hand-off up to a source-verified arrival on the new map.
+
+        The confirming A hands the screen to the exit-area YES/NO prompt
+        (``Task_HandleFieldMoveExitAreaYesNoInput``), whose window can be allocated one frame
+        before its input task installs.  Wait that out with no input, answer YES only once a
+        dialog ownership helper corroborates the prompt (verified cursor, the same pattern as
+        the Fly compatibility path), then wait out the warp fade in bounded no-input chunks
+        (``UNKNOWN_WAITS`` x ``UNKNOWN_WAIT_FRAMES``, like ``_wait_out_unknown``) until the
+        destination map is readable with coherent avatar placement.  A fade that never
+        resolves, or a destination that never becomes readable, raises a typed error so the
+        agent is never left believing Dig succeeded (#864).
+        """
+        prompt_verified = False
+        for _ in range(20):
+            ui = getattr(obs.snapshot, "ui", None)
+            if (
+                ui is not None
+                and ui.valid
+                and ui.menu is not None
+                and _exit_yes_no_prompt_verified(ui)
+            ):
+                prompt_verified = True
+                break
+            if _dig_warp_leaving(obs, before):
+                break
+            obs = yield Advance(UNKNOWN_WAIT_FRAMES)
+        else:
+            raise RuntimeError("Dig/Teleport exit prompt did not become input-verified")
+        if prompt_verified:
+            menu = self._s_menu(obs.snapshot)
+            if menu.cursor_pos != menu.min_cursor_pos:
+                raise RuntimeError("Dig/Teleport confirmation cursor is not verified on YES")
+            obs = yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
+        yield from self._await_dig_warp_arrival(obs, before)
+
+    @staticmethod
+    def _dig_warp_arrival_placed(snapshot, before) -> bool:
+        """The destination map is readable and the avatar placement is coherent."""
+        m = snapshot.map
+        return bool(
+            m is not None
+            and _map_key(m) != _map_key(before)
+            and m.player is not None
+            and isinstance(m.player.avatar_x, int)
+            and isinstance(m.player.avatar_y, int)
+        )
+
+    def _await_dig_warp_arrival(self, obs, before):
+        """Bounded no-input wait for the warp landing; never presses during the fade.
+
+        Advances in ``UNKNOWN_WAIT_FRAMES`` chunks inside the escape-rope chunk budget so
+        every frame is inspected and a slow fade cannot trip a single WaitUntil timeout.
+        Consecutive unknown frames beyond ``UNKNOWN_WAITS``, or an exhausted budget with no
+        coherent arrival, fail closed.
+        """
+        remaining = 8 * 300
+        unknown_waits = 0
+        while remaining:
+            if self._dig_warp_arrival_placed(obs.snapshot, before):
+                return
+            if obs.scene.scene_id == UNKNOWN:
+                unknown_waits += 1
+                if unknown_waits > UNKNOWN_WAITS:
+                    raise RuntimeError(
+                        "Dig/Teleport warp fade did not resolve to a readable scene"
+                    )
+            else:
+                unknown_waits = 0
+            chunk = min(UNKNOWN_WAIT_FRAMES, remaining)
+            obs = yield Advance(frames=chunk)
+            remaining -= chunk
+        raise RuntimeError(
+            "Dig/Teleport destination map never became readable with coherent placement"
         )
 
     def use_cut_door(self, ctx: StepContext):
