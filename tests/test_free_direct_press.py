@@ -40,7 +40,7 @@ YES_NO = SceneResult(scene_id="dialog.yes_no", confidence=1, detector="synthetic
     ("raw", "expected"),
     [
         ({"direction": "left", "duration": 1}, ("W", 1)),
-        ({"direction": "UP", "duration": 8}, ("N", 8)),
+        ({"direction": "UP", "duration": 4}, ("N", 4)),
         ({"direction": "east", "duration": 3}, ("E", 3)),
         ({"direction": "down"}, ("S", 1)),
     ],
@@ -82,7 +82,7 @@ def _without_left(monkeypatch):
     """The candidate generator offers every control except walking left (west)."""
     original = controls.control_options
 
-    def no_left(snapshot, scene):
+    def no_left(snapshot, scene, *, start=True):
         return [
             o for o in original(snapshot, scene)
             if not (o.facts.get("control") == "walk" and o.facts.get("direction") == "W")
@@ -179,8 +179,8 @@ def test_left_is_executed_and_verified_although_the_generator_does_not_offer_it(
 def test_an_offered_walk_and_a_press_share_one_executor_and_verifier(monkeypatch):
     _planner_blind(monkeypatch)
     game = _Game(_start())
-    offered = _field_frame(game.snap).get("ctl:walk:W:2")
-    pressed = direct.press_option("W", 2)
+    offered = _field_frame(game.snap).get("ctl:walk:W:4")
+    pressed = direct.press_option("W", 4)
     assert offered.id == pressed.id
     assert (pressed.executor_ref, dict(pressed.executor_args), pressed.postcondition_ref) == (
         offered.executor_ref, dict(offered.executor_args), offered.postcondition_ref,
@@ -188,9 +188,9 @@ def test_an_offered_walk_and_a_press_share_one_executor_and_verifier(monkeypatch
     # Already offered: the entry is replaced by the press, never duplicated, so the press
     # still reports a movement outcome.
     frame = _field_frame(game.snap)
-    adopted = direct.with_press(frame, "W", 2)
+    adopted = direct.with_press(frame, "W", 4)
     assert sorted(adopted.all_chooseable_ids()) == sorted(frame.all_chooseable_ids())
-    assert direct.is_direct(adopted.get("ctl:walk:W:2"))
+    assert direct.is_direct(adopted.get("ctl:walk:W:4"))
 
 
 def test_a_blocked_press_returns_blocked_not_success_and_no_retry(monkeypatch):
@@ -218,11 +218,11 @@ def test_a_blocked_press_returns_blocked_not_success_and_no_retry(monkeypatch):
 def test_the_press_ends_when_the_game_takes_over(event, outcome, scene, monkeypatch):
     _planner_blind(monkeypatch)
     game = _Game(_start(), events={(18, 30): event})
-    _frame_, _adopted, result = _press(game, "W", 8)
+    _frame_, _adopted, result = _press(game, "W", 4)
 
     assert result.movement_outcome == outcome, (result.status, result.reason)
     assert game.scene.scene_id == scene
-    # Turn, two steps; the walk never continues past the takeover (8 were requested).
+    # Turn, two steps; the walk never continues past the takeover (4 were requested).
     assert game.taps == ["left", "left", "left"]
 
 

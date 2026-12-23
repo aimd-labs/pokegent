@@ -100,6 +100,42 @@ the outcome. Unsafe or unknown legality fails closed. Some unknown scenes in hyb
 mode have a bounded conservative primitive window; it does not grant arbitrary input.
 See [runtime contracts](../contracts.md) and [bridge details](../server.md).
 
+## Optional visual diagnosis (hybrid agent handoff)
+
+If your agent is handling an escalated hybrid frame and wants an optional visual second opinion,
+enable `hybrid.visual_diagnosis: true`. It is default-off and requires `decider: hybrid` plus a
+configured System One provider. It is not needed for text-only agent mode and does not change the
+offered action set or legality.
+
+On an unknown-scene, bounded no-progress, repeated-option, or disagreement handoff, the served
+frame may include a top-level `diagnosis` request with the decision/frame identity, trigger,
+compact recent feedback, unavailable-option reasons, and a reference to the existing screenshot
+endpoint. Pixels are not sent on ordinary decisions. If a decision-bound image record is
+available, the request identifies its digest and binding; a fresh `/screenshot` is only a
+request-time observation.
+
+Answer with one `POST /diagnose` object that echoes the served identity, abstains or states
+bounded `scene`/`object`/`dialog`/`menu` claims, and optionally asks to reobserve, replan or name a
+missing semantic action. A claim-bearing answer must also echo the exact digest of the image it
+inspected. The answer is advisory only: it cannot authorize a choice, prove a hidden flag, change
+legality, write RAM, or create a new action id. A missing, stale, or mismatched digest, a replay,
+or a request/frame race is refused (HTTP 409/400), and the agent still chooses from the frame
+normally. See [optional visual diagnosis](../visual-diagnosis.md) for the request and response
+schema and the deterministic fallback rules.
+
+## Core field controls
+
+In the field, every frame with a controllable avatar also lists core controls next to the
+planner's options: `ctl:walk:<N|S|W|E>:<1|4>` (stops early when blocked or when the game takes
+over), `ctl:face:<dir>`, `ctl:press:a`, `ctl:press:b`, `ctl:press:start`, and
+`ctl:field_move:<cut|surf|strength|rock_smash|waterfall>` when a party member knows the move
+and the badge is owned. The frame state's `controls` block gives the map, position, facing,
+the predicted outcome of one step in each direction, and nearby warps and objects. Use them to
+explore, talk (face, then A) or enter a door when no planner option fits. Each one is still
+revalidated and verified; for a blocked walk the next frame's feedback `reason` ends in
+`blocked`. To play from the controls alone, set `field.planner: false` in your run config
+([configuration](../configuration.md#core-field-controls-and-the-planner-switch)).
+
 ## OpenAI-compatible System One model
 
 Create a private YAML file with this user configuration, replacing the endpoint
