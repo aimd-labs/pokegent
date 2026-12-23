@@ -136,6 +136,11 @@ def test_controls_are_withheld_without_a_controllable_avatar(change, monkeypatch
     assert isinstance(draft.context["controls"]["withheld"], str)
 
 
+def _with_player(snap, **update):
+    player = snap.map.player.model_copy(update=update)
+    return snap.model_copy(update={"map": snap.map.model_copy(update={"player": player})})
+
+
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
@@ -174,12 +179,6 @@ def test_a_withheld_control_set_names_the_layer_that_blocks_it(change, reason, m
     draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=FREE))
     assert not any(o.id.startswith("ctl:") for o in draft.options)
     assert draft.context["controls"] == {"withheld": reason}
-
-
-def _with_player(snap, **update):
-    player = snap.map.player.model_copy(update=update)
-    return snap.model_copy(update={"map": snap.map.model_copy(update={"player": player})})
-
 
 def test_controls_are_offered_on_an_idle_frame_whatever_the_avatar_controllable_bit(monkeypatch):
     """Live 11.12. (Icefall Cave, maps 1:110-112): PLAYER_AVATAR_FLAG_CONTROLLABLE is 0 on most idle
@@ -402,27 +401,6 @@ class _Field:
         return None
 
 
-BUSY_FREE = SceneResult(scene_id="field.free", confidence=1, busy=True, detector="synthetic")
-BUSY_BATTLE = SceneResult(scene_id="battle.entering", confidence=1, busy=True, detector="synthetic")
-
-
-class _EncounterField(_Field):
-    """A step here rolls a wild encounter: the field stays busy, then the battle claims it."""
-
-    def __init__(self, snap, blocked=frozenset(), *, battle_at=420):
-        super().__init__(snap, blocked)
-        self.battle_at = battle_at
-        self.started = snap.emulator_frame or 0
-
-    def observe(self):
-        elapsed = (self.snap.emulator_frame or 0) - self.started
-        if elapsed >= self.battle_at:
-            return Observation(self.snap, BUSY_BATTLE)
-        if elapsed > 0:
-            return Observation(self.snap, BUSY_FREE)
-        return Observation(self.snap, FREE)
-
-
 @pytest.fixture
 def run(monkeypatch):
     def party_cut(_self, _ctx):
@@ -494,6 +472,90 @@ def test_walk_stops_at_the_first_blocked_step_within_its_budget(run):
     assert game.taps == ["right", "right", "right", "right"]
 
 
+BUSY_FREE = SceneResult(scene_id="field.free", confidence=1, busy=True, detector="synthetic")
+BUSY_BATTLE = SceneResult(scene_id="battle.entering", confidence=1, busy=True, detector="synthetic")
+
+
+class _EncounterField(_Field):
+    """A step here rolls a wild encounter: the field stays busy, then the battle claims it."""
+
+    def __init__(self, snap, blocked=frozenset(), *, battle_at=420):
+        super().__init__(snap, blocked)
+        self.battle_at = battle_at
+        self.started = snap.emulator_frame or 0
+
+    def observe(self):
+        elapsed = (self.snap.emulator_frame or 0) - self.started
+        if elapsed >= self.battle_at:
+            return Observation(self.snap, BUSY_BATTLE)
+        if elapsed > 0:
+            return Observation(self.snap, BUSY_FREE)
+        return Observation(self.snap, FREE)
+
+
+@pytest.fixture
+def run(monkeypatch):
+    def party_cut(_self, _ctx):
+        yield Tap("cut")  # stands in for START -> party -> Cut, covered by the Flash tests
+
+    monkeypatch.setattr(macros.FieldMacros, "_use_party_field_move", party_cut)
+    _planner_blind(monkeypatch)
+    executors, verifiers = ExecutorRegistry(), VerifierRegistry()
+    for spec in macros.executor_specs():
+        executors.register(spec)
+    for spec in verify.verifier_specs():
+        verifiers.register(spec)
+
+    def choose(game, option_id):
+        options = {o.id: o for o in _frame_options(game.snap) if o.chooseable}
+        assert option_id in options, sorted(options)  # offered on the fresh frame
+        option = options[option_id]
+        executor = Executor(
+            game, executors, verifiers, _ScriptedPerceiver(game.observe),
+            clock=lambda: 0.0, interrupt_requested=lambda: False,
+        )  # fmt: skip
+        ctx = StepContext(option, option.executor_args, None, game.snap, FREE)
+        return executor._run(
+            executors.get(option.executor_ref), verifiers.get(option.postcondition_ref), ctx, {}
+        )
+
+    return choose
+
+
+def test_issue_661_sealed_door_is_passable_through_controls_alone(run):
+    game = _Field(_start())
+    for option_id in ("ctl:walk:E:4", "ctl:walk:N:4", "ctl:walk:N:1"):
+        result = run(game, option_id)
+        assert result.status is ActionStatus.APPLIED, (option_id, result.reason)
+        assert result.verified_outcome is True
+    player = game.snap.map.player
+    assert ((player.x, player.y), player.facing) == (BRAILLE_TILE, "N")
+
+    # The door is still shut: walking north is a typed, bounded failure, not a stall.
+    blocked = run(game, "ctl:walk:N:1")
+    assert blocked.status is ActionStatus.UNCERTAIN
+    assert blocked.error_code is ErrorCode.E_POSTCONDITION_NOT_MET
+    assert blocked.failure_reason == "blocked"
+
+    cut = run(game, "ctl:field_move:cut")
+    assert cut.status is ActionStatus.APPLIED, cut.reason
+    assert game.snap.flags.is_set(FLAG_USED_CUT_ON_RUIN_VALLEY_BRAILLE)
+
+    entered = run(game, "ctl:walk:N:1")
+    assert entered.status is ActionStatus.APPLIED, entered.reason
+    ident = game.snap.map.identity
+    assert (ident.group, ident.number) == DOTTED_HOLE
+
+
+def test_walk_stops_at_the_first_blocked_step_within_its_budget(run):
+    game = _Field(_start(), blocked={(23, 30)})
+    result = run(game, "ctl:walk:E:4")
+    assert result.status is ActionStatus.APPLIED
+    assert (game.snap.map.player.x, game.snap.map.player.y) == (22, 30)
+    # One turn, two steps, one refused step: never the full eight.
+    assert game.taps == ["right", "right", "right", "right"]
+
+
 def test_walk_that_rolls_a_wild_encounter_is_not_a_timeout(run):
     """live-0753: 9 walks died with ``E_WAIT_TIMEOUT_FRAMES`` although the step did start a battle.
 
@@ -505,7 +567,7 @@ def test_walk_that_rolls_a_wild_encounter_is_not_a_timeout(run):
     game = _EncounterField(_start(), battle_at=420)
     player = game.snap.map.player
     game._place(player.x, player.y, "E")
-    result = run(game, "ctl:walk:E:8")
+    result = run(game, "ctl:walk:E:4")
     assert result.error_code is not ErrorCode.E_WAIT_TIMEOUT_FRAMES, result.reason
     assert result.status is ActionStatus.APPLIED, result.reason
 
@@ -600,9 +662,10 @@ def test_controls_persist_alongside_served_planner_options(monkeypatch):
     served = _decision_frame((*planner, *ctl))
     result = decider.decide(served)
     assert result.option_id == OPTION_ID
-    assert not any(o.id.startswith("ctl:") for o in seen[0].options)
-    assert "controls" not in seen[0].context
-
+    # The served frame must still offer the walking controls alongside the planner options.
+    seen_ids = {o.id for o in seen[0].options}
+    assert "ctl:walk:N:1" in seen_ids
+    assert "controls" in seen[0].context
 
 def test_no_progress_recovery_hands_the_agent_the_controls(monkeypatch):
     """System One saw only planner options; a no-progress verdict gives the agent the controls."""
@@ -700,4 +763,3 @@ def test_run_entry_rejects_core_mode_for_system_one_deciders(tmp_path, decider, 
         assert "planner" not in str(exc)
     else:
         assert "planner" not in str(getattr(report, "reason", ""))
-
