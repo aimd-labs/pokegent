@@ -364,7 +364,9 @@ def executor_specs(macros: Any) -> list[ExecutorSpec]:
         ExecutorSpec(
             WALK, ExecutionKind.MACRO, walk,
             args={"direction": Arg(str, choices=DIRECTIONS),
-                  "steps": Arg(int, choices=WALK_STEPS)},
+                  # Offered walks use WALK_STEPS; a free-mode press may ask for any count
+                  # within the same bound (#690).
+                  "steps": Arg(int, min=1, max=MAX_WALK_STEPS)},
             allowed_scenes=walk_allowed,
             max_inputs=MAX_WALK_STEPS + 1, max_frames=MAX_WALK_STEPS * 90 + 60,
             settle_frames=480, settle_wall_s=20.0,
@@ -399,11 +401,20 @@ def _key(snapshot: Any) -> tuple[object, ...] | None:
 
 
 def moved(ctx) -> bool:
-    """The avatar changed tile or map, or the game took over during the walk."""
-    if ctx.scene.scene_id not in _MOVEMENT_SCENES and ctx.scene.scene_id != "field.map_transition":
+    """The avatar changed tile or map, or the game took over during the walk.
+
+    While ``field.map_transition`` is up the destination is not readable yet, so a differing
+    map/tile key is the load itself, not a confirmed arrival: the verifier keeps polling
+    through the fade and refuses to set ``verified_outcome`` on it (#690 review). A load that
+    never lands ends as ``transition`` in ``direct.classify``, never as a success.
+    """
+    scene_id = ctx.scene.scene_id
+    if scene_id not in _MOVEMENT_SCENES and scene_id != "field.map_transition":
         return ctx.after.usable  # battle/dialog/warp started by the walk
     before, after = _key(ctx.before), _key(ctx.after)
-    return before is not None and after is not None and after != before
+    if before is None or after is None or after == before:
+        return False
+    return scene_id != "field.map_transition"
 
 
 def moved_failure(ctx) -> str | None:
