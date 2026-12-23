@@ -11,6 +11,9 @@ There are exactly three optional addons:
   it has no `/frame.png`, `/screenshot`, `/ws/audio`, or frame hub. It contains no Nintendo or
   third-party sprite assets.
 * `addons/system_one` is the optional decision provider; its hybrid decider lives in `addons/system_one/hybrid.py`.
+  It chooses among the field planner's precomputed options. Core play does not need it: the
+  field frame always carries core controls, and `field.planner: false` with `decider: agent`
+  runs without planner options ([configuration](configuration.md#core-field-controls-and-the-planner-switch)).
 
 Enable the services on separate loopback ports:
 

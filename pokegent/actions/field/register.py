@@ -89,6 +89,9 @@ def register(
     if tables is None:  # the live app passes none: load them from the ROM as system_flow does
         tables = _tables_from_env()
     item_catalog = ItemCatalog(tables) if tables is not None else None
+    planner = config.get("planner", True) if isinstance(config, Mapping) else True
+    if not isinstance(planner, bool):
+        raise ValueError("field planner must be a boolean")
     builder = FieldBuilder(
         ledger,
         objectives=objectives,
@@ -99,6 +102,7 @@ def register(
         item_catalog=item_catalog,
         navigation=navigation,
         world=world,
+        planner=planner,
     )
     for detector in build_detectors():
         detectors.register(detector)

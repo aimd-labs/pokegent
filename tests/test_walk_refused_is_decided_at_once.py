@@ -146,7 +146,7 @@ def run(monkeypatch):
 
 def test_a_refused_walk_does_not_wait_out_the_window(run):
     game = _seeded(blocked=frozenset({WALL}))
-    result = run(game, "ctl:walk:S:8")
+    result = run(game, "ctl:walk:S:4")
 
     assert result.status is ActionStatus.UNCERTAIN
     assert result.error_code is ErrorCode.E_POSTCONDITION_NOT_MET, result.reason
@@ -158,7 +158,7 @@ def test_a_refused_walk_does_not_wait_out_the_window(run):
 
 def test_a_refused_walk_still_names_the_block(run):
     game = _seeded(blocked=frozenset({WALL}))
-    result = run(game, "ctl:walk:S:8")
+    result = run(game, "ctl:walk:S:4")
 
     assert result.failure_reason == "blocked", result.reason
     assert result.reason.count("blocked") == 1, result.reason
@@ -167,7 +167,7 @@ def test_a_refused_walk_still_names_the_block(run):
 def test_a_refused_walk_sends_no_extra_input(run):
     """Deciding early must not become retrying: the refused step is the only input sent."""
     game = _seeded(blocked=frozenset({WALL}))
-    run(game, "ctl:walk:S:8")
+    run(game, "ctl:walk:S:4")
 
     assert game.taps == ["down"], game.taps
 

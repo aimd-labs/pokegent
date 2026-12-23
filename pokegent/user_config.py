@@ -12,7 +12,7 @@ import yaml
 
 from pokegent.env import get_system1_env
 
-_EXTERNAL_KEYS = frozenset({"port", "walk_step_limit"})
+_EXTERNAL_KEYS = frozenset({"port", "walk_step_limit", "free_actions"})
 _CONSUMED_KEYS = {
     # Canonical names are forwarded to SystemOneConfig; these user-config aliases are
     # translated by to_legacy_config below.
@@ -29,7 +29,7 @@ _CONSUMED_KEYS = {
                           "force_agent_after_repeats", "agent_handoff_timeout_s",
                           "shadow"}),
     "battle": frozenset({"opponent_knowledge"}),
-    "field": frozenset({"menus"}),
+    "field": frozenset({"menus", "planner"}),
     "output": frozenset({"run_dir"}),
 }
 
@@ -252,6 +252,11 @@ def load_user_config(
         raise ValueError("external.walk_step_limit must be an integer")
     if walk_step_limit < 1:
         raise ValueError("external.walk_step_limit must be >= 1")
+    free_actions = result["external"].get("free_actions", False)
+    if not isinstance(free_actions, bool):
+        raise ValueError("external.free_actions must be a boolean")
+    if free_actions and result["decider"] not in {"agent", "external"}:
+        raise ValueError("external.free_actions requires decider: agent")
     hybrid = result["hybrid"]
     threshold = hybrid["escalate_below_confidence"]
     if isinstance(threshold, Mapping):
@@ -293,6 +298,11 @@ def load_user_config(
         raise ValueError("hybrid.shadow requires decider hybrid")
     if result["battle"]["opponent_knowledge"] not in {"guide", "fair_play"}:
         raise ValueError("battle.opponent_knowledge must be guide|fair_play")
+    planner = result.get("field", {}).get("planner", True)
+    if not isinstance(planner, bool):
+        raise ValueError("field.planner must be a boolean")
+    if planner is False and result["decider"] not in {"agent", "external"}:
+        raise ValueError("field.planner: false (core controls only) requires decider agent")
     return result
 
 
@@ -325,4 +335,8 @@ def to_legacy_config(config: Mapping[str, Any]) -> dict[str, Any]:
         out["autoplay"] = config["autoplay"]
     if config.get("external"):
         out["external"] = {"walk_step_limit": int(config["external"].get("walk_step_limit", 8))}
+        if config["external"].get("free_actions") is True:
+            out["external"]["free_actions"] = True
+    if isinstance(config.get("field"), Mapping) and "planner" in config["field"]:
+        out["field"] = {"planner": config["field"]["planner"]}
     return out

@@ -196,6 +196,9 @@ class AppConfig:
     facts: str = "mechanics"
     #: Maximum reason-bearing alternatives shown in dense field frames.
     max_visible_options: int = 15
+    #: False = core mode (#673): no precomputed planner options in the field, only the core
+    #: controls. System One needs the planner, so this requires the agent decider.
+    planner: bool = True
     #: ``guide`` uses ROM/observed battle data; ``fair_play`` uses only moves seen this battle.
     opponent_knowledge: str = "guide"
     #: extra :class:`RunnerConfig` fields (``no_progress_limit``, ``transient_invalid_frames``, ...)
@@ -278,6 +281,8 @@ class AppConfig:
             or not 1 <= self.max_visible_options <= 50
         ):
             raise AppError("field.max_visible_options must be an integer from 1 to 50")
+        if not isinstance(self.planner, bool):
+            raise AppError("field.planner must be true|false")
         if self.opponent_knowledge not in ("guide", "fair_play"):
             raise AppError("battle.opponent_knowledge must be guide|fair_play")
         if self.max_steps < 1:
@@ -319,7 +324,7 @@ _SECTIONS = {
     "emulator": {"realtime_idle_while_deciding"},
     "schema_version": None,
     "autoplay": None,
-    "external": {"walk_step_limit"},
+    "external": {"walk_step_limit", "free_actions"},
     "run": {
         "max_steps",
         "deadline_s",
@@ -339,7 +344,7 @@ _SECTIONS = {
         "busy_wait_wall_s",
     },
     "families": {"map_mode", "unknown_prompts", "facts"},
-    "field": {"max_visible_options"},
+    "field": {"max_visible_options", "planner"},
     "battle": {"opponent_knowledge"},
     "runner": None,
     "viewer": {
@@ -452,6 +457,8 @@ def config_from_mapping(raw: Mapping[str, Any], *, run_id: str = "run") -> AppCo
         raise AppError(f"unknown field keys: {bad_field}")
     if "max_visible_options" in field_options:
         kw["max_visible_options"] = field_options["max_visible_options"]
+    if "planner" in field_options:
+        kw["planner"] = field_options["planner"]
     new_game = raw.get("new_game") or {}
     if not isinstance(new_game, Mapping):
         raise AppError("new_game must be a mapping")
@@ -1198,6 +1205,18 @@ def build_decider(
         if not _external_alias_warned:
             logger.warning("--decider external is deprecated; use --decider agent instead")
             _external_alias_warned = True
+    external_raw = config_raw.get("external") or {}
+    # Validated before any decider is dispatched: `first` and `forced` are still deciders this
+    # config chose, and a free-actions config that silently ran them was a config error read too
+    # late (#690 review).
+    free_actions = (
+        external_raw.get("free_actions", False) if isinstance(external_raw, Mapping) else False
+    )
+    if not isinstance(free_actions, bool):
+        raise AppError("external.free_actions must be a boolean")
+    if free_actions and kind != "agent":
+        # Free mode is the plain agent bridge only; System One and hybrid stay unchanged (#690).
+        raise AppError("external.free_actions requires --decider agent")
     if kind == "first":
         return FirstLegalDecider(), [], None
     if kind == "forced":
@@ -1210,6 +1229,7 @@ def build_decider(
                 external_port,
                 external_timeout,
                 autoplay=autoplay or "off",
+                free_actions=free_actions,
             )
         except (OSError, ValueError) as exc:
             raise AppError(f"agent decider: {exc}") from None
@@ -2079,6 +2099,9 @@ def run_offline(
                 getattr(cfg, name), **{k: v for k, v in values.items() if v is not None}
             )
     cfg = AppConfig(**{**cfg.__dict__, **overrides})
+    if not cfg.planner and decider not in ("agent", "external"):
+        # System One chooses among planner options; core mode has none (#673).
+        raise AppError("field.planner: false (core controls only) requires --decider agent")
     # Every run has a live store so an agent decider can set its first objective after startup.
     # Explicit files remain authoritative; the default is private to this run.  Do not
     # create the default objective.json here: ObjectiveStore creates it lazily on the first

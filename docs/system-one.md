@@ -6,6 +6,19 @@ state, instructions and criteria into nonstreaming chat messages, using the shar
 transport. Setting a URL alone does not translate protocols. There is no autodetection,
 provider fallback, native Ollama adapter, built-in host or model selector.
 
+## Planner options and core controls
+
+System One chooses among the field planner's precomputed options: route targets, warps,
+edges, boulder plans and tool offers, ranked and capped for the prompt. That list is an
+accelerator, not a gate. Every controllable field frame also carries core controls
+(walk, turn, A/B/START, a known field move on the faced tile) that the agent can always choose
+([contracts rule 8](contracts.md#3-invariants-each-has-a-test)). Hybrid gives System One the
+frame without those controls, so its prompt is unchanged. When the planner offers nothing,
+hybrid skips the System One call and escalates to the agent (`no_planner_option`); no-progress
+and repeated-option escalations hand the agent the full frame, controls included. Running with
+`field.planner: false` and `decider: agent` turns the planner off entirely
+([configuration](configuration.md#core-field-controls-and-the-planner-switch)).
+
 User YAML uses `system1`; the legacy section uses `system_one`. File settings precede
 nonempty environment overrides, then explicit CLI settings. Legacy YAML supports
 `${NAME}` and `${NAME:-default}` expansion. Config errors stop startup before gameplay.
