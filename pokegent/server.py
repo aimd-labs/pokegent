@@ -1286,6 +1286,19 @@ class ExternalDecider:
                     )
                     self._condition.notify_all()
                 raise ValueError("option_id is not in the current frame")
+            # First-wins: an armed rejection or an already-queued legal choice owns this frame.
+            # A later submission must not supersede it before the waiter consumes it (#664).
+            if self._choice_rejection is not None:
+                raise LookupError("choice already rejected for this frame")
+            if self._choice is not None:
+                if body["option_id"] == self._choice:
+                    return {
+                        "accepted": True,
+                        "frame_id": body["frame_id"],
+                        "option_id": body["option_id"],
+                        "status": "queued",
+                    }
+                raise LookupError("a choice for this frame is already queued")
             self._rejected_choice_option = None
             self._rejected_choice_repeats = 0
             self._choice = body["option_id"]
