@@ -304,12 +304,25 @@ def fly_map_ready(ctx: VerifyContext) -> bool:
 
 
 def dig_teleport_done(ctx: VerifyContext) -> bool:
+    """Dig/Teleport landed: the map key changed AND the destination placement is coherent.
+
+    A mid-fade snapshot can already carry the destination key while the avatar placement is
+    still unreadable; that frame must not satisfy the postcondition, or the checkpoint that
+    captures it is refused and the agent replans Dig from the pre-dig state (#864).
+    """
     before, after = ctx.before.map, ctx.after.map
+    if not (before and after):
+        return False
+    if (before.identity.group, before.identity.number) == (
+        after.identity.group,
+        after.identity.number,
+    ):
+        return False
+    player = after.player
     return bool(
-        before
-        and after
-        and (before.identity.group, before.identity.number)
-        != (after.identity.group, after.identity.number)
+        player is not None
+        and isinstance(player.avatar_x, int)
+        and isinstance(player.avatar_y, int)
     )
 
 

@@ -18,7 +18,9 @@ from test_probe_primitives import snapshot
 
 from pokegent.actions._exec.menu_executor import CursorExecutionError
 from pokegent.actions._exec.models import Advance, Interrupt, Tap, WaitUntil
+from pokegent.actions._exec.registry import VerifyContext
 from pokegent.actions.field import fly
+from pokegent.actions.field import verify as FV
 from pokegent.actions.field.macros import FieldMacros
 from pokegent.games.gen3.firered.reader.schemas import FlagSet
 from pokegent.games.gen3.firered.reader.ui_schemas import UiEvidence
@@ -114,16 +116,23 @@ def _fly_map(input_ready=True, cursor=(1, 1), mapsec=DESTINATION.mapsec, state=4
     }
 
 
-def _ui(*, start=None, party=None, menu=None, fly_map=None, tasks=(), fade=False):
+def _ui(*, start=None, party=None, menu=None, fly_map=None, tasks=(), fade=False, yes_no=None,
+        callback="CB2_Overworld"):
     return UiEvidence.model_validate(
         {
             "valid": True,
             "callback_id": "CB2_Overworld",
-            "main": {**SECTION, "callback2": _fn("CB2_Overworld"), "in_battle": False},
+            "main": {**SECTION, "callback2": _fn(callback), "in_battle": False},
             "tasks": {**SECTION, "active": [_task(name, slot) for slot, name in tasks]},
             "text": SECTION,
             "script": {**SECTION, "running": False, "controls_locked": False},
-            "menu": {**SECTION, "start_menu": start, "party": party, "menu": menu},
+            "menu": {
+                **SECTION,
+                "start_menu": start,
+                "party": party,
+                "menu": menu,
+                "yes_no": yes_no,
+            },
             "fly_map": fly_map,
             "field": {
                 **SECTION,
@@ -340,6 +349,127 @@ def test_use_dig_teleport_treats_a_party_menu_that_closed_after_confirm_as_done(
     taps = script.run(FieldMacros().use_dig_teleport(ctx))
 
     assert taps == ["a", "a", "a"]
+
+
+def test_use_dig_teleport_waits_out_an_unknown_fade_to_a_coherent_arrival():
+    """A fade frame that no detector names (``scene.unknown``, map unreadable) must not end
+    the macro: it waits out the fade with no input and only returns once the destination map
+    is readable with avatar placement (#864)."""
+    moves = (FLY_MOVE, FLASH_MOVE, DIG_MOVE)
+    faded = _closed_view().model_copy(update={"map": None})
+    arrived = _snap(ui=_ui(), moves=moves, state=_map_state(*DESTINATION.map_key))
+    script = _Script(
+        [
+            (_start_view(), "menu.start"),
+            (_party_open_view(), "party.list"),
+            (_action_view(DIG_ACTION, moves), "party.action"),
+            (faded, "scene.unknown"),
+            (arrived, "field.map_transition"),
+        ]
+    )
+    ctx = _ctx(_start_view(), "menu.start", {"party_slot": 0, "move_id": DIG_MOVE})
+
+    taps = script.run(FieldMacros().use_dig_teleport(ctx))
+
+    assert taps == ["a", "a", "a"]  # no input during the fade
+    assert script.index == len(script.views) - 1
+
+
+def test_use_dig_teleport_does_not_stop_on_a_mid_fade_destination_key():
+    """The checkpoint-resume trap: a snapshot that already carries the destination key while
+    the avatar placement is unreadable must not end the macro -- a resume captured there is
+    refused at the checkpoint and the agent would pick Dig again into the same loop (#864)."""
+    moves = (FLY_MOVE, FLASH_MOVE, DIG_MOVE)
+    mid_fade = _snap(
+        ui=_ui(),
+        moves=moves,
+        state=_map_state(*DESTINATION.map_key).model_copy(update={"player": None}),
+    )
+    arrived = _snap(ui=_ui(), moves=moves, state=_map_state(*DESTINATION.map_key))
+    script = _Script(
+        [
+            (_start_view(), "menu.start"),
+            (_party_open_view(), "party.list"),
+            (_action_view(DIG_ACTION, moves), "party.action"),
+            (mid_fade, "field.map_transition"),
+            (arrived, "field.free"),
+        ]
+    )
+    ctx = _ctx(_start_view(), "menu.start", {"party_slot": 0, "move_id": DIG_MOVE})
+
+    taps = script.run(FieldMacros().use_dig_teleport(ctx))
+
+    assert taps == ["a", "a", "a"]
+    assert script.index == len(script.views) - 1
+
+
+def test_use_dig_teleport_answers_the_exit_yes_no_before_waits_out_the_fade():
+    """The confirming A can hand the sMenu slot to the exit-area YES/NO prompt while the
+    full party action evidence still lags.  Decoding that prompt as the action list looks
+    like a cursor that moved away from Dig (cursor 0 vs the confirmed move); the macro must
+    refuse that reading, answer YES with a verified cursor, and then wait out the fade to a
+    coherent arrival without pressing during the warp (#864)."""
+    moves = (FLY_MOVE, FLASH_MOVE, DIG_MOVE)
+    prompt = _snap(
+        ui=_ui(
+            callback="CB2_UpdatePartyMenu",
+            party=_party(action_ids=(FLY_ACTION, FLASH_ACTION, DIG_ACTION), active_hint=True),
+            menu=_action_window(cursor=0, maximum=1),
+            yes_no={
+                "window_id": 1,
+                "window_in_use": True,
+                "task_active": None,
+                "input_ready": None,
+                "field_prompt_open": None,
+            },
+            tasks=((0, "Task_HandleFieldMoveExitAreaYesNoInput"),),
+        ),
+        moves=moves,
+    )
+    faded = _closed_view().model_copy(update={"map": None})
+    arrived = _snap(ui=_ui(), moves=moves, state=_map_state(*DESTINATION.map_key))
+    script = _Script(
+        [
+            (_start_view(), "menu.start"),
+            (_party_open_view(), "party.list"),
+            (_action_view(DIG_ACTION, moves), "party.action"),
+            (prompt, "dialog.yes_no"),
+            (faded, "scene.unknown"),
+            (arrived, "field.map_transition"),
+        ]
+    )
+    ctx = _ctx(_start_view(), "menu.start", {"party_slot": 0, "move_id": DIG_MOVE})
+
+    taps = script.run(FieldMacros().use_dig_teleport(ctx))
+
+    # START -> Pokemon, party slot, action confirm, verified YES on the exit prompt.
+    assert taps == ["a", "a", "a", "a"]
+    assert script.index == len(script.views) - 1
+
+
+def _dig_verify_ctx(before_map, after_map):
+    return VerifyContext(
+        before=_snap(ui=_ui(), moves=(), state=before_map),
+        after=_snap(ui=_ui(), moves=(), state=after_map),
+        scene=SceneResult(scene_id="field.free", confidence=1, detector="invented"),
+        option=SimpleNamespace(id="field.use_dig_teleport", facts={}, executor_args={},
+                               action_contract=None),
+        frame=SimpleNamespace(),
+        args={},
+    )
+
+
+def test_dig_teleport_done_requires_coherent_placement():
+    """The verifier must keep polling a mid-fade snapshot whose destination key is readable
+    but whose avatar placement is not; only a coherent arrival satisfies it (#864)."""
+    coherent = _map_state(*DESTINATION.map_key)
+    mid_fade = _map_state(*DESTINATION.map_key).model_copy(update={"player": None})
+    source = _map_state()
+
+    assert FV.dig_teleport_done(_dig_verify_ctx(source, coherent)) is True
+    assert FV.dig_teleport_done(_dig_verify_ctx(source, mid_fade)) is False
+    assert FV.dig_teleport_done(_dig_verify_ctx(coherent, mid_fade)) is False  # same map key
+    assert FV.dig_teleport_done(_dig_verify_ctx(source, source)) is False  # never left
 
 
 def test_unreadable_party_menu_before_the_confirmation_still_fails_closed():
