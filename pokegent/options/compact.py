@@ -30,7 +30,7 @@ LEGEND: tuple[tuple[str, str], ...] = (
     ("trainer", "trainer battle"),
     ("blocked", "route is blocked or needs a move"),
     ("irreversible", "cannot be undone"),
-    ("no_effect", "did nothing on earlier tries"),
+    ("no_effect", "does nothing here: the type is immune, or it did nothing before"),
     ("visited", "already visited, read or talked to"),
     ("uncertain", "outcome depends on hidden state"),
     ("ko", "likely knocks the foe out"),

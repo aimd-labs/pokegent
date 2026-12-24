@@ -472,7 +472,12 @@ def decode_party_reorder(
     return model.model_copy(update={"selected_key": selected})
 
 
-FIELD_MOVE_IDS = (148, 15, 19, 70, 57, 249, 127, 100, 91, 208, 135, 230)
+_FIELD_MOVES = {
+    148: "Flash", 15: "Cut", 19: "Fly", 70: "Strength", 57: "Surf", 249: "Rock Smash",
+    127: "Waterfall", 100: "Teleport", 91: "Dig", 208: "Milk Drink", 135: "Soft-Boiled",
+    230: "Sweet Scent",
+}  # fmt: skip
+FIELD_MOVE_IDS = tuple(_FIELD_MOVES)
 # include/constants/party_menu.h defines 18 ordinary cursor options (0..17); the field
 # move option ids therefore begin at 18.  src/data/party_menu.h adds the sFieldMoves index.
 CURSOR_OPTION_FIELD_MOVES = 18
@@ -544,12 +549,12 @@ def decode_party_action(
             if not any(move.move_id == move_id for move in mon.moves):
                 return None
             label = tables.move_name(move_id) if tables else None
-            label = label or f"MOVE_{move_id}"
+            label = label or _FIELD_MOVES.get(move_id) or f"MOVE_{move_id}"
             entries.append(
                 MenuEntry(
                     stable_key=f"party_action:field_move:{move_id}",
                     label=label,
-                    effect=f"use field move {move_id}",
+                    effect=f"use {label} here",
                     target_screen={
                         "scene": "field.free",
                         "callback": "CB2_Overworld",

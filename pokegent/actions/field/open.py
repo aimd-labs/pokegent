@@ -207,7 +207,7 @@ def _bag(
         if not fits:
             return f"{name}: nobody in the party can learn it."
         whom = dict.fromkeys(o.facts["target_name"] for o in fits)
-        fits = [o for o in fits if names.fold(o.facts["target_name"]) == names.fold(who)]
+        fits = [o for o in fits if _is(o, who)]
         if not fits:
             return f"{name}: who learns it? " + ", ".join(f"item:{name}:{one}" for one in whom)
         if not fits[0].facts["forget_move_name"]:  # there is room, so nothing is lost
@@ -222,7 +222,7 @@ def _bag(
         who, _, move = who.partition(":")
         found = [o for o in items if o.id == f"item:{text}"] or [
             o for o in items if names.fold(o.facts["item_name"]) == names.fold(name)
-            and names.fold(who) in ("", names.fold(o.facts.get("target_name", "")))
+            and (not names.fold(who) or _is(o, who))
             and names.fold(move) in ("", names.fold(o.facts.get("move_name", "")))
         ]  # fmt: skip
         fits = [option for option in found if option.chooseable]
@@ -249,6 +249,12 @@ def _bag(
              else "item:<name>[:<party member>]",
              f"use something from the bag, now: {now}{useless}", use),
     )
+
+
+def _is(option: Option, who: str) -> bool:
+    """Whether the item goes to ``who``: by nickname, or by the name of the species."""
+    called = (option.facts.get("target_name", ""), option.facts.get("target_species", ""))
+    return names.fold(who) in {names.fold(name) for name in called if name}
 
 
 def _open(option: Option) -> Option:
@@ -669,7 +675,14 @@ def _mark_route(
         person = plan.target.local_id is not None
         route["blocked" if person else "next"] = (
             "the person cannot be reached from here" if person else "you are there")
-    if chosen is None and walk:
+    trigger = _stepped_on(action, here) if chosen is None else None
+    if trigger is not None:  # who stands in front of it still has the step itself to take
+        chosen = next((o for o in options if o.id == "tile:{}:{}".format(*trigger)), None)
+        if chosen is None:
+            chosen = direct.tile_option(*trigger)
+            options = [*options, chosen]
+        route["next"] = builder.route_step_label(action)
+    elif chosen is None and walk:
         end = walk[-1].destination
         chosen = next((o for o in options if o.id == f"tile:{end.x}:{end.y}"), None)
         if chosen is None and end.map_key == here:
@@ -697,6 +710,16 @@ def _mark_route(
         return options, route
     route["option"] = chosen.id
     return _marked(options, chosen, _shore(action)), route
+
+
+def _stepped_on(
+    action: NavigationEdge | None, here: tuple[int, int]
+) -> tuple[int, int] | None:
+    """The tile whose script lets the player pass (a guard's line, a gate that asks for a badge)."""
+    if action is None or action.kind != "gate" or action.unmet or action.source.map_key != here:
+        return None
+    target = action.target_dict()
+    return tuple(target["at"]) if target.get("triggerable") is True else None
 
 
 def _untried(

@@ -27,6 +27,7 @@ from pokegent.games.gen3.firered.reader.screen_text import (
     MAIL_TO_PC_TASK,
     SWAP_TASKS,
 )
+from pokegent.goals.names import fold
 from pokegent.options.models import Form, Legality, Option, Risk, fingerprint
 from pokegent.options.registry import BuildContext, FrameDraft
 
@@ -139,13 +140,22 @@ def _training_targets(ctx: BuildContext, tables: Any = None) -> tuple[dict[str, 
 
 def _teach_form(options: list[Option]) -> tuple[Form, ...]:
     """START's way straight to a TM or HM; the TM CASE in the bag says more about each of them."""
-    by_id = {option.id.partition(":")[2]: option for option in options}
-    if not by_id:
+    if not options:
         return ()
-    names = ", ".join(f"{key} {option.facts['move_name']}" for key, option in by_id.items())
+    taught = [(str(o.facts["item_name"]), str(o.facts["move_name"]), o) for o in options]
+    names = ", ".join(f"{machine} ({move})" for machine, move, _ in taught)
+
+    def teach(text: str) -> Option | str:
+        wanted = fold(text.partition("(")[0])
+        return next(
+            (o for machine, move, o in taught
+             if wanted in (fold(machine), fold(move), o.id.partition(":")[2])),
+            f"nobody can be taught {text} now",
+        )  # fmt: skip
+
     return (Form(
         "teach:<TM or HM>", f"teach a move from the TM CASE, then choose who learns it: {names}",
-        lambda text: by_id.get(text) or f"nobody can be taught {text} now",
+        teach,
     ),)  # fmt: skip
 
 

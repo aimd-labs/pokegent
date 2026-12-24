@@ -136,6 +136,9 @@ STATUS2_CURSED = 1 << 28
 STATUS2_FORESIGHT = 1 << 29
 STATUS2_TORMENT = 1 << 31
 STATUS3_ROOTED = 1 << 10
+STATUS3_LEECHSEED = 1 << 2
+STATUS3_PERISH_SONG = 1 << 5
+STATUS3_YAWN = 3 << 11
 BATTLE_TYPE_GHOST = 1 << 15
 STATUS3_IMPRISONED_OTHERS = 1 << 13
 STATUS3_OUT_OF_REACH = ((1 << 6, "on_air"), (1 << 7, "underground"), (1 << 18, "underwater"))
@@ -604,8 +607,29 @@ def volatile_names(status2: int, status3: int) -> tuple[str, ...]:
             names.append(name)
     if status3 & STATUS3_ROOTED:
         names.append("rooted")
+    if status3 & STATUS3_YAWN:
+        names.append("drowsy")
+    if status3 & STATUS3_LEECHSEED:
+        names.append("leech_seeded")
+    if status3 & STATUS3_PERISH_SONG:
+        names.append("perish_song")
     names += [name for mask, name in STATUS3_OUT_OF_REACH if status3 & mask]
     return tuple(names)
+
+
+#: conditions whose name alone does not say what they do
+_CONDITIONS = {
+    "drowsy": "drowsy (falls asleep at the end of the next turn unless switched out)",
+    "perish_song": "Perish Song (faints when the count ends unless switched out)",
+    "leech_seeded": "Leech Seed (loses HP every turn)",
+    "escape_prevented": "cannot leave",
+    "infatuated": "in love (may not move)",
+    "confusion": "confused",
+}
+
+
+def said(conditions: tuple[str, ...]) -> str:
+    return ", ".join(_CONDITIONS.get(name, name.replace("_", " ")) for name in conditions)
 
 
 def weather_names(word: int) -> tuple[str, ...]:

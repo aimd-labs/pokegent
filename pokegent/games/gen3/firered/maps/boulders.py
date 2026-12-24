@@ -38,7 +38,8 @@ a typed ``NoPlan(reason="bound")``, never a silent failure.
 from __future__ import annotations
 
 import heapq
-from collections import deque
+import itertools
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -123,6 +124,7 @@ class NoPlan:
 
 Result = Plan | NoPlan
 
+_FAR = 1 << 30
 FELL = -1  # position code of a boulder that fell: -(1 + hole index)
 
 
@@ -175,8 +177,11 @@ class BoulderWorld:
         self._variants: dict[int, tuple[MapState, N.Navigator]] = {}
         self._adj: dict[tuple[int, Node, str], tuple[Node, N.Move] | None] = {}
         self._push: dict[tuple[int, int, int, int, str], tuple[str, str | None]] = {}
-        self._moves_cache: dict[tuple[int, Node], list] = {}
+        self._moves_cache: dict[int, dict[Node, list]] = {}
         self._memo: dict[tuple, Result] = {}
+        self._direct: dict[tuple, Result] = {}
+        self._spread: dict[tuple, tuple[list, Iterator]] = {}
+        self._far: dict[tuple[Tile, int, int], dict[int, tuple[tuple[Tile, int], ...]]] = {}
         self.width = self.state.layout.width
         self.expanded = 0
         # arrow mats are walkable (only the press in their direction fires); every other warp tile
@@ -247,6 +252,10 @@ class BoulderWorld:
         self._adj = other._adj
         self._push = other._push
         self._moves_cache = other._moves_cache
+        self._far = other._far
+        if (self.ids, self.elev, self.templates) == (other.ids, other.elev, other.templates):
+            self._memo = other._memo
+            self._direct = other._direct
 
     def tile(self, pos: int) -> Tile:
         return (pos % self.width, pos // self.width)
@@ -295,32 +304,44 @@ class BoulderWorld:
                 occupied[self.tile(p)] = self.elev[i]
         dist = {start: 0}
         parent: dict[Node, tuple[Node, N.Move]] = {}
-        warps: set[int] = set()
-        edges: set[str] = set()
-        queue = deque([start])
-        while queue:
-            node = queue.popleft()
-            base = dist[node] + 1
-            for nxt, move, at, crossable in self._moves(mask, node):
-                blocker = occupied.get(at)
-                if blocker is not None and _compatible(nxt[2], blocker):
-                    continue
-                if move.warp_index is not None:
-                    warps.add(move.warp_index)
-                if move.connection is not None:
-                    edges.add(move.connection)
-                if nxt in dist:
-                    continue
-                dist[nxt] = base
-                parent[nxt] = (node, move)
-                if crossable:
-                    queue.append(nxt)  # step warps and ring tiles are reached, never crossed
-        return _Region(dist, warps, edges, parent)
+        exits: list[N.Move] = []
+        moves = self._moves_cache.setdefault(mask, {})
+        layer = [start]
+        steps = 0
+        while layer:
+            steps += 1
+            ahead = []
+            for node in layer:
+                around = moves.get(node)
+                if around is None:
+                    around = self._moves(mask, node)
+                for row in around:
+                    nxt, move, at, crossable, leaves = row
+                    if nxt in dist and not leaves:
+                        continue
+                    if at in occupied and _compatible(nxt[2], occupied[at]):
+                        continue
+                    if leaves:
+                        exits.append(move)
+                        if nxt in dist:
+                            continue
+                    dist[nxt] = steps
+                    parent[nxt] = (node, move)
+                    if crossable:
+                        ahead.append(nxt)  # step warps and ring tiles are reached, never crossed
+            layer = ahead
+        return _Region(
+            dist,
+            {move.warp_index for move in exits if move.warp_index is not None},
+            {move.connection for move in exits if move.connection is not None},
+            parent,
+        )
 
     def _moves(self, mask: int, node: Node):
-        """The walkable moves out of ``node`` (cached): (next node, move, its tile, crossable)."""
-        key = (mask, node)
-        got = self._moves_cache.get(key)
+        """The walkable moves out of ``node`` (cached): (next node, move, its tile, crossable,
+        leaves the map)."""
+        cache = self._moves_cache.setdefault(mask, {})
+        got = cache.get(node)
         if got is None:
             arrow = self._arrows.get((node[0], node[1]))
             got = []
@@ -332,8 +353,9 @@ class BoulderWorld:
                     continue
                 nxt, move = step
                 crossable = move.connection is None and not self._is_terminal(nxt)
-                got.append((nxt, move, (nxt[0], nxt[1]), crossable))
-            self._moves_cache[key] = got
+                leaves = move.warp_index is not None or move.connection is not None
+                got.append((nxt, move, (nxt[0], nxt[1]), crossable, leaves))
+            cache[node] = got
         return got
 
     def start_node(self) -> Node:
@@ -467,29 +489,92 @@ class BoulderWorld:
                 return any(p >= 0 and self.tile(p) == target for p in pos)
             return hole_index is not None and -(1 + hole_index) in pos
 
-        def h(pos: tuple[int, ...]) -> int:
-            best = 10_000
+        def h(pos: tuple[int, ...], msk: int, at: Node) -> int | None:
+            """The least it can still cost; None when no boulder can get there any more."""
+            best = None
             for i, p in enumerate(pos):
                 if p < 0 or self.tile(p) in self.buttons:
                     continue
-                x, y = self.tile(p)
-                best = min(best, abs(x - target[0]) + abs(y - target[1]))
+                for (x, y), left in self._pushes_to(target, msk, self.elev[i]).get(p, ()):
+                    cost = left + abs(at[0] - x) + abs(at[1] - y)
+                    if best is None or cost < best:
+                        best = cost
             return best
 
-        direct = self._astar(
-            goal, positions, mask, start, reached, h, max_states, goal_after_push=True
-        )
+        def push(p, m, n):
+            key = (goal, p, m, n, max_states)
+            if key not in self._direct:
+                self._direct[key] = self._astar(goal, p, m, n, reached, h, max_states)
+            return self._direct[key]
+
+        direct = push(positions, mask, start)
         if compose and isinstance(direct, NoPlan) and direct.reason == "unsolvable":
             # maybe a barrier has to open first (the 3F drop sits behind the 3F switch)
-            return self._compose(
-                goal, positions, mask, start,
-                lambda p, m, n: self._astar(goal, p, m, n, reached, h, max_states, goal_after_push=True),  # noqa: E501
-            )  # fmt: skip
+            return self._compose(goal, positions, mask, start, push)
         return direct
 
-    def _astar(self, goal, positions, mask, start, reached, h, max_states, *, goal_after_push):
+    def _pushes_to(
+        self, target: Tile, mask: int, elevation: int
+    ) -> dict[int, tuple[tuple[Tile, int], ...]]:
+        """For every tile a lone boulder can come from: where to stand for the first push, and
+        what it costs from there to ``target``, pushes and the steps around the boulder.
+
+        Counted backwards from the goal with nothing else in the way, so it never says too much;
+        a tile that is missing is one a boulder never gets out of.
+        """
+        key = (target, mask, elevation)
+        got = self._far.get(key)
+        if got is not None:
+            return got
+        state = self._variant(mask)[0]
+        costs: dict[tuple[Tile, Facing], int] = {}
+        heap: list[tuple[int, Tile, Facing | None]] = [(0, target, None)]
+        while heap:
+            cost, (x, y), after = heapq.heappop(heap)
+            if after is not None and costs.get(((x, y), after)) != cost:
+                continue
+            for d in DIRECTIONS:
+                src = self._pushed_from(state, mask, (x, y), d, elevation)
+                if src is None:
+                    continue
+                # straight on costs nothing extra, a turn is two steps, back again four
+                turn = 0 if after in (None, d) else 4 if K.VECTOR[after][0] == -K.VECTOR[d][0] \
+                    and K.VECTOR[after][1] == -K.VECTOR[d][1] else 2  # fmt: skip
+                total = cost + turn + 1
+                if total < costs.get((src, d), _FAR):
+                    costs[src, d] = total
+                    heapq.heappush(heap, (total, src, d))
+        rows: dict[int, list[tuple[Tile, int]]] = {}
+        for ((x, y), d), cost in costs.items():
+            vx, vy = K.VECTOR[d]
+            rows.setdefault(self.code((x, y)), []).append(((x - vx, y - vy), cost))
+        got = self._far[key] = {code: tuple(ways) for code, ways in rows.items()}
+        return got
+
+    def _pushed_from(
+        self, state: MapState, mask: int, to: Tile, d: Facing, elevation: int
+    ) -> Tile | None:
+        """The tile from which one push toward ``d`` brings a boulder to ``to``, if one can."""
+        vx, vy = K.VECTOR[d]
+        src, stand = (to[0] - vx, to[1] - vy), (to[0] - 2 * vx, to[1] - 2 * vy)
+        if min(*src, *stand) < 0 or max(src[0], stand[0]) >= self.width:
+            return None
+        if state.collision(*stand) != 0:
+            return None
+        if to in self.fixed and _compatible(elevation, self.fixed[to]):
+            return None
+        check = (mask, *src, elevation, d)
+        if check not in self._push:
+            self._push[check] = boulder_push_check(state, *src, elevation, d)
+        outcome = self._push[check][0]
+        if outcome == "falls":
+            return src if to in self.holes else None
+        return src if outcome == "moves" and to not in self.warp_tiles else None
+
+    def _astar(self, goal, positions, mask, start, reached, h, max_states):
         counter = 0
-        heap: list = [(h(positions), 0, counter, positions, mask, start, ())]
+        least = h(positions, mask, start)
+        heap: list = [] if least is None else [(least, 0, counter, positions, mask, start, ())]
         best_g: dict[tuple, int] = {}
         comps: dict[tuple, dict[Node, Node]] = {}
         expanded = 0
@@ -524,11 +609,14 @@ class BoulderWorld:
                     continue
                 new_pos = pos[:i] + (new_code,) + pos[i + 1 :]
                 new_mask = self._opened_after(msk, dst) if effect == "switch" else msk
+                least = 0 if reached(new_pos) else h(new_pos, new_mask, src)
+                if least is None:
+                    continue  # pushed into a corner: from here nothing reaches the goal
                 step = Push(self.ids[i], d, src, dst, (stand[0], stand[1]), walk, effect)
                 ng = g + walk + 1
                 counter += 1
                 heapq.heappush(
-                    heap, (ng + h(new_pos), ng, counter, new_pos, new_mask,
+                    heap, (ng + least, ng, counter, new_pos, new_mask,
                            (x, y, stand[2]), (*trail, step))
                 )
         return NoPlan(goal, "unsolvable", expanded)
@@ -689,6 +777,39 @@ class BoulderWorld:
         return 3 if e in (0, 15) else e
 
     def _blind(self, goal, positions, mask, start, reach) -> Result:
+        """The cheapest few pushes after which ``goal`` can be walked to."""
+        seen, rest = self._shuffled(positions, mask, start, keep=goal.kind != "reach")
+        for at in itertools.count():
+            if at == len(seen) and (step := next(rest, None)) is not None:
+                seen.append(step)
+            elif at == len(seen):
+                break
+            region, trail, expanded = seen[at]
+            if isinstance(region, str):
+                return NoPlan(goal, region, expanded)
+            if reach(region):
+                return Plan(goal, trail, sum(p.walk for p in trail), expanded,
+                            tuple(p.dst for p in trail if p.effect == "switch"),
+                            tuple(p.dst for p in trail if p.effect == "fall"))  # fmt: skip
+        return NoPlan(goal, "unsolvable")
+
+    def _shuffled(self, positions, mask, start, *, keep: bool) -> tuple[list, Iterator]:
+        """What the exits of one map ask in turn: the same search, carried on where the last one
+        stopped. Only what each region leads out to is kept; ``reach`` asks for its tiles."""
+        if not keep:
+            return [], self._shuffle(positions, mask, start)
+        key = (positions, mask, start)
+        if key not in self._spread:
+            exits = (
+                (row if isinstance(row, str) else _Region({}, row.warps, row.edges), *rest)
+                for row, *rest in self._shuffle(positions, mask, start)
+            )
+            self._spread[key] = ([], exits)
+        return self._spread[key]
+
+    def _shuffle(self, positions, mask, start) -> Iterator[tuple[_Region | str, tuple, int]]:
+        """Every region the player can push their way into, cheapest first; at the end the reason
+        why there are no more."""
         counter = 0
         heap = [(0, counter, positions, mask, start, ())]
         seen: dict[tuple, int] = {}
@@ -697,17 +818,15 @@ class BoulderWorld:
         while heap:
             g, _, pos, msk, node, trail = heapq.heappop(heap)
             region = self.region(msk, pos, node)
-            if reach(region):
-                return Plan(goal, trail, sum(p.walk for p in trail), expanded,
-                            tuple(p.dst for p in trail if p.effect == "switch"),
-                            tuple(p.dst for p in trail if p.effect == "fall"))  # fmt: skip
+            yield region, trail, expanded
             key = (pos, msk, min(region.dist))
             if key in seen:
                 continue
             seen[key] = g
             expanded += 1
             if expanded > EXIT_STATES:
-                return NoPlan(goal, "bound", expanded)
+                yield "bound", (), expanded
+                return
             for i, d, new_code, stand, effect in self.pushes(msk, pos, region):
                 x, y = self.tile(pos[i])
                 vx, vy = K.VECTOR[d]
@@ -738,7 +857,7 @@ class BoulderWorld:
                     (g + region.dist[stand] + 1, counter, new_pos, new_mask,
                      (x, y, stand[2]), (*trail, step)),
                 )
-        return NoPlan(goal, "bound" if bounded else "unsolvable", expanded)
+        yield "bound" if bounded else "unsolvable", (), expanded
 
     def _with_unlocks(self, plan: Plan, positions, mask, start) -> Plan:
         before = self.exits_reachable(positions, mask, start)
@@ -795,6 +914,29 @@ class BoulderWorld:
         return True, len(pushes), ""
 
 
+class Worlds:
+    """The worlds of the last few layouts: what one of them has worked out, the next one of the
+    same layout knows (the boulders, the player and the switches are part of every question)."""
+
+    def __init__(self, keep: int = 8) -> None:
+        self.keep = keep
+        self._known: dict[tuple, BoulderWorld] = {}
+
+    def of(self, state: MapState) -> BoulderWorld:
+        world = BoulderWorld.from_state(state)
+        ident = state.identity
+        fixed = tuple(sorted(world.fixed.items()))
+        key = (ident.group, ident.number, hash(state.grid.blocks), fixed)
+        old = self._known.get(key)
+        if old is not None:
+            world.share_caches(old)
+        else:
+            if len(self._known) >= self.keep:
+                self._known.pop(next(iter(self._known)))
+            self._known[key] = world
+        return world
+
+
 def _compatible(a: int, b: int) -> bool:
     return a == 0 or b == 0 or a == b
 
@@ -811,5 +953,6 @@ __all__ = [
     "NoPlan",
     "Plan",
     "Push",
+    "Worlds",
     "behavior_info",
 ]

@@ -723,5 +723,5 @@ class PeopledPlanner(NavigationPlanner):
         person = next((one for one in people if one.local_id == target.local_id), None)
         if person is None:
             return super()._matcher(target)
-        return lambda node: (node.map_key == target.map_key
-                             and abs(node.x - person.x) + abs(node.y - person.y) == 1)  # fmt: skip
+        beside = self._beside(live if here else self.graph.maps[target.map_key], person)
+        return lambda node: node.map_key == target.map_key and (node.x, node.y) in beside

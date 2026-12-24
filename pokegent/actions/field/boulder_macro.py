@@ -3,12 +3,9 @@
 The macro never pushes blind:
 
 1. **Arming.** If Strength is not active on this map load (``FLAG_SYS_USE_STRENGTH`` clear) the
-macro
-   does what the ``strength:<id>`` option does (walk to the boulder it will push first, face it,
-   press A)
-   and ends there; the YES/NO prompt belongs to the dialog family. The runner then offers the
-   plan again,
-   now armed.
+   macro walks to the boulder it will push first, faces it, presses A, says YES (rolling the
+   boulder was the choice, there is nothing left to ask) and reads the text to its end. A boulder
+   somebody else moved meanwhile is planned again from there.
 2. **Pushes.** For each push of the plan: the boulder must stand where the plan says (else
 re-plan from
    the live state), walk to the stand tile on the planner's own path (arrow mats are walked; the
@@ -33,7 +30,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from dataclasses import replace
 
-from pokegent.actions._exec.models import ExecutionKind, Step, Tap
+from pokegent.actions._exec.models import ExecutionKind, Step, Tap, WaitUntil
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext
 from pokegent.actions.field import evidence as E
 from pokegent.actions.field import nav as N
@@ -43,6 +40,8 @@ from pokegent.actions.field.boulder_options import PUSH_BOULDERS, BoulderPlans, 
 from pokegent.actions.field.boulders import Goal, Plan, Push
 from pokegent.actions.field.macros import (
     BUTTON,
+    PRESS_A_HOLD,
+    PRESS_A_WAIT,
     STEP_HOLD,
     STEP_WAIT,
     TURN_HOLD,
@@ -52,6 +51,7 @@ from pokegent.actions.field.macros import (
     _map_key,
     _Walk,
 )
+from pokegent.actions.menu.dialog import evidence as D
 from pokegent.games.gen3.firered.maps.map_boulders import armed, boulders, simulate_push
 from pokegent.games.gen3.firered.maps.map_motion import predict_step
 from pokegent.games.gen3.firered.maps.map_schema import MapState
@@ -76,7 +76,17 @@ class BoulderMacro:
                 "x": Arg(int, min=0, max=1023),
                 "y": Arg(int, min=0, max=1023),
             },
-            allowed_scenes=frozenset({E.FREE, "scene.unknown"}),
+            allowed_scenes=frozenset(
+                {
+                    E.FREE,
+                    "scene.unknown",
+                    "field.scripted_movement",
+                    D.PRINTING,
+                    D.ADVANCE,
+                    D.END,
+                    D.YES_NO,
+                }
+            ),
             max_inputs=900,
             max_frames=30000,
             settle_frames=900,
@@ -91,15 +101,13 @@ class BoulderMacro:
 
     @staticmethod
     def _arming_target(state: MapState, nav: N.Navigator, ids: list[int]):
-        for local_id in dict.fromkeys(ids):
-            target = _find(state, nav, f"strength:{local_id}")
+        """The boulder to ask about Strength: done once the move is active, not once it rolled."""
+        found = [_find(state, nav, f"strength:{local_id}") for local_id in dict.fromkeys(ids)]
+        found += [target for target in T.enumerate_targets(state, nav)
+                  if target.option_id.startswith("strength:")]  # fmt: skip
+        for target in found:
             if target is not None and T.plan_target(nav, nav.search(), target) is not None:
-                return target
-        for target in T.enumerate_targets(state, nav):
-            if target.option_id.startswith("strength:") and T.plan_target(
-                nav, nav.search(), target
-            ):
-                return target
+                return replace(target, info={**target.info, "completion": "strength_active"})
         return None
 
     def _replan(self, state: MapState, goal: Goal) -> Plan | str:
@@ -128,9 +136,20 @@ class BoulderMacro:
             if armed(state0) is not True:
                 ids = [p.boulder for p in plan.pushes]
                 yield from m._run(
-                    ctx, lambda st, nav: self._arming_target(st, nav, ids), press_a=True
+                    ctx,
+                    lambda st, nav: self._arming_target(st, nav, ids),
+                    press_a=True,
+                    complete_obstacle=True,
                 )
-                return
+                obs = yield from self._back_in_the_field()
+                if obs is None or armed(obs.snapshot.map) is not True:
+                    return
+                walk = _Walk(obs.snapshot.map, obs)
+                progressed = True
+                plan = self._replan(walk.state, goal)
+                if isinstance(plan, str):
+                    reason = plan
+                    return
             pushes = list(plan.pushes)
             n = replans = 0
             refusals: dict[tuple, int] = {}
@@ -173,6 +192,21 @@ class BoulderMacro:
                     key, reason, progressed=progressed, cleanup=dropped,
                     attempt=getattr(ctx.frame, "decision_id", ""),
                 )
+
+    @staticmethod
+    def _back_in_the_field() -> Generator[Step, Observation, Observation | None]:
+        """Read what the game says about Strength until the player can walk again."""
+        busy = (D.PRINTING, "field.scripted_movement", "scene.unknown")
+        for _ in range(16):
+            obs = yield WaitUntil(
+                lambda now: now.scene.scene_id not in busy,
+                max_frames=600,
+                failure_reason="the text about Strength did not end",
+            )
+            if obs.scene.scene_id not in (D.ADVANCE, D.END):
+                return obs if obs.scene.scene_id == E.FREE else None
+            yield Tap("a", hold_frames=PRESS_A_HOLD, wait_frames=PRESS_A_WAIT)
+        return None
 
     def _one_push(
         self, walk: _Walk, push: Push, start_map: tuple[int, int]

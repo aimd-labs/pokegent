@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import cached_property
+
 from pokegent.games.gen3.firered.maps import (
     map_behaviors,
     map_boulders,
@@ -41,11 +43,14 @@ class FireRedMapProvider:
 
         return isinstance(value, Plan)
 
-    @staticmethod
-    def boulder_world(state):
-        from pokegent.games.gen3.firered.maps.boulders import BoulderWorld
+    def boulder_world(self, state):
+        return self._worlds.of(state)
 
-        return BoulderWorld.from_state(state)
+    @cached_property
+    def _worlds(self):
+        from pokegent.games.gen3.firered.maps.boulders import Worlds
+
+        return Worlds()
 
     @staticmethod
     def goal_type():

@@ -34,7 +34,7 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from typing import Any
 
-from pokegent.actions.field.boulders import BoulderWorld, Goal, NoPlan, Plan
+from pokegent.actions.field.boulders import BoulderWorld, Goal, NoPlan, Plan, Worlds
 from pokegent.actions.field.capabilities import field_capability
 from pokegent.games.gen3.firered.maps.map_boulders import armed, boulders, puzzles
 from pokegent.games.gen3.firered.maps.map_schema import MapState
@@ -83,22 +83,11 @@ class BoulderPlans:
     def __init__(self, max_entries: int = MAX_CACHE) -> None:
         self.max_entries = max_entries
         self._plans: OrderedDict[tuple, dict[Goal, Plan | NoPlan]] = OrderedDict()
-        self._worlds: dict[tuple, BoulderWorld] = {}
+        self._worlds = Worlds()
 
     def world(self, state: MapState) -> BoulderWorld:
         """A world for ``state``; the heavy adjacency / push caches are shared per static layout."""
-        world = BoulderWorld.from_state(state)
-        ident = state.identity
-        fixed = tuple(sorted(world.fixed.items()))
-        key = (ident.group, ident.number, hash(state.grid.blocks), fixed)
-        old = self._worlds.get(key)
-        if old is not None:
-            world.share_caches(old)
-        else:
-            if len(self._worlds) >= 8:
-                self._worlds.pop(next(iter(self._worlds)))
-            self._worlds[key] = world
-        return world
+        return self._worlds.of(state)
 
     def plans(
         self, state: MapState, world: BoulderWorld, exits: tuple[Goal, ...]

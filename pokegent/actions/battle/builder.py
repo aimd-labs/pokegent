@@ -272,10 +272,14 @@ class BattleBuilder:
             out["next_opposing_pokemon"] = f"{coming.name} Lv{coming.level} {types}".strip()
         if foe.stat_stages:
             out["opposing_stat_changes"] = stages(foe)
+        if foe.volatile:
+            out["opposing_conditions"] = S.said(foe.volatile)
         if view.kind != "safari":
             out["your_pokemon"] = state(me, f"{me.hp}/{me.max_hp}")
             if me.stat_stages:
                 out["your_stat_changes"] = stages(me)
+            if me.volatile:
+                out["your_conditions"] = S.said(me.volatile)
         if view.weather:
             out["weather"] = ", ".join(view.weather)
         for name, side in zip(

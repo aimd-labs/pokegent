@@ -2562,7 +2562,7 @@ class FieldMacros:
                     or result_text_input_ready(current)
                     or field_item_done(current)
                 ),
-                max_frames=360,
+                max_frames=1200,  # a bar that fills up by 300 HP takes its time
                 failure_reason="item-use result flow did not reach a RAM-confirmed input gate",
             )
             if asks_the_player(obs):
@@ -4104,7 +4104,8 @@ class FieldMacros:
                         self._obstacle_complete(current, target)
                         or current.scene.scene_id not in _MOVEMENT_SCENES
                     ),
-                    max_frames=180,
+                    # the Pokémon that uses the move is shown first, and that looks like the field
+                    max_frames=600,
                     max_wall_s=10.0,
                     check_every=4,
                     failure_reason="obstacle interaction returned to the field without clearing it",

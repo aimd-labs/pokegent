@@ -273,9 +273,11 @@ def test_start_lists_its_own_rows_and_nothing_else(monkeypatch):
 
 def test_teaching_from_start_is_one_form():
     option = Option(id="teach:291", label="x", legality=Legality.LEGAL, executor_ref="a.b",
-                    facts={"move_name": "Water Pulse"})  # fmt: skip
+                    facts={"item_name": "TM03", "move_name": "Water Pulse"})  # fmt: skip
     form, = _teach_form([option])
-    assert form.make("291") is option and "291 Water Pulse" in form.help
+    assert "TM03 (Water Pulse)" in form.help and "291" not in form.help
+    for text in ("TM03", "tm03 (Water Pulse)", "Water Pulse", "291"):
+        assert form.make(text) is option
     assert isinstance(form.make("292"), str) and _teach_form([]) == ()
 
 

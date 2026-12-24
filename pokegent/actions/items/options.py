@@ -58,6 +58,10 @@ def _name(catalog: ItemCatalog, mon: Any) -> str:
     return nickname or catalog.tables.species_name(mon.species).title()
 
 
+def _species(catalog: ItemCatalog, mon: Any) -> str:
+    return catalog.tables.species_name(mon.species).title()
+
+
 def _statuses(value: int) -> set[str]:
     return {name for mask, name in _STATUS_BITS if value & mask}
 
@@ -606,6 +610,7 @@ class ItemOptionBuilder:
         facts["would_have_effect"] = verdict.chooseable
         if mon is not None:
             facts["target_name"] = _name(self.catalog, mon)
+            facts["target_species"] = _species(self.catalog, mon)
         if verdict.reason:
             facts["reason"] = verdict.reason
             facts["prerequisites"] = verdict.reason

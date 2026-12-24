@@ -52,6 +52,8 @@ def warp_failure_reason(ctx: VerifyContext) -> str | None:
             return "map_unchanged" if _key(after) == _key(before) else "map_destination_mismatch"
     elif _key(after) == _key(before):
         return _blocked_obstacle_reason(ctx)
+    if after.identity and ctx.scene.scene_id not in _TURN_SCENES | {"field.scripted_movement"}:
+        return None  # somebody was waiting behind the door: a script moved the player on
     dest_warp = ctx.args.get("dest_warp", -1)
     if group >= 0 and 0 <= dest_warp < len(after.warps):
         w = after.warps[dest_warp]
