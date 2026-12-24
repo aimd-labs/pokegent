@@ -207,12 +207,21 @@ def _exit_yes_no_pair(ui) -> bool:
 
 
 def _exit_yes_no_prompt_verified(ui) -> bool:
-    """The post-confirm prompt provably owns input, per the dialog ownership helpers (#117)."""
-    return D.party_exit_yes_no_open(ui) or D.yes_no_open(ui) or D.yes_no_task_menu_open(ui)
+    """The post-confirm prompt provably owns input, per the dialog ownership helpers (#117).
+
+    Source-bound to the exit-area prompt task (``Task_HandleFieldMoveExitAreaYesNoInput``):
+    a generic script yes/no sharing the window is NOT this prompt and must never be answered
+    (#864 QA). The caller polls until ownership verifies, or fails closed -- no input is ever
+    sent into an unrelated prompt.
+    """
+    return D.party_exit_yes_no_open(ui)
 
 
 def _dig_warp_leaving(obs, before) -> bool:
-    """The Dig/Teleport warp is already underway: an unnamed fade or a readable changed map."""
+    """The Dig/Teleport warp is already underway: a named map transition or a readable
+    changed map.  A bare UNKNOWN also breaks the prompt poll (never authorizing input: the
+    caller only presses YES after source-bound ownership) and the arrival wait stays bounded
+    and placement-conformant (#864 QA)."""
     if obs.scene.scene_id in ("field.map_transition", UNKNOWN):
         return True
     m = obs.snapshot.map
@@ -3306,7 +3315,14 @@ class FieldMacros:
 
     @staticmethod
     def _dig_warp_arrival_placed(snapshot, before) -> bool:
-        """The destination map is readable and the avatar placement is coherent."""
+        """The destination map is readable and the avatar placement is coherent.
+
+        Coherent means the checkpoint-conformance check the reader already computes:
+        SaveBlock position equals the player object-event coordinates minus 7
+        (``position_consistent``).  A populated-but-inconsistent placement (the live #864
+        report) must keep waiting: accepting it would let a resume checkpoint capture a
+        mid-fade frame and re-enter the loop.
+        """
         m = snapshot.map
         return bool(
             m is not None
@@ -3314,6 +3330,7 @@ class FieldMacros:
             and m.player is not None
             and isinstance(m.player.avatar_x, int)
             and isinstance(m.player.avatar_y, int)
+            and m.player.position_consistent is True
         )
 
     def _await_dig_warp_arrival(self, obs, before):
