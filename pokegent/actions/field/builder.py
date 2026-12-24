@@ -339,6 +339,21 @@ def _objective_order_key(option: Option, objective: object | None) -> tuple[int,
     )
 
 
+def _cut_approach_legal(nav: N.Navigator, search: N.Search) -> bool:
+    """The braille tile's approach is reachable right now (a plan exists to stand and face).
+
+    Only claim "missing Cut" when the door tiles are actually reachable: an unreachable
+    approach is a reachability blocker, not proof Cut is missing.  Absence of a plan (or a
+    plan-construction failure) is UNKNOWN, so this returns False and no diagnostic is emitted.
+    This is the reachable-approach gate of the merged #637 carrier path.
+    """
+    option_id = f"cut_door:{cut_door.RUIN_VALLEY_MAP[0]}:{cut_door.RUIN_VALLEY_MAP[1]}"
+    try:
+        return T.plan_target(nav, search, cut_door.target(option_id)) is not None
+    except Exception:
+        return False
+
+
 def _fingerprint_options(chooseable) -> list[list]:
     """Canonical, order-independent options part of the field fingerprint.
 
@@ -1254,7 +1269,20 @@ class FieldBuilder:
                 snap, self.tables, menu_openable=menu_openable,
                 teaching_allowed="tm" not in (*ctx.forbid, *objective.forbid),
             )
-            options.append(cut_step)
+            if cut_step.chooseable or _cut_approach_legal(nav, search):
+                options.append(cut_step)
+        elif cut_gate and not needs_cut and door_option is None:
+            # The gate is a closed reachable forward goal and Cut is genuinely available, but
+            # cut_door.offer() gave no full route to the door tile (a ``route search truncated
+            # to keep the frontier reserve`` frame withholds the deep goal-warp). Still hand the
+            # child a concrete forward step toward Dotted Hole: a short bounded walk that cannot
+            # frame-limit like a far one-shot warp (live-0681). walk_toward's own fail-closed
+            # guards keep this additive and never redundant with carrier_offer above. Scoped to
+            # the Dotted Hole approach so a random closed Cut gate elsewhere is not misled.
+            if resolved is not None and resolved.target.map_key == DOTTED_HOLE_MAP:
+                door_walk = cut_door.walk_toward(snap, state, nav, search)
+                if door_walk is not None:
+                    options.append(door_walk)
         # Icefall Cave 1F thin ice has no ROM warp row: the map-specific fall option
         # cracks the tile twice (or steps once onto a live cracked tile) to drop to B1F.
         options += thin_ice.offer(snap, state, nav, search)

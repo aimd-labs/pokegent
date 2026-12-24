@@ -16,6 +16,16 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from pokegent.errors import ErrorCode
 
+#: Budget of one bounded field walk (``field.walk_to`` and the field walks registered with
+#: ``walk_budget``): how many inputs one INTENT walk may press, how many frames it may take
+#: before the executor interrupts it with ``frame_limit``, and how long it waits for the game to
+#: take input again after each step.  Kept here, next to the execution contract, so a caller that
+#: needs to promise a *bounded* segment (``cut_door.walk_toward``) derives its bound from the same
+#: number instead of hard-coding a second, drifting one.
+FIELD_WALK_MAX_INPUTS = 500
+FIELD_WALK_MAX_FRAMES = 9000
+FIELD_WALK_SETTLE_FRAMES = 900
+
 
 class ExecutionKind(str, Enum):
     """Spec 5.3."""
