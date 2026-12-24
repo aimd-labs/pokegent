@@ -3727,7 +3727,13 @@ class FieldMacros:
                 if outcome == "replan":
                     walk.replans += 1
                     if walk.replans > MAX_REPLANS:
-                        reason = "blocked"
+                        if expect_map is not None and _map_key(walk.state) == start_map:
+                            # A map-crossing walk that never left the source map (fade came
+                            # back, warp did not land) is not a blocked path but an
+                            # unchanged map; name the typed cause precisely.
+                            reason = "map_unchanged"
+                        else:
+                            reason = "blocked"
                         progressed = walk.steps > 0
                         yield Terminal(reason)
                         return
