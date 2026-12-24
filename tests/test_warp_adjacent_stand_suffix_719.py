@@ -19,7 +19,6 @@ Invented map data only: no ROM tables, names or captured snapshots.
 """
 
 import pytest
-
 from test_field_warp_trigger_seam import DEST, SOURCE, _player, _state, _warp
 from test_lorelei_cave_door_walk_reach import _execution_snapshot
 
