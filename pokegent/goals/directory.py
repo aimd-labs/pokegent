@@ -19,7 +19,7 @@ from typing import Any
 from pokegent.games.gen3.firered.events import resolve_event
 from pokegent.games.gen3.firered.maps import looks, map_names
 from pokegent.games.gen3.firered.maps.map_data import MapReader, RomMapCache
-from pokegent.games.gen3.firered.maps.world import WorldAdapter, _commands
+from pokegent.games.gen3.firered.maps.world import WorldAdapter, _commands, own_battle_flag
 from pokegent.games.gen3.firered.reader.battle_reader import decode_battle_string
 from pokegent.games.gen3.firered.reader.memory_port import SnapshotMemoryReader
 from pokegent.games.gen3.firered.rom.rom_tables import GameTables
@@ -56,6 +56,8 @@ class Person:
     trainer_ids: tuple[int, ...] = ()
     #: of a Pokémon that stands on the map: the flag that takes it away after its battle
     gone_flag: int | None = None
+    #: the flag its script itself keeps for "beaten" (the Elite Four), instead of the trainers'
+    beaten_flag: int | None = None
 
 
 Place = tuple[tuple[int, int], int]
@@ -175,7 +177,8 @@ class RomMapDirectory:
             battles.append(npc.trainer_id)
         wild = look.startswith("the Pokémon ") or look == looks.SNORLAX
         return Person(look, tuple(called), tuple(dict.fromkeys(battles)),
-                      template.hidden_flag_id or None if wild else None)  # fmt: skip
+                      template.hidden_flag_id or None if wild else None,
+                      own_battle_flag(script))  # fmt: skip
 
     def _speaker(self, script: Iterable[Any]) -> str | None:
         """The name in front of what somebody says ("WARDEN: Hif fuff!"), when it is only one."""

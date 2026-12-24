@@ -350,6 +350,40 @@ def test_a_pokemon_on_the_map_is_beaten_once_it_is_gone():
         assert evaluate_probe(probe, now, met=met) is done
 
 
+def _commands_of(*rows):
+    from pokegent.games.gen3.firered.rom.script_scan import Cmd
+
+    def words(*values):
+        return b"".join(value.to_bytes(2, "little") for value in values)
+
+    battle = {"trainerbattle": lambda kind, who: bytes([kind]) + words(who, 0)}
+    return tuple(Cmd(at, 0, name, battle.get(name, words)(*values))
+                 for at, (name, *values) in enumerate(rows))  # fmt: skip
+
+
+def test_whoever_fights_again_after_a_defeat_is_beaten_by_the_flag_of_their_own_script():
+    from pokegent.games.gen3.firered.maps.world import own_battle_flag
+    from pokegent.goals.directory import Person
+    from pokegent.goals.validate import _met
+
+    asked, kept = ("checkflag", 0x4B8), ("setflag", 0x4B8)
+    again = _commands_of(asked, ("checkflag", 0x844), ("trainerbattle", 3, 410),
+                         ("trainerbattle", 3, 735), kept)  # fmt: skip
+    assert own_battle_flag(again) == 0x4B8
+    # an ordinary trainer, a gym leader who hands something over, and a fight that keeps no flag
+    assert own_battle_flag(_commands_of(("trainerbattle", 0, 5))) is None
+    assert own_battle_flag(_commands_of(("trainerbattle", 1, 414), asked, kept)) is None
+    assert own_battle_flag(_commands_of(("trainerbattle", 3, 348), kept)) is None
+
+    lorelei = Person("Lorelei", trainer_ids=(410, 735), beaten_flag=0x4B8)
+    directory = SimpleNamespace(people=lambda *_key: {1: lorelei})
+    probe = _met("fight", ResolvedTarget(group=1, number=75, npc=1), directory)
+    for flags, done in (((0x500 + 410,), False), ((0x500 + 410, 0x4B8), True)):
+        now = SimpleNamespace(usable=True, battle=SimpleNamespace(active=False), flags=(
+            SimpleNamespace(is_set=lambda flag, flags=flags: flag in flags)))  # fmt: skip
+        assert evaluate_probe(probe, now, met=set()) is done
+
+
 def test_everyday_words_and_a_person_in_the_place_of_the_map_are_understood(monkeypatch):
     V = importlib.import_module("pokegent.goals.validate")  # the package exports a function
 

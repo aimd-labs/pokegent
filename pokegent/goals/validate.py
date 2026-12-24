@@ -826,6 +826,8 @@ def _met(kind: str, target: ResolvedTarget, directory: Any) -> ResolvedProbe:
     beaten, or, for a person whose script names no trainer, a battle after meeting them did."""
     people = getattr(directory, "people", None)
     person = people(*target.map_key).get(target.npc) if callable(people) else None
+    if kind == "fight" and getattr(person, "beaten_flag", None) is not None:
+        return ResolvedProbe("flag", flag=person.beaten_flag, derived=True)
     if kind == "fight" and person is not None and person.trainer_ids:
         flags = tuple(ResolvedProbe("flag", flag=TRAINER_FLAGS_START + trainer, derived=True)
                       for trainer in person.trainer_ids)  # fmt: skip

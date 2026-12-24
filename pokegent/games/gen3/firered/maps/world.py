@@ -831,6 +831,24 @@ def _flags(cmds: tuple[Cmd, ...], name: str) -> tuple[int, ...]:
     return tuple(sorted({cmd.u16() for cmd in cmds if cmd.name == name and len(cmd.operands) >= 2}))
 
 
+#: ``trainerbattle`` type 3 starts the fight whatever the trainer's own flag says
+BATTLE_NO_INTRO = 3
+
+
+def own_battle_flag(cmds: tuple[Cmd, ...]) -> int | None:
+    """The flag a script keeps itself for "beaten", where the trainer's flag says nothing.
+
+    The Elite Four fight again after every defeat of the player: their scripts start the battle
+    regardless of the trainer flag, which stays set from the last attempt, and ask a flag of
+    their own that the game clears for each new challenge.
+    """
+    battles = [cmd for cmd in cmds if cmd.name == "trainerbattle" and len(cmd.operands) >= 3]
+    if not battles or any(cmd.operands[0] != BATTLE_NO_INTRO for cmd in battles):
+        return None
+    kept = set(_flags(cmds, "checkflag")) & set(_flags(cmds, "setflag"))
+    return kept.pop() if len(kept) == 1 else None
+
+
 class WorldAdapter:
     """Immutable ROM index plus a pure projection of one current RAM snapshot."""
 
@@ -1246,6 +1264,8 @@ class WorldAdapter:
             trainer_kind = self._trainer_kind(trainer_class)
             leader_badge = self._leader_badge(trainer_kind, cmds)
             trainer_flag = TRAINER_FLAGS_START + trainer_id if trainer_id is not None else None
+            if trainer_flag is not None and (own_flag := own_battle_flag(cmds)) is not None:
+                trainer_flag = own_flag
             defeated = (
                 snapshot.flags.is_set(trainer_flag)
                 if trainer_flag is not None and snapshot.flags is not None and trainer_flag < 0x900
