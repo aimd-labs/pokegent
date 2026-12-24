@@ -10,9 +10,6 @@ from pokegent.actions.battle.catch_facts import foe_facts
 from pokegent.actions.battle.lookups import Lookups, collect_lookups
 from pokegent.actions.battle.romtables import RomTables
 from pokegent.actions.battle.state import BattleBlock
-from pokegent.dashboard.game import battle_block, party_row
-from pokegent.dashboard.names import NameBook
-from pokegent.dashboard.public import _battle, _party_row
 from pokegent.games.gen3.firered.reader.memory_port import SnapshotMemoryReader
 from pokegent.games.gen3.firered.rom.rom_data import load_profiles
 from pokegent.games.gen3.firered.rom.rom_tables import GameTables, TypeChart
@@ -119,56 +116,6 @@ def test_unknown_mapping_never_claims_new_or_wanted(species, known):
     assert facts["wanted"] is None
     assert facts["foe_new_to_pokedex"] is None
     assert "unknown" in facts["wild_target"]
-
-
-@pytest.mark.parametrize(
-    "species,dex,legacy", [(251, 251, 251), (277, 252, None), (300, 281, None), (252, None, None)]
-)
-def test_operator_and_public_species_fields(species, dex, legacy):
-    names = NameBook(
-        GameTables(
-            moves=(),
-            species=(),
-            items=(),
-            type_chart=TypeChart(bytes([254, 0, 0, 255, 0, 0])),
-            ability_names=(),
-            type_names=(),
-            species_dex=decode_species_dex(raw_table()),
-        )
-    )
-    mon = NS(
-        slot=0,
-        species=species,
-        is_egg=False,
-        nickname="Synthetic",
-        level=5,
-        hp=10,
-        max_hp=20,
-        status=0,
-        moves=(),
-    )
-    row = party_row(mon, names)
-    assert (row["species_id"], row["national_dex"]) == (legacy, dex)
-    assert _party_row(row)["national_dex"] == dex
-    foe = NS(species=species, type1=0, type2=0, level=5, hp_percent=50, status1=0)
-    block = NS(
-        active=True,
-        kind="wild",
-        turn=1,
-        weather=(),
-        valid=True,
-        enemy_party=None,
-        player=None,
-        opponent=foe,
-        lookups=NS(species={}),
-    )
-    battle = battle_block(NS(battle=block), names)
-    assert (battle["enemy"]["species_id"], battle["enemy"]["national_dex"]) == (legacy, dex)
-    assert _battle(battle)["enemy"]["national_dex"] == dex
-    mon.is_egg = True
-    assert party_row(mon, names)["national_dex"] is None
-    mon.is_egg = False
-    assert party_row(mon, NameBook())["national_dex"] is None
 
 
 def test_mapping_is_read_once_per_table_reader():

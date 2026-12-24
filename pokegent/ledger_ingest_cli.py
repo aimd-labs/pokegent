@@ -5,18 +5,22 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
-import math
 import os
 import stat
 import sys
-import time
-import urllib.request
 from contextlib import closing
 from pathlib import Path
+
+from pokegent import journal
+from pokegent.removed import RemovedFlag
 
 _MAX_RUNS = 1000
 _MAX_DIRECTORY_ENTRIES = 10000
 _MAX_EVENT_SEGMENTS = 1000
+NO_TELEMETRY = (
+    "the dashboard telemetry was removed; badges, items, places and the Pokedex now come from "
+    "each run's journal.jsonl, which records no story flags"
+)
 
 
 class MissingRunIdentity(ValueError):
@@ -36,10 +40,8 @@ def add_parser(parent):
     p.add_argument("--rom-profile")
     p.add_argument("--max-lines", type=int, default=1000)
     p.add_argument("--segment-id")
-    telemetry = p.add_mutually_exclusive_group()
-    telemetry.add_argument("--viewer-port", type=int)
-    telemetry.add_argument("--telemetry-file", type=Path)
-    p.add_argument("--story-flag", type=int, action="append", default=[])
+    for flag in ("--viewer-port", "--telemetry-file", "--story-flag"):
+        p.add_argument(flag, action=RemovedFlag, why=NO_TELEMETRY)
     p.add_argument("--json", action="store_true")
     return p
 
@@ -130,95 +132,9 @@ def _event_paths(directory):
     return paths
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs):
-        return None
-
-
-def _telemetry(args):
-    if args.telemetry_file:
-        with args.telemetry_file.expanduser().open("rb") as f:
-            raw = f.read(1_048_577)
-        if len(raw) > 1_048_576:
-            raise ValueError("telemetry file exceeds 1048576 bytes")
-    else:
-        if type(args.viewer_port) is not int or not 1 <= args.viewer_port <= 65535:
-            raise ValueError("viewer port must be from 1 through 65535")
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{args.viewer_port}/ops/telemetry",
-            headers={"Accept": "application/json"},
-        )
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
-            _NoRedirect(),
-        )
-        with opener.open(request, timeout=2) as response:
-            raw = response.read(1_048_577)
-        if len(raw) > 1_048_576:
-            raise ValueError("telemetry response exceeds 1048576 bytes")
-    value = json.loads(raw)
-    if not isinstance(value, dict):
-        raise ValueError("telemetry document must be an object")
-    return value
-
-
-def _observation(document, run_id, source_ref, selected_flags, *, as_of=None):
-    game = document.get("game")
-    run = document.get("run")
-    if not isinstance(run, dict) or run.get("run_id") != run_id:
-        return None, "telemetry run_id does not match selected run"
-    game_id = game.get("run_id") if isinstance(game, dict) else None
-    if game_id is not None and game_id != run_id:
-        return None, "telemetry game.run_id conflicts with selected run"
-    state = document.get("state")
-    block = state.get("observation") if isinstance(state, dict) else None
-    if not isinstance(block, dict):
-        return None, "telemetry has no typed state.observation block"
-    freshness = document.get("freshness")
-    state_freshness = freshness.get("state") if isinstance(freshness, dict) else None
-    updated_at = state_freshness.get("updated_at") if isinstance(state_freshness, dict) else None
-    if type(updated_at) not in (int, float) or not math.isfinite(updated_at):
-        return None, "telemetry state freshness timestamp is unavailable"
-    ttl = state_freshness.get("ttl_s") if isinstance(state_freshness, dict) else None
-    if type(ttl) not in (int, float) or not math.isfinite(ttl) or ttl <= 0:
-        return None, "telemetry state freshness TTL is unavailable"
-    now = time.time()
-    if as_of is not None and (
-        type(as_of) not in (int, float)
-        or not math.isfinite(as_of)
-        or as_of > now + 1
-    ):
-        return None, "telemetry file capture timestamp is invalid"
-    age = (now if as_of is None else as_of) - updated_at
-    if age < -1 or age > ttl:
-        return None, "telemetry state observation is stale or from the future"
-    # Validate timestamp and payload before opening the writer transaction.
-    from datetime import datetime, timezone
-
-    try:
-        observed_at = (
-            datetime.fromtimestamp(updated_at, tz=timezone.utc)
-            .isoformat(timespec="microseconds")
-            .replace("+00:00", "Z")
-        )
-        from pokegent.ledger_observations import milestone_payload
-
-        payload = milestone_payload(block, tuple(selected_flags))
-    except (ValueError, TypeError, OverflowError, OSError) as exc:
-        return None, f"invalid telemetry observation: {exc}"
-    import hashlib
-
-    identity = (
-        "ram:"
-        + hashlib.sha256(
-            f"{run_id}\0{payload['snapshot_seq']}\0{source_ref}\0{observed_at}".encode()
-        ).hexdigest()
-    )
-    return (identity, observed_at, payload), None
-
-
-def _one(args, directory, db, telemetry_doc=None, telemetry_error=None):
+def _one(args, directory, db):
     from pokegent.ledger_ingest import IngestError, ingest_run
+    from pokegent.ledger_observations import ingest_journal
 
     if not directory.is_dir() or directory.is_symlink():
         raise ValueError(f"run directory must be an explicit real directory: {directory}")
@@ -261,34 +177,12 @@ def _one(args, directory, db, telemetry_doc=None, telemetry_error=None):
             exit_path=directory / "exit.json",
             max_lines=args.max_lines,
         )
-        ram = {"status": "unavailable", "reason": telemetry_error or "not requested"}
-        if telemetry_doc is not None:
-            source_ref = (
-                "telemetry-file" if args.telemetry_file else f"viewer-port:{args.viewer_port}"
+        try:
+            observations = ingest_journal(
+                db, save_id=args.save, segment_id=segment_id, run_dir=directory
             )
-            observation, reason = _observation(
-                telemetry_doc,
-                run_id,
-                source_ref,
-                args.story_flag,
-                as_of=(telemetry_doc.get("generated_at") if args.telemetry_file else None),
-            )
-            if observation:
-                from pokegent.ledger_observations import ingest_observation
-
-                observation_id, observed_at, payload = observation
-                ingest_observation(
-                    db,
-                    save_id=args.save,
-                    segment_id=segment_id,
-                    observation_id=observation_id,
-                    observed_at=observed_at,
-                    source_ref=source_ref,
-                    payload=payload,
-                )
-                ram = {"status": "available", "observation_id": observation_id}
-            else:
-                ram = {"status": "unavailable", "reason": reason}
+        except ValueError as exc:
+            raise IngestError(f"{journal.FILE}: {exc}") from exc
         db.commit()
     except BaseException:
         db.rollback()
@@ -299,13 +193,12 @@ def _one(args, directory, db, telemetry_doc=None, telemetry_error=None):
         "segment_id": segment_id,
         "complete_events_processed": count,
         "limit": args.max_lines,
-        "ram": ram,
+        "journal_observations": observations,
     }
 
 
 def run(args):
     import sqlite3
-    import urllib.error
 
     from pokegent.ledger import open_ledger
     from pokegent.ledger_ingest import IngestError
@@ -315,8 +208,6 @@ def run(args):
             raise ValueError("save must be nonempty and max-lines must be in [1,10000]")
         if args.segment_id and args.runs_dir:
             raise ValueError("--segment-id is only valid with --run-dir")
-        if args.viewer_port is not None and not 1 <= args.viewer_port <= 65535:
-            raise ValueError("viewer port must be from 1 through 65535")
         if args.runs_dir:
             root = args.runs_dir.expanduser()
             if not root.is_dir() or root.is_symlink():
@@ -365,19 +256,13 @@ def run(args):
                     print(f"FAILED {item['directory']}: {item['reason']}", file=sys.stderr)
                 return 2
             return 0
-        telemetry_doc, telemetry_error = None, None
-        if args.telemetry_file or args.viewer_port is not None:
-            try:
-                telemetry_doc = _telemetry(args)
-            except (OSError, ValueError, urllib.error.URLError, TimeoutError) as exc:
-                telemetry_error = f"telemetry unavailable: {type(exc).__name__}: {exc}"
         path = _db_path(args)
         _safe_db(path)
         with closing(open_ledger(path)) as db:
             results = []
             for directory in valid_dirs:
                 try:
-                    results.append(_one(args, directory, db, telemetry_doc, telemetry_error))
+                    results.append(_one(args, directory, db))
                 except IngestError as exc:
                     if args.run_dir:
                         raise

@@ -2,12 +2,12 @@
 
 `emulator.realtime_idle_while_deciding` is opt-in and defaults to false. The existing clock
 already had a continuously ticking `idle_frames=True` facility; application startup used
-`idle_frames=False`, including with stream realtime pacing. The runner calls `decide()`
+`idle_frames=False`, including with realtime pacing. The runner calls `decide()`
 synchronously, so a provider wait previously had no command to advance the emulator.
 
 The new mode scopes idle to that synchronous call. A FIFO boundary call releases keys and
-installs a read-only guard on the emulator thread. Every normal backend tick still drains audio;
-stream readers still capture at actor boundaries. A second FIFO boundary call removes idle before
+installs a read-only guard on the emulator thread. Screen
+readers still capture at actor boundaries. A second FIFO boundary call removes idle before
 the runner accepts a choice. The clock cannot tick without an active command after that point.
 Executor revalidation and its RAM postconditions are unchanged. Command hold/wait budgets count
 only their own frames, and there is still exactly one emulator thread and writer queue.
@@ -44,7 +44,7 @@ scene alternation retains each scene's count until an action reaches normal acco
 decisions pass the existing repeat, no-progress, unknown-scene and rejection bounds. Discarded
 choices do not alter executed repeat streaks. Run-start details and summary counters record the
 mode, stales and frozen fallbacks. Enabling the flag forces real-time pacing for executor
-commands too, using 60 fps if no addon chose a rate. `decision_guard_ms` records guard overhead
+commands too, at 60 fps. `decision_guard_ms` records guard overhead
 separately from backend-only `frame_ms`.
 
 ## FireRed: what no input establishes
@@ -72,7 +72,7 @@ Sources: [menu input](https://github.com/pret/pokefirered/blob/037335f4c725d7c9a
 ## Evidence and limits
 
 `tests/test_realtime_decision_idle.py` uses a ROM-free emulator fake and synthetic decoded models.
-It checks paced ticks, empty held keys, advancing frame/audio capture, exact FIFO hold/release
+It checks paced ticks, empty held keys, advancing screen reads, exact FIFO hold/release
 counts, one writer thread, cleanup on provider failure, latched transient changes, per-frame read
 failure, stale menu/dialog/map/script/battle choices and ignored NPC wandering with an unchanged
 builder fingerprint. Real composite reads of invented RAM cover the byte prefilter and core
@@ -84,7 +84,7 @@ validation are covered.
 These tests prove the scheduling and state-guard policy for the represented synthetic cases.
 They do not execute FireRed or establish exhaustive correctness of every ROM reader. The source
 reasoning above supplies the ordinary input-wait argument; every automatic progression is
-handled conservatively as a potential stale state. Native 60 fps throughput/audio continuity
+handled conservatively as a potential stale state. Native 60 fps throughput
 needs host verification. Unchanged relevant RAM skips full decoding; transient irrelevant
 changes can still cost a decode. Scripted changes use the bounded frozen fallback. Synthetic
-benchmarks cannot establish native town/battle/dialog stale rates or audio continuity.
+benchmarks cannot establish native town/battle/dialog stale rates.

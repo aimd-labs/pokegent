@@ -79,7 +79,7 @@ def synthetic_inputs(tmp_path, monkeypatch):
 
     def offline_import(name, *args, **kwargs):
         forbidden = ("mgba", "pygba", "pyboy", "pokegent.emulator", "pokegent.providers",
-                     "pokegent.system1", "pokegent.dashboard", "uvicorn", "fastapi")
+                     "pokegent.system1")
         assert not any(name == item or name.startswith(item + ".") for item in forbidden), name
         return original_import(name, *args, **kwargs)
 

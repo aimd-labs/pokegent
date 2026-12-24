@@ -9,7 +9,7 @@ Pokegent code, contracts or defaults.
 | Host | Architecture | Python | mGBA binding | Evidence |
 |---|---|---|---|---|
 | macOS 27.2 (Apple silicon) | arm64 | CPython 3.11.18 (uv) | 0.10.5, built from source | Several days of `pokegent` supervisor segments with RAM-verified System One moves, restart from published saves |
-| macOS 13.2.1 (Intel Core i5) | x86_64 | CPython 3.11.15 (uv) | 0.10.5, built from source | The same save resumed after a move between machines; RAM-verified moves, stream `/ws/frames` at 60 frames/s |
+| macOS 13.2.1 (Intel Core i5) | x86_64 | CPython 3.11.15 (uv) | 0.10.5, built from source | The same save resumed after a move between machines; RAM-verified moves, 60 frames/s served by the picture stream (since removed) |
 
 Neither host ran the full public check suite for this note. The ROM was the user's own
 FireRed (USA) 1.0, verified by SHA-1 against the ROM profiles, and the local data were
@@ -73,7 +73,7 @@ Pitfalls seen on both hosts:
     `PNG_PNG_INCLUDE_DIR=/opt/homebrew/opt/libpng/include`) with the system zlib.
   - x86_64: `-DUSE_PNG=OFF`, as in the command above.
 
-  Pokegent's stream did not need mGBA's PNG support in either setup.
+  Pokegent did not need mGBA's PNG support in either setup.
 - **Loader diagnosis.** For import errors, compare `otool -L` and `nm -gu` of the binding with
   `nm -gU` of the dylib instead of widening `DYLD_LIBRARY_PATH`.
 
@@ -166,4 +166,4 @@ private build workaround, not a proposed mGBA change.
 ## Not covered
 
 No claim for other macOS versions, for Rosetta, for 24/7 operation or for any release gate. The
-loopback-only rules for the stream, dashboard and agent ports apply unchanged.
+loopback-only rule for the agent port applies unchanged.

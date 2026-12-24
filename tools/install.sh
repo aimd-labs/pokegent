@@ -53,7 +53,7 @@ if ! "$python" -c 'from importlib.metadata import version as v; assert v("mgba")
 fi
 
 echo "== Pokegent from $repo"
-"$python" -m pip install --quiet --disable-pip-version-check -e "$repo[dashboard]" \
+"$python" -m pip install --quiet --disable-pip-version-check -e "$repo" \
   >"$home/install.log" 2>&1 || { cat "$home/install.log" >&2; fail "pip install failed"; }
 
 mkdir -p "$home/bin"

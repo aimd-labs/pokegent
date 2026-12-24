@@ -26,15 +26,10 @@ field:
 output:
   run_dir: runs
 emulator:
-  realtime_idle_while_deciding: false # opt in: keep audio/animation running during model waits
+  realtime: false # true: 60 fps, for watching; same as --realtime
+  realtime_idle_while_deciding: false # opt in: keep animations running during model waits
 runner:
   decision_idle_stale_limit: 3 # then make the next decision with time frozen
-stream:
-  enabled: false
-  port: 19700
-dashboard:
-  enabled: false
-  port: 19701
 # Opt-in successor fallback needs private ROM encounters and resolved prerequisites.
 # run:
 #   on_objective_done: continue

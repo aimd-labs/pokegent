@@ -16,7 +16,6 @@ from pokegent.actions import Registries
 from pokegent.actions._exec.executor import Executor
 from pokegent.actions.unknown import UnknownBuilder, register_unknown_recovery
 from pokegent.app import config_from_mapping
-from pokegent.dashboard.state import ViewerState
 from pokegent.events import EventType, MemoryEventLog
 from pokegent.games.gen3.firered.reader.schemas import (
     FlagSet,
@@ -61,8 +60,6 @@ def harness(tmp_path):
                                 scene="field.free", busy=False, battle=False)
         seen, results = [], []
         events = MemoryEventLog("synthetic")
-        viewer = ViewerState(run_id="synthetic", decider="first", max_steps=6, realtime=False)
-        events.add_listener(viewer.on_event)
 
         class Source:
             def read_snapshot(self):
@@ -138,10 +135,10 @@ def harness(tmp_path):
 @pytest.mark.parametrize("set_by", ["agent", "operator"])
 def test_completion_clears_and_another_verified_action_uses_same_run(harness, set_by):
     h = harness(set_by=set_by)
-    identity = (os.getpid(), h.runner, h.actor, h.perceiver, h.viewer)
+    identity = (os.getpid(), h.runner, h.actor, h.perceiver)
     summary = h.runner.run()
     assert summary.status is RunStatus.MAX_STEPS
-    assert identity == (os.getpid(), h.runner, h.actor, h.perceiver, h.viewer)
+    assert identity == (os.getpid(), h.runner, h.actor, h.perceiver)
     assert h.state.actions >= 2
     assert h.seen[0][0].objective_id == "first"
     assert all(obj is None for obj, _ in h.seen[1:])
@@ -282,7 +279,7 @@ def test_history_failure_does_not_clear_without_durable_record(harness, monkeypa
 @pytest.mark.parametrize("failure", ["unlink", "directory_fsync"])
 def test_completion_cleanup_failure_keeps_same_runner_acting(harness, monkeypatch, failure):
     h = harness()
-    identity = (h.runner, h.actor, h.perceiver, h.viewer)
+    identity = (h.runner, h.actor, h.perceiver)
     assert h.runner._iteration() is None
     original_unlink, original_fsync = Path.unlink, os.fsync
 
@@ -302,7 +299,7 @@ def test_completion_cleanup_failure_keeps_same_runner_acting(harness, monkeypatc
         assert h.runner._iteration() is None
         assert h.runner._iteration() is None
 
-    assert identity == (h.runner, h.actor, h.perceiver, h.viewer)
+    assert identity == (h.runner, h.actor, h.perceiver)
     assert h.state.actions >= 2 and all(r.verified_outcome is True for r in h.results)
     assert h.session.objective is None
     assert all(obj is None and not frame.goal_id for obj, frame in h.seen[1:])

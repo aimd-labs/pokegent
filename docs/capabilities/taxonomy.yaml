@@ -257,18 +257,10 @@ capabilities:
   group: extensions
   kind: addon
   description: Specialized RNG targeting policy
-- id: addon.streaming
-  group: extensions
-  kind: addon
-  description: Picture/audio streaming and broadcast integration
-- id: addon.dashboard
-  group: extensions
-  kind: addon
-  description: Optional local operator/telemetry UI
 - id: addon.external_services
   group: extensions
   kind: addon
-  description: Optional external knowledge, chat, analytics and service integrations
+  description: Optional external knowledge, analytics and service integrations
 - id: addon.model_training
   group: extensions
   kind: addon

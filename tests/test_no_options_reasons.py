@@ -11,7 +11,6 @@ from test_probe_primitives import snapshot
 import pokegent.navigation.planner as planner_module
 import pokegent.options.diagnostics as diagnostics
 from pokegent.actions.field.builder import FieldBuilder
-from pokegent.dashboard.state import EVENT_DETAILS, event_details
 from pokegent.events import MemoryEventLog
 from pokegent.loop import (
     EscalationAction,
@@ -111,9 +110,6 @@ def test_real_no_options_pause_carries_the_producer_reason():
     message = stop_message(summary.stop_reason, summary.stop_details)
     assert message == "stopped: escalated (no_legal_option: map_unreadable)"
     assert "prerequisite" not in message and "root cause" not in message
-    # The live operator card never sees the new key and the CLI line keeps its shape.
-    assert "reasons" not in EVENT_DETAILS
-    assert event_details(summary.stop_details) == {"kind": "no_legal_option"}
 
 
 def test_missing_and_refused_reasons_stay_absent():

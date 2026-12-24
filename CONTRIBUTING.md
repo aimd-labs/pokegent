@@ -65,10 +65,10 @@ environment manager, make sure `python -m pip --version` works inside the activa
 ## Locked public-checks environment
 
 `requirements-public-checks.lock` is generated, not hand-edited. It pins the base, `dev` and
-`stream` dependencies with hashes for CPython 3.11, generated with uv 0.13.8:
+`evaluation` dependencies with hashes for CPython 3.11, generated with uv 0.13.8:
 
 ```sh
-uv pip compile pyproject.toml --extra dev --extra stream --python-version 3.11 \
+uv pip compile pyproject.toml --extra dev --extra evaluation --python-version 3.11 \
   --universal --generate-hashes --no-emit-package pokegent -o requirements-public-checks.lock
 ```
 
@@ -78,7 +78,7 @@ or cross-platform claim; `native-helper` keeps its own commands. CI installs it 
 runtime ranges and metadata stay consistent.
 
 `requirements-public-startup.lock` is the matching lock for `public-startup-latency`. It pins
-the base and `dev` dependencies only (no `stream` or `mgba` extras) against the public-checks
+the base and `dev` dependencies only (no `evaluation` or `mgba` extras) against the public-checks
 lock as a constraint, so shared versions stay aligned. It includes `ruff` through `dev` even
 though the startup job only runs `pytest`; it is not a minimal runtime-only lock:
 
@@ -94,7 +94,7 @@ fresh scratch directory so the repository file only changes when you accept the 
 ```sh
 scratch=$(mktemp -d)
 cp requirements-public-checks.lock "$scratch/"
-uv pip compile pyproject.toml --extra dev --extra stream --python-version 3.11 \
+uv pip compile pyproject.toml --extra dev --extra evaluation --python-version 3.11 \
   --universal --generate-hashes --no-emit-package pokegent \
   --upgrade-package pytest -o "$scratch/requirements-public-checks.lock"
 diff -u requirements-public-checks.lock "$scratch/requirements-public-checks.lock"
@@ -120,7 +120,7 @@ churn.
 
 Whenever an accepted change updates `requirements-public-checks.lock`, rerun the startup-lock
 compile above against the new file. Keep its `dev`-only scope and `--constraint` on the
-public-checks lock; do not add `stream` or `mgba` extras to the startup job. Review both lock
+public-checks lock; do not add `evaluation` or `mgba` extras to the startup job. Review both lock
 diffs together and commit them in the same change.
 
 ## Reproducible wheel

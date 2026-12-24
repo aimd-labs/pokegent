@@ -12,9 +12,6 @@ FORBIDDEN_PREFIXES = (
     "pokegent/games/gen3/firered/tables/",
     "references/prefork/knowledge/",
     "references/prefork/world/",
-    "pokegent/dashboard/legacy_static/static/assets/pokemon/",
-    "pokegent/dashboard/legacy_static/static/assets/items/",
-    "pokegent/dashboard/legacy_static/static/assets/trainers/",
 )
 FORBIDDEN_BASENAMES = {
     "pret_map_groups.json",

@@ -102,7 +102,7 @@ use it, tell the human that `play` turns on the open mode: the agent gets raw bu
 confirm irreversible choices. Ask whether that is wanted; `field.open: false` turns it off.
 The steps below are the manual path.
 
-The external agent bridge is separate from the optional dashboard. Default to
+Default to
 `--decider agent --autoplay off` for direct agent play. Follow the documented port and
 [agent protocol](docs/getting-started/connect-your-agent.md#agent-mode-inspect-choose-verify):
 

@@ -231,9 +231,6 @@ class Perceiver:
         self.transient_settled = 0
         self.transient_recovered = 0
         self.transient_longest_run = 0
-        #: read-only taps (the viewer): each is called with every :class:`Perception` this
-        #: perceiver returns, after it is built; an exception in one is swallowed
-        self.observers: list[Callable[[Perception], None]] = []
 
     def bind_settle(self, settle: Callable[[int], None]) -> None:
         if self.settle is None:
@@ -365,11 +362,6 @@ class Perceiver:
         )
         if self.keys is not None and perception.frame is not None:
             perception = replace(perception, frame=self._with_party(perception))
-        for observer in self.observers:
-            try:
-                observer(perception)
-            except Exception:  # noqa: BLE001 - observation never influences the router
-                pass
         return perception
 
     def _perceive(

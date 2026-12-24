@@ -28,7 +28,7 @@ attempt. Do not signal an unrelated or existing live process.
 
 The bridge defaults to `http://127.0.0.1:19760`; `--external-port` selects a port in
 19700–19799. Use that same port for every request. It is unauthenticated and binds
-only to loopback; keep it local. It is separate from the dashboard on port 19701.
+only to loopback; keep it local.
 
 From this checkout, in another shell using the same environment:
 

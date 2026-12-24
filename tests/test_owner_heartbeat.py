@@ -10,11 +10,15 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 from email.message import Message
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
+
+from pokegent.server import ExternalDecider
 
 MODULE = Path(__file__).resolve().parents[1] / "ops/hermes/owner_heartbeat.py"
 
@@ -33,7 +37,7 @@ def heartbeat(tmp_path):
         return copy.deepcopy(terminal) if args[0] == "get" else {"status": "idle", "turn": 3}
 
     def run(**kwargs):
-        return module["heartbeat"](state, "t1", "http://dashboard", "http://stream",
+        return module["heartbeat"](state, "t1", 19770,
                                    query=kwargs.pop("query", query),
                                    media=kwargs.pop("media", lambda *a: time.time() + 2), **kwargs)
 
@@ -172,67 +176,101 @@ def test_private_state_fails_closed(heartbeat, tmp_path, broken):
     assert all(c[0] == "get" for c in calls)
 
 
+def png(size=(240, 160)):
+    out = io.BytesIO()
+    Image.new("RGB", size).save(out, format="PNG")
+    return out.getvalue()
+
+
 @pytest.fixture
-def media(heartbeat, monkeypatch):
+def bridge(heartbeat, monkeypatch):
+    """The answers of the agent bridge, in the order the probe asks for them."""
     module = heartbeat[0]
-    now = time.time()
-    doc = {"schema": "pokegent-viewer/1", "server": {"emulator_ready": True},
-           "state": {"valid": True}, "generated_at": now,
-           "freshness": {"state": {"updated_at": now, "ttl_s": 2}},
-           "run": {"run_id": "synthetic", "status": "running", "emulator_frame": 30},
-           "game": {"run_id": "synthetic"}}
-    health = {"ok": True, "emulator_ready": True, "status": "running",
-              "frames": {"attached": True, "errors": 0, "last_error": None,
-                         "seq": 2, "captures": 2, "emulator_frame": 30}}
-    png = io.BytesIO()
-    Image.new("RGB", (240, 160)).save(png, format="PNG")
-    picture = [png.getvalue()]
+    answers = [["/status", "application/json", b'{"status": "waiting_for_choice"}'],
+               ["/screenshot", "image/png", png()],
+               ["/status", "application/json", b'{"status": "running"}']]
+    asked = []
 
     def fetch(url):
+        path, kind, body = answers[len(asked)]
+        assert url == "http://127.0.0.1:19770" + path
+        asked.append(path)
+        if isinstance(body, Exception):
+            raise body
         headers = Message()
-        if url.endswith("frame.png"):
-            headers["Content-Type"] = "image/png"
-            headers["X-Frame-Seq"], headers["X-Emulator-Frame"] = "2", "30"
-            return headers, picture[0]
-        headers["Content-Type"] = "application/json"
-        return headers, json.dumps(health if url.endswith("health") else doc).encode()
+        headers["Content-Type"] = kind
+        return headers, body
 
     monkeypatch.setitem(module["media_evidence"].__globals__, "fetch", fetch)
-    return module, doc, health, picture
+    return module, answers, asked
 
 
-def test_supported_live_evidence_allows_unchanging_pixels(media):
-    module, *_ = media
-    assert module["media_evidence"]("http://dashboard", "http://stream")
-    assert module["media_evidence"]("http://dashboard", "http://stream")
+def test_a_living_game_is_proven_for_two_seconds_from_before_the_first_read(bridge):
+    module, _, asked = bridge
+    before = time.time()
+    assert before < module["media_evidence"](19770) <= time.time() + 2
+    assert asked == ["/status", "/screenshot", "/status"]
 
 
-@pytest.mark.parametrize("broken", ["detached", "capture_failed", "stale", "future", "ended",
-                                   "wrong_run", "unknown_freshness", "wrong_frame", "bad_png"])
-def test_cached_png_never_substitutes_for_live_freshness(media, broken):
-    module, doc, health, picture = media
-    if broken == "detached":
-        health["frames"]["attached"] = False
-    elif broken == "capture_failed":
-        health["frames"].update(errors=1, last_error="CaptureError")
-    elif broken == "stale":
-        doc["freshness"]["state"]["updated_at"] -= 20
-    elif broken == "future":
-        doc["generated_at"] += 20
-    elif broken == "ended":
-        doc["run"]["status"] = "stopped"
-    elif broken == "wrong_run":
-        doc["game"]["run_id"] = "old"
-    elif broken == "unknown_freshness":
-        doc["freshness"] = {}
-    elif broken == "wrong_frame":
-        health["frames"]["emulator_frame"] = 100
+@pytest.mark.parametrize("broken", [
+    "starting", "safe_pause", "stopped", "stopped_meanwhile", "no_status", "status_is_html",
+    "emulator_gone", "not_a_picture", "wrong_size", "picture_is_json", "down",
+])
+def test_nothing_less_than_a_running_game_with_a_current_picture_counts(bridge, broken):
+    module, answers, _ = bridge
+    if broken in ("starting", "safe_pause", "stopped"):
+        answers[0][2] = json.dumps({"status": broken}).encode()
+    elif broken == "stopped_meanwhile":
+        answers[2][2] = b'{"status": "stopped"}'
+    elif broken == "no_status":
+        answers[0][2] = b"{}"
+    elif broken == "status_is_html":
+        answers[0][1] = "text/html"
+    elif broken == "emulator_gone":
+        answers[1][2] = urllib.error.HTTPError("synthetic", 503, "no picture", Message(), None)
+    elif broken == "not_a_picture":
+        answers[1][2] = b"not png"
+    elif broken == "wrong_size":
+        answers[1][2] = png((1, 1))
+    elif broken == "picture_is_json":
+        answers[1][1] = "application/json"
     else:
-        picture[0] = b"not png"
+        answers[0][2] = urllib.error.URLError("refused")
     try:
-        assert not module["media_evidence"]("http://dashboard", "http://stream")
+        assert not module["media_evidence"](19770)
     except (ValueError, OSError, KeyError):
-        pass  # CLI suppresses malformed/unknown facts; no message can be sent.
+        pass  # the command suppresses these too; no message can be sent
+
+
+def test_an_expired_probe_is_no_proof(bridge, monkeypatch):
+    module, *_ = bridge
+    ticks = iter([1000.0, 1002.0])
+    monkeypatch.setattr(module["time"], "time", lambda: next(ticks))
+    assert module["media_evidence"](19770) == 0
+
+
+def test_the_real_bridge_is_enough(heartbeat):
+    """The probe against the server it is written for, with a synthetic screen."""
+    module = heartbeat[0]
+    bridge = ExternalDecider(port=0)
+    screen = SimpleNamespace(
+        read_screen=lambda: SimpleNamespace(frame=1, image=Image.new("RGB", (240, 160))))
+    try:
+        with pytest.raises(urllib.error.HTTPError):  # no emulator yet
+            module["media_evidence"](bridge.port)
+        bridge.attach_screen_source(screen)
+        assert module["media_evidence"](bridge.port) > time.time()
+    finally:
+        bridge.close()
+
+
+def test_old_dashboard_flags_are_answered(heartbeat, monkeypatch, capsys, tmp_path):
+    module = heartbeat[0]
+    monkeypatch.setattr(sys, "argv", ["owner_heartbeat", "--state", str(tmp_path), "--target", "t1",
+                                      "--dashboard", "http://x", "--stream", "http://x"])
+    with pytest.raises(SystemExit):
+        module["main"]()
+    assert "removed with the dashboard; use --port" in capsys.readouterr().err
 
 
 def test_state_inside_git_checkout_refused(heartbeat, tmp_path):
@@ -284,13 +322,13 @@ def test_media_transport_deadline_size_and_redirect_policy(heartbeat, monkeypatc
 
     monkeypatch.setattr(module["urllib"].request, "build_opener", opener)
     with pytest.raises(ValueError, match="oversized live response"):
-        module["fetch"]("http://synthetic/frame.png")
+        module["fetch"]("http://synthetic/screenshot")
     assert any(isinstance(h, module["NoRedirect"]) for h in made)
     assert module["NoRedirect"]().redirect_request() is None
     ticks = iter([0, 4])
     monkeypatch.setattr(module["time"], "monotonic", lambda: next(ticks))
     with pytest.raises(TimeoutError):
-        module["fetch"]("http://synthetic/frame.png")
+        module["fetch"]("http://synthetic/screenshot")
 
 
 def test_freshness_expiring_during_core_recheck_suppresses(heartbeat, monkeypatch):
@@ -311,10 +349,10 @@ def test_freshness_expiring_during_core_recheck_suppresses(heartbeat, monkeypatc
 
 
 @pytest.fixture
-def probe_child(media, tmp_path, monkeypatch):
-    module, doc, health, picture = media
+def probe_child(heartbeat, tmp_path, monkeypatch):
+    module = heartbeat[0]
     marker = tmp_path / "probe-entered"
-    payload = json.dumps([doc, health, picture[0].hex()])
+    payload = png().hex()
     children = []
     popen = subprocess.Popen
     driver = r'''
@@ -322,8 +360,7 @@ import io, json, os, runpy, socket, sys, time, urllib.request
 from pathlib import Path
 from PIL import Image, PngImagePlugin
 
-stage, marker, payload, script, flag, dashboard, stream = sys.argv[1:]
-doc, health, png = json.loads(payload)
+stage, marker, png, script, flag, port = sys.argv[1:]
 reads = 0
 
 def stall(*args, **kwargs):
@@ -357,11 +394,11 @@ class Connection:
         if stage == "cumulative":
             Path(marker).write_text(str(os.getpid()))
             time.sleep(1.1)
-        if self.path == "/frame.png":
+        if self.path == "/screenshot":
             body = bytes.fromhex(png)
-            headers = "Content-Type: image/png\r\nX-Frame-Seq: 2\r\nX-Emulator-Frame: 30"
+            headers = "Content-Type: image/png"
         else:
-            body = json.dumps(health if self.path == "/ops/health" else doc).encode()
+            body = b'{"status": "running"}'
             headers = "Content-Type: application/json"
         return Body(("HTTP/1.1 200 OK\r\n" + headers + "\r\nContent-Length: "
                      + str(len(body)) + "\r\n\r\n").encode() + body)
@@ -382,14 +419,13 @@ if stage == "png":
     Image.open = stall
 if stage == "verify":
     PngImagePlugin.PngImageFile.verify = stall
-sys.argv = [script, flag, dashboard, stream]
+sys.argv = [script, flag, port]
 runpy.run_path(script, run_name="__main__")
 '''
 
-    def install(stage, paired=False):
+    def install(stage):
         def start(command, **kwargs):
-            assert command == [sys.executable, str(MODULE), "--media-probe",
-                               "http://dashboard", "http://dashboard" if paired else "http://stream"]
+            assert command == [sys.executable, str(MODULE), "--media-probe", "19770"]
             assert kwargs["close_fds"] is True
             child = popen([sys.executable, "-c", driver, stage, str(marker), payload,
                            *command[1:]], **kwargs)
@@ -402,7 +438,8 @@ runpy.run_path(script, run_name="__main__")
     return install
 
 
-@pytest.mark.parametrize("stage", ["resolver", "open", "headers", "body", "png", "cumulative"])
+@pytest.mark.parametrize("stage", ["resolver", "open", "headers", "body", "png", "verify",
+                                  "read1", "read2", "read3", "cumulative"])
 def test_complete_media_timeout_kills_reaps_and_releases_lock(heartbeat, probe_child, stage):
     module, state, _, calls, _, run = heartbeat
     marker, children = probe_child(stage)
@@ -427,32 +464,3 @@ def test_supervised_media_success_preserves_expiry_and_guard(heartbeat, probe_ch
     assert len(children) == 1 and children[0].returncode == 0
     assert calls[-1][:5] == ("send", "--json", "--if", "idle", "t1")
     assert (state / "receipt.json").exists()
-
-
-@pytest.mark.parametrize("stage", ["read1", "read2", "read3", "read4", "read5", "verify"])
-def test_paired_probe_stall_kills_reaps_and_releases_lock(heartbeat, probe_child, stage):
-    module, state, _, calls, _, run = heartbeat
-    marker, children = probe_child(stage, paired=True)
-
-    def media(*args):
-        return module["media_available"]("http://dashboard", "http://dashboard")
-
-    started = time.monotonic()
-    with pytest.raises(subprocess.TimeoutExpired):
-        run(media=media)
-    assert 3 <= time.monotonic() - started < 6
-    assert int(marker.read_text()) == children[0].pid
-    assert children[0].returncode == -signal.SIGKILL
-    with pytest.raises(ChildProcessError):
-        os.waitpid(children[0].pid, os.WNOHANG)
-    assert all(c[0] == "get" for c in calls)
-    assert not (state / "receipt.json").exists()
-    assert run()
-
-
-def test_supervised_paired_probe_accepts_still_image(heartbeat, probe_child):
-    module, _, _, calls, _, run = heartbeat
-    _, children = probe_child("success", paired=True)
-    assert run(media=lambda *args: module["media_available"]("http://dashboard", "http://dashboard"))
-    assert children[0].returncode == 0
-    assert calls[-1][:5] == ("send", "--json", "--if", "idle", "t1")

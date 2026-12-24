@@ -154,7 +154,7 @@ class EventEnvelope(BaseModel):
     provider: str | None = None
     outcome: str | None = None
     source: str = "runner"
-    public_visibility: bool = False  # True: may appear on the read-only stream (spec 13.4)
+    public_visibility: bool = False  # True: may be shown to anybody (spec 13.4)
     details: FrozenMap = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -240,16 +240,6 @@ class _LogBase:
         self._wall_clock = wall_clock
         self._seq = start_seq
         self._lock = threading.Lock()
-        self._listeners: list[Callable[[EventEnvelope], None]] = []
-
-    def add_listener(self, listener: Callable[[EventEnvelope], None]) -> None:
-        """Call ``listener(envelope)`` after every stored event (the viewer's tap).
-
-        Observation only and fail-open: it runs on the emitting thread after the event is stored
-        and outside the log's lock, and an exception in it is swallowed (a broken viewer must never
-        cost an event or stop the run).
-        """
-        self._listeners.append(listener)
 
     def emit(
         self,
@@ -309,11 +299,6 @@ class _LogBase:
             )
             self._store(envelope)
             self._seq += 1
-        for listener in self._listeners:
-            try:
-                listener(envelope)
-            except Exception:  # noqa: BLE001 - observers never influence the log or the run
-                pass
         return envelope
 
     def _store(self, envelope: EventEnvelope) -> None:  # pragma: no cover - abstract

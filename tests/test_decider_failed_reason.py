@@ -10,7 +10,6 @@ attributes stay out of the public reason.
 from test_probe_primitives import snapshot
 
 from addons.system_one.provider import CircuitOpen, ProviderTimeout, ProviderUnavailable
-from pokegent.dashboard.state import EVENT_DETAILS, event_details
 from pokegent.errors import ErrorCode
 from pokegent.events import EventType, MemoryEventLog
 from pokegent.loop import (
@@ -137,8 +136,6 @@ def test_provider_unavailable_names_only_its_fixed_reason():
     published = repr(details) + message
     assert secret not in published and "sk-invented-credential" not in published
     assert "provider.invalid" not in published
-    assert event_details(details) == {"kind": "decider_failed"}
-    assert "reasons" not in EVENT_DETAILS
     assert decider.calls == 1
 
     # The private escalation event keeps its existing details untouched.

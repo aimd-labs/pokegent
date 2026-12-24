@@ -26,7 +26,7 @@ boundaries, an optional absolute-deadline pacing loop that re-anchors instead of
 bursting, a per-command frame watchdog, keys are always released when a command
 ends or dies, ``stop()`` reports whether the thread really exited.
 Not ported: the shared-memory frame ring, the walk macro and the asyncio/HTTP
-helpers (dashboard and policy concerns, not part of the spec contract).
+helpers (policy concerns, not part of the spec contract).
 
 What is new for the spec (4.1, 11.1, 0.2 "one writer"):
 
@@ -35,7 +35,7 @@ What is new for the spec (4.1, 11.1, 0.2 "one writer"):
   time).  ``fps=60`` re-creates the live real-time clock.  Frame budgets and wall
   deadlines are separate things: commands carry a *frame* budget, the caller's
   ``future.result(timeout=...)`` and the ``until`` deadline are *wall* limits.
-* **Paced without idle frames** (``fps=60, idle_frames=False``, the viewer's
+* **Paced without idle frames** (``fps=60, idle_frames=False``, that is
   ``--realtime``): frames still run only while a command needs them, so the game
   advances exactly as in an unpaced run (same frames, same state, replayable); only
   the wall time per frame is stretched to ``1/fps`` so a human can follow.  The
@@ -73,7 +73,7 @@ quiet mGBA logging and the "pygba cache is stale after load_raw_state" lesson
 come from the earlier AIMD Labs runtime (MIT fork of NousResearch/pokemon-agent),
 whose emulator code is Nous Research MIT code with AIMD Labs changes.
 The code here is re-implemented against the
-WP1b contract; the ring-buffer/RGB565 dashboard path and ``write_range`` (spec
+WP1b contract; the ring-buffer/RGB565 picture path and ``write_range`` (spec
 invariant 8: no RAM writes) are deliberately not ported.
 """
 
@@ -672,8 +672,6 @@ class PyGBAEmulator(Emulator):
         self._state_crc_offset: Optional[int] = None
         self._keys_mask = 0
         self._guard = threading.Lock()  # single-writer tripwire
-        self._audio_channels = None
-        self._audio_sink: Optional[Callable[[bytes], None]] = None
 
     # -- lifecycle ----------------------------------------------------------
 
@@ -782,8 +780,6 @@ class PyGBAEmulator(Emulator):
         self._rom = b""
         self._rom_buf = None
         self._keys_mask = 0
-        self._audio_channels = None
-        self._audio_sink = None
 
     def _need_core(self):
         core = self._core
@@ -894,49 +890,7 @@ class PyGBAEmulator(Emulator):
             # Nobody can look between the frames of one run, so only its last one is drawn.
             self._gba.video.frameskipCounter = int(left > 1)
             run_frame()
-            self._drain_audio()
         self.frame_count += frames
-
-    def set_audio_sink(self, sink: Optional[Callable[[bytes], None]]) -> None:
-        """Enable the optional stream sink on the emulator thread.
-
-        mGBA exposes a stereo blip buffer rather than a callback.  It is
-        drained immediately after each frame, then handed to the addon's
-        bounded ring.  No network or unbounded queue is involved here.
-        """
-        self._audio_sink = sink
-        self._audio_channels = None
-        if sink is None:
-            return
-        core = self._need_core()
-        try:
-            from pokegent.dashboard.stream.audio import AUDIO_SAMPLE_RATE
-
-            core.set_audio_buffer_size(4096)
-            channels = core.get_audio_channels()
-            channels.set_rate(AUDIO_SAMPLE_RATE)
-            self._audio_channels = channels
-        except Exception:
-            self._audio_sink = None
-            raise
-
-    def _drain_audio(self) -> None:
-        sink = self._audio_sink
-        channels = self._audio_channels
-        ffi = self._ffi
-        if sink is None or channels is None or ffi is None:
-            return
-        try:
-            available = min(int(channels.available), 2048)
-            if available <= 0:
-                return
-            buffer = ffi.new(f"short[{available * 2}]")
-            count = int(channels.read_into(buffer, available))
-            if count:
-                sink(bytes(ffi.buffer(buffer, count * 2 * 2)))
-        except Exception:
-            # Audio is an optional observer; it must never stop gameplay.
-            self._audio_channels = None
 
     def tick(self, frames: int = 1) -> None:
         self._check_frames(frames, 0)
@@ -1428,7 +1382,7 @@ class EmulatorActor:
         """Idle only during a provider wait; stop at a boundary before revalidation.
 
         The read-only guard runs after EVERY frame, latching even a change that later reverses.
-        Guard failures invalidate the decision without disabling audio/video emulation.
+        Guard failures invalidate the decision without stopping the emulation.
         """
         token = DecisionIdle()
 
@@ -1658,7 +1612,7 @@ class EmulatorActor:
 
     def read_screen(self) -> ScreenRead:
         """The framebuffer plus the frame counter it belongs to, from one step between two
-        frames (the viewer's door: a read, served on the emulator thread like every other)."""
+        frames (a read, served on the emulator thread like every other)."""
         self._check_alive()
 
         def grab(emu: Emulator) -> ScreenRead:
@@ -1698,17 +1652,6 @@ class EmulatorActor:
             # An unsupported or failing backend is unknown evidence, not a failure a caller must
             # retry: the pair is reported as unavailable.
             return None
-
-    def attach_audio_sink(self, sink: Optional[Callable[[bytes], None]]) -> None:
-        """Install an optional non-blocking audio observer on the emu thread."""
-        self._check_alive()
-        setter = getattr(self._backend, "set_audio_sink", None)
-        if not callable(setter):
-            return
-        self._await(
-            self._clock.submit_call(lambda _emu: setter(sink)),
-            self.call_timeout_s,
-        )
 
     @property
     def frames_run(self) -> int:
@@ -1765,7 +1708,7 @@ class EmulatorActor:
     # -- views and lifecycle -----------------------------------------------------
 
     def reader(self) -> "ReadOnlyEmulatorView":
-        """A handle that can look but never touch (for API/dashboard clients)."""
+        """A handle that can look but never touch (for the bridge's picture routes)."""
         return ReadOnlyEmulatorView(self)
 
     def close(self, timeout: float = 5.0) -> bool:

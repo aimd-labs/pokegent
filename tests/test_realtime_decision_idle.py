@@ -1,4 +1,4 @@
-"""Synthetic frames/RAM only: scoped idle, stale decisions, streaming, and verified input."""
+"""Synthetic frames/RAM only: scoped idle, stale decisions, live pictures, and verified input."""
 
 import json
 import threading
@@ -20,8 +20,6 @@ from pokegent.actions._exec.registry import (
     VerifierSpec,
 )
 from pokegent.app import AppError, config_from_mapping, load_config_file, open_emulator
-from pokegent.dashboard.stream.audio import AudioHub
-from pokegent.dashboard.stream.frames import FrameHub
 from pokegent.emulator import EmuClock, EmulatorActor
 from pokegent.errors import ErrorCode
 from pokegent.events import EventType, MemoryEventLog
@@ -126,19 +124,13 @@ def decision(n=0, *, scene="menu.start"):
 class StreamingFake(FakeGBAEmulator):
     def __init__(self):
         super().__init__()
-        self.sink = None
         self.thread_ids = set()
         self.key_frames = []
-
-    def set_audio_sink(self, sink):
-        self.sink = sink
 
     def _one_frame(self):
         self.thread_ids.add(threading.get_ident())
         self.key_frames.append(self.pressed_keys())
         super()._one_frame()
-        if self.sink:
-            self.sink(b"\0\0\0\0")
 
 
 @pytest.fixture
@@ -193,19 +185,16 @@ def test_application_wires_scoped_clock_without_a_rom(monkeypatch, enabled, fps,
 
 def test_idle_streams_at_pace_with_no_keys_and_stops_before_input(actor):
     actor, backend = actor
-    audio = AudioHub()
-    actor.attach_audio_sink(audio.push)
-    hub = FrameHub(actor.reader())
+    view = actor.reader()
     before = actor.frames_run
     time.sleep(0.025)
     assert actor.frames_run == before  # default scoped clock stays frozen outside decisions
     started = time.monotonic()
     with actor.decision_wait(lambda sample: True) as idle:
-        first = hub.grab(max_age=0)
+        first = view.read_screen()
         wait_frames(actor, 8)
-        second = hub.grab(max_age=0)
-        assert second.emu_frame > first.emu_frame
-        assert audio.pushed >= 8
+        second = view.read_screen()
+        assert second.frame >= first.frame + 8
     assert not idle.changed.is_set()
     assert time.monotonic() - started >= 7 / 120 - 0.015
     assert set(backend.key_frames) == {frozenset()}

@@ -13,8 +13,10 @@ import json
 import re
 import sqlite3
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Mapping
 
+from pokegent import journal
 from pokegent.games.gen3.firered.rom import constants as C
 
 _MAP_ID = re.compile(r"(0|[1-9][0-9]*):(0|[1-9][0-9]*)\Z")
@@ -283,3 +285,28 @@ def ingest_observation(
         )
         inserted += 1
     return inserted
+
+
+def ingest_journal(
+    db: sqlite3.Connection, *, save_id: str, segment_id: str, run_dir: Path
+) -> int:
+    """Record every fact of a run's journal once, where it first appears. Returns its lines."""
+    known: set[tuple] = set()
+    lines = 0
+    for number, row in journal.read(run_dir):
+        if row.get("map") is None:
+            continue
+        payload = milestone_payload(row)
+        now = {tuple(fact) for fact in payload["milestones"]}
+        ingest_observation(
+            db,
+            save_id=save_id,
+            segment_id=segment_id,
+            observation_id=f"journal:{number}",
+            observed_at=row["at"],
+            source_ref=journal.FILE,
+            payload={**payload, "milestones": [list(fact) for fact in sorted(now - known)]},
+        )
+        known |= now
+        lines += 1
+    return lines

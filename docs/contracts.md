@@ -459,22 +459,36 @@ This is bounded context, with no repetition ledger, ranking or recovery behavior
 
 Removed. `instructions.py`, `run.instructions` and the objective fields `instructions`, `abort_if` and `next_review_on` are gone; config keys and objective fields are rejected as removed. The agent writes its own tactics; the code never selects prompt text.
 
-## 15. v1.6 (additive): read-only observers for the run viewer (`docs/addons.md`)
+## 15. Watching a run (read only)
 
-Nothing frozen changes. Observation points were added so a viewer can watch a run without being able to influence it:
+The viewer, its HTTP server and its observation hooks (`EventLog.add_listener`, `Perceiver.observers`) were
+removed. A program that wants to show a run, such as a companion view, reads two things that exist anyway.
 
-1. `EventLog` / `MemoryEventLog.add_listener(fn)`: `fn(envelope)` runs after the event is stored, outside the log's lock; an
-   exception in it is swallowed. Ids, order, redaction and the file are untouched.
-2. `Perceiver.observers`: a list of `fn(perception)`, called with every perception the perceiver returns (runner and executor
-   re-validation); exceptions are swallowed. `perceive` itself is unchanged (the body moved to `_perceive`).
-3. `EmulatorActor.read_screen()` (framebuffer + the frame counter it belongs to, a read on the emulator thread) and
-   `.frames_run` (a plain counter), both also on `ReadOnlyEmulatorView`. The single-writer rule is unchanged.
-4. `EmuClock(idle_frames=False)`: a paced clock that runs frames only while a command needs them (default `True` = the old
-   behaviour). With it the game advances exactly as in an unpaced run, only slower (`--realtime`).
-5. `summary.json` gains `realtime` and, with the deprecated viewer alias, `viewer` (port and frame-read counters). `run_offline(viewer=...)`,
-   `play_state(on_app=...)` and `open_emulator(fps=...)` are new optional parameters.
+**The agent bridge** ([server.md](server.md)), `http://127.0.0.1:19760` by default. It runs with the deciders `agent` and
+`hybrid`. It answers loopback clients only, without login. A watcher uses these GET routes and never a POST:
 
-Rule: an observer never returns anything the runner uses.
+| Route | Answer |
+|---|---|
+| `/status` | `status` (`starting`, `running`, `waiting_for_choice`, `safe_pause`, `stopped`), `stop_reason`, objective |
+| `/screenshot?scale=1..4` | the game picture of this moment as PNG; `503` when the emulator does not answer |
+| `/briefing` | place, party, badges, progress and the recent actions, as the playing agent gets them |
+| `/objective` | the current objective and its revision |
+| `/frame?wait=0` | the open decision with its options; reading it answers nothing and takes nothing from the agent |
+
+**The files in the run directory**, for every decider and also after the run:
+
+| File | Content |
+|---|---|
+| `events.jsonl` | every event, one JSON line each; older segments are `events-000001.jsonl` and so on. Decisions are `decision.*`, results `action.*` |
+| `journal.jsonl` | badges, key items, HMs, place, Pokedex counts and game clock (`game_seconds`), one line per news; `save` names a save |
+| `summary.json` | how the run ended; under the supervisor also `exit.json` |
+
+`first`, `forced` and `system1` runs have no bridge, so only their files can be watched. There is no sound.
+
+Pacing: `--realtime` or `emulator.realtime: true` runs the game at 60 fps instead of as fast as possible.
+`EmuClock(idle_frames=False)` runs frames only while a command needs them, so the game advances exactly as in an
+unpaced run, only slower. `summary.json` records it as `realtime`. `EmulatorActor.read_screen()` is a read on the
+emulator thread; the single-writer rule is unchanged.
 
 ## 16. v1.7 (additive, M4 fix): a press can be held until the game read it
 

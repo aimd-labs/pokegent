@@ -9,13 +9,9 @@ incomplete final event lines remain unadvanced. Stored source and checkpoint ref
 text and are never followed. Keep the database on a local filesystem that supports SQLite WAL;
 network filesystems and DrvFS are unsupported.
 
-RAM observations may be read from a bounded operator telemetry JSON file with
-`--telemetry-file FILE`, or from a fixed loopback viewer endpoint with `--viewer-port PORT`.
-Only `state.observation` paired to the selected `run.run_id` and stamped by
-`freshness.state.updated_at` is admitted. Missing or stale-shaped telemetry leaves RAM facts
-unknown while event ingestion continues. Generic per-user timer examples are in `ops/`.
+RAM facts are read from the run's `journal.jsonl`. Without that file they stay unknown while event
+ingestion continues. Generic per-user timer examples are in `ops/`.
 
-The live stream runs this public code with private local game data kept outside the repository.
 No ROM, extracted dataset, sprites or run recordings are bundled. Bring your own legally obtained
 supported ROM. The generator below supplies all seven local files and the ROM cache.
 The [clean-start recipe](getting-started/clean-start.md) describes the accepted local emulator/agent path and its
@@ -186,8 +182,7 @@ all seven documents with invented facts in temporary directories and exercise lo
 Fly availability, special-action registration, quiz classification, mansion facts and Surf rules.
 No test fixture contains a real game dataset.
 
-The scene catalog is shipped interface vocabulary. `docs/viewer/synthetic-telemetry.json` is
-an authored demo stub, with no game/run extraction. Keep all local game-data files out of PRs;
+The scene catalog is shipped interface vocabulary. Keep all local game-data files out of PRs;
 the ROM/binary guard rejects these filenames in the public tree.
 
 The guard also inspects Python ASTs for literal numeric tables containing at least 64 distinct

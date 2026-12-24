@@ -19,7 +19,7 @@
         | validated start/stop/resume, one lease, checkpoint receipt
     existing supervisor + private files + run ledger
         | read-only status / telemetry / observer
-    dashboard, optional external integrations
+    optional external programs
 ```
 
 The diagram is conceptual; it does not specify import layering. The actor is the only emulator writer, the game plugin owns mechanics and evidence, the router owns decision assignment, objective session owns accepted revision, the supervisor owns process/segment lifecycle. A client is not a second executor. Observers never gain input permission. Keep R03's three modes independent; neither MCP nor Hermes is required to run Pure System One or agent mode. No plugin or named-session UI bypasses the existing execution contract.
@@ -97,8 +97,8 @@ No generated data, secrets, private agent transcripts or ROMs in git. Use safe i
 
 - S0: read-only catalog/list/inspect of explicitly configured private playthrough roots and existing accepted receipts; distinguish unknown/empty/corrupt/incompatible. No start or delete.
 - S1: create isolated private directory/manifest and explicit cold boot request using existing CLI, preserve user's current run; no implicit new game overwrite.
-- S2: explicit local stop/quiesce, save/verify, then resume chosen compatible checkpoint through existing supervisor; transaction can recover without starting two writers. If preparation fails, old accepted reference remains intact, new session not marked running. No service changes from dashboard.
-- S3: optional read-only dashboard session picker/info, then reviewed local owner controls only if requested. No legacy DELETE or arbitrary filesystem operations; deletion/archival separate, with explicit owner intent and safeguards.
+- S2: explicit local stop/quiesce, save/verify, then resume chosen compatible checkpoint through existing supervisor; transaction can recover without starting two writers. If preparation fails, old accepted reference remains intact, new session not marked running. No service changes from an observer.
+- S3: optional read-only session picker/info, then reviewed local owner controls only if requested. No legacy DELETE or arbitrary filesystem operations; deletion/archival separate, with explicit owner intent and safeguards.
 - S4: optional persistent controller binding, detach and rebind after state validation, private memory isolation. No new mandatory agent dependency.
 
 Proposed acceptance (not executed):

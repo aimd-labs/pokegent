@@ -23,6 +23,7 @@ from pokegent.agent.model import ChatModel, ModelError
 from pokegent.agent.player import Player
 from pokegent.fsutil import lock_file
 from pokegent.journal import save_name
+from pokegent.removed import RemovedFlag
 
 CHECKPOINT_EVERY = 50
 
@@ -60,7 +61,9 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
     p.add_argument("--model-extra", metavar="JSON",
                    help='extra request fields, for example \'{"temperature": 0.3}\'')
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help="agent bridge port")
-    p.add_argument("--dashboard-port", type=int, help="also serve the local dashboard")
+    p.add_argument("--realtime", action="store_true",
+                   help="play at the speed of the console, so that you can watch")
+    p.add_argument("--dashboard-port", action=RemovedFlag)
     p.add_argument("--max-steps", type=int, default=1_000_000)
 
 
@@ -178,8 +181,8 @@ def run_arguments(args: argparse.Namespace, rom: Path, games: Games) -> tuple[li
             "--max-steps", str(args.max_steps),
             "--checkpoint-every", str(CHECKPOINT_EVERY)]
     argv += ["--state", str(state)] if state else ["--new-game"]
-    if args.dashboard_port is not None:
-        argv += ["--dashboard-port", str(args.dashboard_port)]
+    if args.realtime:
+        argv.append("--realtime")
     print(f"Game {game!r}: " + (f"resuming {state}" if state else "starting from the title screen"))
     return argv, folder
 

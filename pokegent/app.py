@@ -39,7 +39,6 @@ import yaml
 
 from pokegent.actions import FamilyBundle, Registries
 from pokegent.actions._exec.executor import Executor
-from pokegent.addons import AddonConfig, AddonConfigError, AddonStartError, AddonTaps
 from pokegent.events import EventLog, EventSink, EventType, MemoryEventLog
 from pokegent.fsutil import fsync_dir
 from pokegent.games.gen3.firered.admission import make_objective_observation_services
@@ -73,6 +72,7 @@ from pokegent.loop import (
 from pokegent.navigation import MapGraph
 from pokegent.options.models import Decider, FirstLegalDecider, ForcedDecider
 from pokegent.pipeline import Perceiver
+from pokegent.removed import VIEWER, VIEWER_SECTIONS
 from pokegent.state.catalog import SceneCatalog, load_scene_catalog
 from pokegent.state.scenes import SceneCoverageReport
 
@@ -211,17 +211,15 @@ class AppConfig:
     #: executor knobs
     busy_wait_frames: int = 600
     busy_wait_wall_s: float = 60.0
-    #: the read-only run viewer alias (``docs/addons.md``); off unless it has a port
-    viewer: AddonConfig = field(default_factory=AddonConfig)
-    #: split addon surfaces; ``viewer`` remains a one-release combined alias
-    stream: AddonConfig = field(default_factory=AddonConfig)
-    dashboard: AddonConfig = field(default_factory=AddonConfig)
     new_game: NewGameConfig = field(default_factory=NewGameConfig)
+    #: pace the game at 60 frames per second so that a human can follow
+    realtime: bool = False
     realtime_idle_while_deciding: bool = False
 
     def __post_init__(self) -> None:
-        if not isinstance(self.realtime_idle_while_deciding, bool):
-            raise AppError("emulator.realtime_idle_while_deciding must be a boolean")
+        for name in ("realtime", "realtime_idle_while_deciding"):
+            if not isinstance(getattr(self, name), bool):
+                raise AppError(f"emulator.{name} must be a boolean")
         if not _RUN_ID_OK.match(self.run_id):
             raise AppError(
                 f"run_id must be 1..{RUN_ID_MAX} characters of letters, digits, '.', '_' or '-' "
@@ -328,7 +326,7 @@ class AppConfig:
 
 _SECTIONS = {
     "objectives": {"fallback"},
-    "emulator": {"realtime_idle_while_deciding"},
+    "emulator": {"realtime", "realtime_idle_while_deciding"},
     "schema_version": None,
     "autoplay": None,
     "external": {"walk_step_limit", "free_actions"},
@@ -354,35 +352,6 @@ _SECTIONS = {
     "field": {"max_visible_options", "planner", "open"},
     "battle": {"opponent_knowledge"},
     "runner": None,
-    "viewer": {
-        "port",
-        "public_only",
-        "realtime",
-        "static",
-        "frame_hz",
-        "fps",
-        "linger_s",
-    },
-    "stream": {
-        "enabled",
-        "port",
-        "public_only",
-        "realtime",
-        "static",
-        "frame_hz",
-        "fps",
-        "linger_s",
-    },
-    "dashboard": {
-        "enabled",
-        "port",
-        "public_only",
-        "realtime",
-        "static",
-        "frame_hz",
-        "fps",
-        "linger_s",
-    },
     "system_one": None,  # validated by addons.system_one.policy
     "new_game": {"enabled", "gender"},
 }
@@ -400,6 +369,9 @@ def config_from_mapping(raw: Mapping[str, Any], *, run_id: str = "run") -> AppCo
             "progression config was removed: the hand-authored story graph and derived "
             "facts are no longer provided"
         )
+    for section in VIEWER_SECTIONS:
+        if section in raw:
+            raise AppError(f"config section {section}: {VIEWER}")
     if raw.get("autoplay") == "forced":
         raise AppError("autoplay was removed: forced autoplay no longer exists")
     run_raw = raw.get("run")
@@ -479,27 +451,6 @@ def config_from_mapping(raw: Mapping[str, Any], *, run_id: str = "run") -> AppCo
     if not isinstance(runner, Mapping):
         raise AppError("runner must be a mapping")
     kw["runner"] = dict(runner)
-    viewer = raw.get("viewer") or {}
-    if not isinstance(viewer, Mapping):
-        raise AppError("viewer must be a mapping")
-    bad = sorted(set(viewer) - _SECTIONS["viewer"])
-    if bad:
-        raise AppError(f"unknown keys in viewer: {bad}")
-    kw["viewer"] = AddonConfig(**viewer)
-    for addon in ("stream", "dashboard"):
-        body = raw.get(addon) or {}
-        if not isinstance(body, Mapping):
-            raise AppError(f"{addon} must be a mapping")
-        bad = sorted(set(body) - _SECTIONS[addon])
-        if bad:
-            raise AppError(f"unknown keys in {addon}: {bad}")
-        addon_body = dict(body)
-        enabled = addon_body.pop("enabled", None)
-        if enabled is False:
-            addon_body["port"] = None
-        elif enabled is True and addon_body.get("port") is None:
-            raise AppError(f"{addon}.port is required when {addon}.enabled is true")
-        kw[addon] = AddonConfig(**addon_body)
     return AppConfig(**kw)
 
 
@@ -553,7 +504,7 @@ def load_config_file(path: str | os.PathLike[str] | None) -> dict[str, Any]:
             out = to_legacy_config(load_user_config(path))
         except ValueError as exc:
             raise AppError(str(exc)) from None
-        # Sections the user-config format does not own (system_one, stream, dashboard, field, ...)
+        # Sections the user-config format does not own (system_one, field, ...)
         # pass through unchanged instead of being dropped silently.
         for key, value in data.items():
             if key in _USER_CONFIG_KEYS:
@@ -1539,8 +1490,8 @@ def open_emulator(
     Raises ``UnsupportedRomError`` for a ROM no profile knows. The ROM is read-only, never copied.
     ``fps`` paces every frame to ``1/fps`` wall seconds (``--realtime``) but only while a command
     needs frames (``idle_frames=False``): the game advances exactly as in an unpaced run, only
-    slower, so a human can watch it and the run stays replayable. Opt-in decision idle uses
-    60 fps when no addon pacing was selected; only provider waits gain extra no-input frames.
+    slower, so a human can watch it and the run stays replayable. Opt-in decision idle also
+    paces, at 60 fps by default; only provider waits gain extra no-input frames.
     A trusted opt-in ``backend_factory`` may supply another GBA-compatible backend; it is
     called only after ROM admission and must return an :class:`Emulator`. Actual backend
     compatibility remains the caller's responsibility.
@@ -1920,7 +1871,6 @@ def play_state(
     objective_directory: MapDirectory | None = None,
     objective_graph: MapGraph | None = None,
     objective_navigation: Any = None,
-    on_app: Callable[[RunnerApp], None] | None = None,
     state_dir: str | os.PathLike[str] | None = None,
     state_log: Callable[[str], None] = print,
     stop_signals: StopSignals | None = None,
@@ -1928,7 +1878,6 @@ def play_state(
 ) -> tuple[RunnerApp, RunSummary, dict[str, Any]]:
     """Load one savestate into ``actor`` and run the router loop on it: a fresh app per state.
 
-    ``on_app`` is called with the assembled app right before it runs (the viewer taps in there).
     With ``state_dir`` the run writes checkpoints and ``final.state`` there (``checkpoint_*``,
     ``save_final_state``): the savestates a later run or a service restart continues from."""
     from pokegent.games.gen3.firered.reader.live import LiveReader
@@ -1997,8 +1946,6 @@ def play_state(
         objective_graph=objective_graph,
         objective_navigation=objective_navigation,
     )
-    if on_app is not None:
-        on_app(app)
     writer = _StateWriter(actor, app, config, state_dir, profile)
     coordinator = (
         StopCoordinator(
@@ -2071,9 +2018,7 @@ def run_offline(
     on_objective_done: str | None = None,
     ignore_objective: bool = False,
     decision_history: int | None = None,
-    viewer: Mapping[str, Any] | None = None,
-    stream: Mapping[str, Any] | None = None,
-    dashboard: Mapping[str, Any] | None = None,
+    realtime: bool | None = None,
     external_port: int = 19760,
     external_timeout: float = 300.0,
     hybrid_escalate_below_confidence: float | None = None,
@@ -2093,9 +2038,7 @@ def run_offline(
     Writes ``events.jsonl`` and ``summary.json`` to ``out_dir`` (also on failure).
     Point ``out_dir`` at a local run-output directory such as ``runs/<run-id>/``.
 
-    ``viewer`` overrides the deprecated combined ``viewer:`` section of the config (port,
-    realtime, static, ...); a port starts both local addons for the length of the run
-    (``docs/addons.md``).
+    ``realtime`` overrides ``emulator.realtime`` of the config.
     """
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -2146,15 +2089,8 @@ def run_offline(
         overrides["ignore_objective"] = True
     if decision_history is not None:
         overrides["decision_history"] = decision_history
-    if viewer:
-        overrides["viewer"] = replace(
-            cfg.viewer, **{k: v for k, v in viewer.items() if v is not None}
-        )
-    for name, values in (("stream", stream), ("dashboard", dashboard)):
-        if values:
-            overrides[name] = replace(
-                getattr(cfg, name), **{k: v for k, v in values.items() if v is not None}
-            )
+    if realtime is not None:
+        overrides["realtime"] = realtime
     cfg = AppConfig(**{**cfg.__dict__, **overrides})
     if not cfg.planner and decider not in ("agent", "external"):
         # System One chooses among planner options; core mode has none (#673).
@@ -2185,15 +2121,6 @@ def run_offline(
 
     if decider not in (*DECIDERS, *DECIDER_ALIASES):
         return fail(f"unknown decider {decider!r}", EXIT_USAGE)
-    # ``viewer`` is the one-release combined alias.  The split addon configs
-    # start independent loopback services when either new port is supplied.
-    vcfg = cfg.viewer
-    if not vcfg.enabled and (cfg.stream.enabled or cfg.dashboard.enabled):
-        vcfg = cfg.dashboard if cfg.dashboard.enabled else cfg.stream
-    try:
-        vcfg, _ = vcfg.validated()
-    except AddonConfigError as exc:
-        return fail(f"viewer: {exc}", EXIT_USAGE)
     if state_path is not None and not state_path.is_file():
         return fail(f"savestate not found: {state_path}", EXIT_ENVIRONMENT)
     rom = rom_path or os.environ.get("FIRERED_ROM_PATH")
@@ -2272,30 +2199,6 @@ def run_offline(
     for warning in warnings:
         log(f"WARNING {warning}")
 
-    live = None  # the optional stream/dashboard addons
-    if cfg.viewer.enabled or cfg.stream.enabled or cfg.dashboard.enabled:
-        try:
-            from pokegent.addons import start_addons
-
-            live = start_addons(
-                {"viewer": cfg.viewer, "stream": cfg.stream, "dashboard": cfg.dashboard},
-                AddonTaps(
-                    run_id=run_id,
-                    decider=decider,
-                    max_steps=cfg.max_steps,
-                    log=log,
-                ),
-            )
-        except (AddonConfigError, AddonStartError) as exc:
-            events.close()
-            if closer is not None:
-                closer()
-            return fail(f"viewer: {exc}", EXIT_ENVIRONMENT)
-        listener = live.events_listener()
-        if listener is not None:
-            events.add_listener(listener)
-        decider_obj = live.wrap_decider(decider_obj)
-
     stops = StopSignals()
     stops.__enter__()  # SIGTERM/SIGINT end the run between iterations (exit in the finally below)
     try:
@@ -2303,7 +2206,7 @@ def run_offline(
 
         try:
             with open_emulator(
-                rom, fps=vcfg.fps if vcfg.realtime_on else None,
+                rom, fps=60.0 if cfg.realtime else None,
                 realtime_idle_while_deciding=cfg.realtime_idle_while_deciding,
             ) as (actor, profile):
                 facts = build_facts(
@@ -2313,9 +2216,6 @@ def run_offline(
                     opponent_knowledge=cfg.opponent_knowledge,
                 )
                 rom_bytes = Path(rom).read_bytes()
-                if live is not None:
-                    live.attach_actor(actor)
-                    live.attach_names(facts, rom, profile)
                 attach_screenshot = getattr(decider_obj, "attach_screen_source", None)
                 if attach_screenshot is not None:
                     attach_screenshot(actor.reader())
@@ -2341,10 +2241,6 @@ def run_offline(
                     f"max_steps={cfg.max_steps}"
                 )
 
-                def on_app(app: RunnerApp) -> None:
-                    if live is not None:
-                        live.attach_app(app)
-
                 app, summary, doc = play_state(
                     actor,
                     profile,
@@ -2361,7 +2257,6 @@ def run_offline(
                     objective_directory=directory,
                     objective_graph=graph,
                     objective_navigation=navigation,
-                    on_app=on_app,
                     state_dir=out,
                     state_log=log,
                     stop_signals=stops,
@@ -2374,10 +2269,7 @@ def run_offline(
                 manifest = getattr(decider_obj, "manifest", None)
                 if callable(manifest):  # System One: provider ids, versions, option_order
                     doc["decider_manifest"] = manifest()
-                doc["realtime"] = vcfg.realtime_on
-                if live is not None:
-                    live.finish(stop_reason=doc["stop_reason"], exit_code=doc["exit_code"])
-                    doc["viewer"] = live.stats()
+                doc["realtime"] = cfg.realtime
         except UnsupportedRomError as exc:
             events.close()
             return fail(f"unsupported ROM: {exc}", EXIT_ENVIRONMENT)
@@ -2397,10 +2289,6 @@ def run_offline(
                 closer()
             except Exception:  # best effort
                 pass
-        if live is not None:
-            live.finish(stop_reason="aborted", exit_code=None)  # no-op after a normal finish
-            live.linger()
-            live.close()
     events.close()
     (out / "summary.json").write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n")
     stop_line = stop_message(summary.stop_reason, summary.stop_details)

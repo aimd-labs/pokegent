@@ -171,17 +171,21 @@ See [play.md](play.md#open-mode).
 
 ```yaml
 emulator:
+  realtime: false # default; true paces the game at 60 fps, like --realtime
   realtime_idle_while_deciding: false # default; true enables no-input idle during decisions
 runner:
   decision_idle_stale_limit: 3 # positive integer; then decide once with time frozen
 ```
 
-When enabled, the existing single emulator actor runs paced frames while a synchronous decider
+`realtime` is for watching; `--no-realtime` overrides it for one run. The sections `viewer`, `stream` and
+`dashboard` were removed and are refused; [watch a run](contracts.md#15-watching-a-run-read-only)
+through the bridge and the run files instead.
+
+With `realtime_idle_while_deciding`, the existing single emulator actor runs paced frames while a synchronous decider
 (including System One and an escalated external agent) waits. It releases every key first. The
-clock uses the selected viewer/stream/dashboard `fps`, or 60 fps if no addon selected pacing.
-Audio capture and frame readers use the ordinary tick/read paths during these frames. Outside
+clock uses 60 fps. Frame readers use the ordinary read path during these frames. Outside
 provider waits the emulator remains command-driven. Enabling this flag also paces every executor
-command at the selected fps (60 when none was selected); previously unpaced macros and settles
+command at 60 fps; previously unpaced macros and settles
 therefore run in real time. No idle frames are inserted into executor macros, verification, checkpoints, or paused/objective waits.
 
 Every idle frame is checked against the atomic snapshot behind the offered decision. Any

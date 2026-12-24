@@ -1,24 +1,19 @@
-"""Invented RAM bytes through the actual profile, reader and public telemetry path."""
+"""Invented RAM bytes through the actual profile and reader."""
 
 import struct
 
 import pytest
 
-from pokegent.dashboard.game import state_block
-from pokegent.dashboard.names import NameBook
-from pokegent.dashboard.public import public_telemetry
-from pokegent.dashboard.state import ViewerState
-from pokegent.dashboard.telemetry import build_telemetry
 from pokegent.games.gen3.firered.reader import ui_symbols as U
 from pokegent.games.gen3.firered.reader.memory_port import SnapshotMemoryReader
 from pokegent.games.gen3.firered.reader.reader import FireRedReader
 from pokegent.games.gen3.firered.rom import constants as C
 from pokegent.games.gen3.firered.rom.rom_data import load_profiles
+from pokegent.journal import observation_block
 
 
 @pytest.fixture
-def ram(monkeypatch):
-    monkeypatch.setattr("pokegent.dashboard.game.map_names.map_name", lambda *_: None)
+def ram():
     profile = load_profiles().get("firered-us-rev0")
     port = SnapshotMemoryReader({0x02000000: bytes(0x40000), 0x03000000: bytes(0x8000)})
     # Deliberately relocated: never read a fixed save-block address.
@@ -53,13 +48,6 @@ def ram(monkeypatch):
     return profile, port, write
 
 
-def project(snapshot):
-    viewer = ViewerState(run_id="synthetic", decider="agent", max_steps=1, realtime=False)
-    view = viewer.view()
-    view["state"] = state_block(snapshot, NameBook())
-    return public_telemetry(build_telemetry(view))["state"]
-
-
 def read(ram):
     profile, port, _ = ram
     return FireRedReader(port, profile).read_snapshot()
@@ -68,44 +56,38 @@ def read(ram):
 def test_ram_trainer_card(ram):
     snapshot = read(ram)
     assert snapshot.usable, snapshot.health.read_errors
-    state = project(snapshot)
-    assert state["player"] == {
-        "name": "AéZ", "trainer_id": 12345, "money": 765432,
-        "play_time": {"hours": 321, "minutes": 45, "seconds": 56},
-    }
-    assert state["pokedex"] == {"seen": 4, "caught": 2}
-    assert "sid" not in state["player"]
-    assert state["party"] == []
-    assert state["badges"] == []
+    player = snapshot.player
+    assert (player.name, player.tid, player.money) == ("AéZ", 12345, 765432)
+    assert player.play_time.model_dump() == {"hours": 321, "minutes": 45, "seconds": 56}
+    assert (snapshot.pokedex.seen_count, snapshot.pokedex.owned_count) == (4, 2)
+    assert snapshot.party == () and player.badges == ()
 
 
 @pytest.mark.parametrize("pointer", [0, 0x02000001, 0x03000000, 0x0203FFFC])
-def test_invalid_save_blocks_are_null(ram, pointer):
+def test_invalid_save_blocks_are_unknown(ram, pointer):
     profile, port, _ = ram
     port.poke_u32(profile.symbol("gSaveBlock2Ptr").address, pointer)
     snapshot = read(ram)
     assert not snapshot.usable
-    state = project(snapshot)
-    assert state["player"] == dict.fromkeys(("name", "trainer_id", "play_time", "money"))
-    assert state["pokedex"] == {"seen": None, "caught": None}
+    assert snapshot.player is None and snapshot.pokedex is None
 
 
-def test_unreadable_save_block_is_null(ram):
+def test_unreadable_save_block_is_unknown(ram):
     profile, port, _ = ram
     pointers = port.read_range(0x03000000, 0x8000)
     snapshot = FireRedReader(SnapshotMemoryReader({0x03000000: pointers}), profile).read_snapshot()
     assert not snapshot.usable
-    assert all(value is None for value in project(snapshot)["player"].values())
+    assert snapshot.player is None
 
 
 @pytest.mark.parametrize("name", [bytes(8), b"\xff" * 8])
-def test_intro_without_name_has_no_trainer_card(ram, name):
+def test_intro_without_name_has_no_facts_for_the_journal(ram, name):
     ram[2]("SaveBlock2", "playerName", name)
     snapshot = read(ram)
     assert snapshot.usable, snapshot.health.read_errors
-    state = project(snapshot)
-    assert all(value is None for value in state["player"].values())
-    assert state["pokedex"] == {"seen": None, "caught": None}
+    block = observation_block(snapshot)
+    assert all(value is None for key, value in block.items()
+               if key not in ("snapshot_seq", "rom_profile"))
 
 
 @pytest.mark.parametrize("field,raw", [
@@ -116,37 +98,22 @@ def test_invalid_clock_only_hides_clock(ram, field, raw):
     ram[2]("SaveBlock2", field, raw)
     snapshot = read(ram)
     assert snapshot.usable, snapshot.health.read_errors
-    state = project(snapshot)
-    assert state["player"]["play_time"] is None
-    assert state["player"]["money"] == 765432
+    assert snapshot.player.play_time is None
+    assert snapshot.player.money == 765432
 
 
 def test_zero_is_readable_and_clock_refreshes(ram):
     profile, port, write = ram
     reader = FireRedReader(port, profile)
-    assert project(reader.read_snapshot())["player"]["play_time"]["seconds"] == 56
+    assert reader.read_snapshot().player.play_time.seconds == 56
     write("SaveBlock2", "playTimeSeconds", b"\x00")
     write("SaveBlock2", "playerTrainerId", bytes(4))
     write("SaveBlock1", "money", struct.pack("<I", 0xA1B2C3D4))
-    state = project(reader.read_snapshot())
-    assert state["player"]["play_time"]["seconds"] == 0
-    assert state["player"]["trainer_id"] == 0
-    assert state["player"]["money"] == 0
+    player = reader.read_snapshot().player
+    assert (player.play_time.seconds, player.tid, player.money) == (0, 0, 0)
 
 
-def test_public_projection_does_not_forward_private_fields(ram):
-    view = ViewerState(run_id="synthetic", decider="agent", max_steps=1, realtime=False).view()
-    view["state"] = state_block(read(ram), NameBook())
-    view["state"]["player"]["sid"] = 54321
-    view["state"]["player"]["play_time"]["private"] = "hidden"
-    view["state"]["pokedex"]["owned"] = [1, 9]
-    public = public_telemetry(build_telemetry(view))["state"]
-    assert set(public["player"]) == {"name", "trainer_id", "money", "play_time"}
-    assert set(public["player"]["play_time"]) == {"hours", "minutes", "seconds"}
-    assert set(public["pokedex"]) == {"seen", "caught"}
-
-
-def test_absent_optional_clock_profile_is_null(ram):
+def test_absent_optional_clock_profile_is_unknown(ram):
     profile, port, _ = ram
     block = profile.structs["SaveBlock2"]
     fields = {name: value for name, value in block.fields.items() if name != "playTimeSeconds"}
@@ -154,4 +121,4 @@ def test_absent_optional_clock_profile_is_null(ram):
     profile = profile.model_copy(update={"structs": {**profile.structs, "SaveBlock2": block}})
     snapshot = FireRedReader(port, profile).read_snapshot()
     assert snapshot.usable, snapshot.health.read_errors
-    assert project(snapshot)["player"]["play_time"] is None
+    assert snapshot.player.play_time is None

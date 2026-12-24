@@ -158,21 +158,12 @@ class Games:
 # -- the ledger ------------------------------------------------------------------------------------
 
 
-def _facts(row: dict[str, Any], before: set[tuple]) -> tuple[dict[str, Any], set[tuple]]:
-    """What a journal line adds to the lines before it, as a ledger observation."""
-    from pokegent.ledger_observations import milestone_payload
-
-    payload = milestone_payload(row)
-    now = {tuple(fact) for fact in payload["milestones"]}
-    return {**payload, "milestones": [list(fact) for fact in sorted(now - before)]}, before | now
-
-
 def sync(home: Path, log: Callable[[str], None] = lambda _text: None) -> Path:
     """Bring the ledger up to date with every run, also those that were killed."""
     from pokegent.ledger import open_ledger
     from pokegent.ledger_ingest import ingest_run
     from pokegent.ledger_ingest_cli import MissingRunIdentity, _event_paths, _identity
-    from pokegent.ledger_observations import ingest_observation
+    from pokegent.ledger_observations import ingest_journal
 
     games, path = Games(home), home / "ledger.sqlite3"
     with closing(open_ledger(path)) as db:
@@ -195,15 +186,7 @@ def sync(home: Path, log: Callable[[str], None] = lambda _text: None) -> Path:
                             summary_path=run / "summary.json", max_lines=INGEST_LINES,
                         ) == INGEST_LINES:  # fmt: skip
                             pass
-                        known: set[tuple] = set()
-                        for number, row in journal.read(run):
-                            if row.get("map") is None:
-                                continue
-                            facts, known = _facts(row, known)
-                            ingest_observation(
-                                db, save_id=game, segment_id=segment, observed_at=row["at"],
-                                observation_id=f"journal:{number}", source_ref=journal.FILE,
-                                payload=facts)  # fmt: skip
+                        ingest_journal(db, save_id=game, segment_id=segment, run_dir=run)
                 except MissingRunIdentity:
                     continue  # it ended before the first event
                 except ValueError as exc:

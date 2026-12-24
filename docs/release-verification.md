@@ -11,7 +11,7 @@ only when you accept the diff:
 ```sh
 scratch=$(mktemp -d)
 cp requirements-public-checks.lock "$scratch/"
-uv pip compile pyproject.toml --extra dev --extra stream --python-version 3.11 --universal --generate-hashes --no-emit-package pokegent -o "$scratch/requirements-public-checks.lock"
+uv pip compile pyproject.toml --extra dev --extra evaluation --python-version 3.11 --universal --generate-hashes --no-emit-package pokegent -o "$scratch/requirements-public-checks.lock"
 diff -u requirements-public-checks.lock "$scratch/requirements-public-checks.lock"
 ```
 

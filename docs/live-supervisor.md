@@ -34,7 +34,7 @@ Keep provider credentials in the process environment or the private YAML's envir
 | `ON_OBJECTIVE_DONE` | `continue`; passed as `--on-objective-done`. Also accepts `hold` or `pause`. |
 | `DECIDER` | `system1`, an explicit continuous-play policy; accepts all run CLI deciders. Hybrid requires a working per-choice agent consumer. |
 | `ALLOW_REMOTE` | `false`; explicitly enable remote System One endpoints. |
-| `PORT` | Unset or `0`: no viewer CLI override. Set `19700`–`19799` for the combined viewer. Private YAML can still configure addons. |
+| `PORT` | Removed with the viewer. Any value but `0` is refused. |
 | `MAX_STEPS` | `3000` per segment, positive integer. |
 | `ALLOW_CHECKPOINT_RECOVERY` | `false`; opt in only after reviewing checkpoint recovery policy. |
 | `STOP_ON_CLEAR` | `false`; continue after game clear. Set `1` or `true` to stop on the summary's RAM-backed `game_cleared: true`. |

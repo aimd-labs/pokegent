@@ -4,9 +4,6 @@ import sqlite3
 
 import pytest
 
-from pokegent.dashboard.game import observation_block, state_block
-from pokegent.dashboard.names import NameBook
-from pokegent.dashboard.public import public_telemetry
 from pokegent.games.gen3.firered.reader.schemas import (
     BagItem,
     BagPocket,
@@ -19,6 +16,7 @@ from pokegent.games.gen3.firered.reader.schemas import (
     StateSnapshot,
     VarTable,
 )
+from pokegent.journal import observation_block
 from pokegent.ledger import open_ledger
 from pokegent.ledger_observations import ingest_observation, milestone_payload
 
@@ -61,10 +59,8 @@ def snap(*, valid=True, ready=True):
     )
 
 
-def test_knownness_and_compact_projection(monkeypatch):
-    monkeypatch.setattr("pokegent.dashboard.game.map_names.map_name", lambda *_: None)
+def test_knownness_and_compact_projection():
     block = observation_block(snap())
-    assert state_block(snap(), NameBook())["observation"] == block
     assert block == {
         "snapshot_seq": 1,
         "rom_profile": "synthetic",
@@ -100,27 +96,6 @@ def test_knownness_and_compact_projection(monkeypatch):
     assert [r for r in selected["milestones"] if r[0] == "story_flag"] == [
         ["story_flag", "12", "possession"]
     ]
-
-
-def test_operator_private_fields_stay_out_of_public_projection():
-    operator = {
-        "generated_at": "now",
-        "server": {"emulator_ready": False},
-        "game": {"session_id": "synthetic"},
-        "run_stats": {"battles": 0, "blackouts": 0},
-        "state": {
-            "player": {},
-            "pokedex": {},
-            "party": [],
-            "battle": {"in_battle": False, "is_trainer": False},
-            "observation": {"flags": [12], "key_items": [7]},
-        },
-        "pokegent": {"decision": None},
-        "agent": None,
-        "objectives": {"display": {"current": None, "next": None}},
-        "highlights": [],
-    }
-    assert "observation" not in public_telemetry(operator)["state"]
 
 
 def test_ingest_idempotence_conflict_rollback_and_attribution(tmp_path):

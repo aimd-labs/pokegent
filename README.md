@@ -66,7 +66,7 @@ isolation, so use a package index or a warm cache. They need no credentials, gam
 services or ROM. See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution and review path.
 
 `requirements-public-checks.lock` pins the ROM-free `public-checks` environment (base, `dev`
-and `stream` extras) with hashes. `requirements-public-startup.lock` separately pins the
+and `evaluation` extras) with hashes. `requirements-public-startup.lock` separately pins the
 `public-startup-latency` environment (base and `dev`, so it includes `ruff` even though that
 job only runs `pytest`; the job needs the runtime base and `pytest`, not a bare-minimum
 runtime). Both were generated with uv 0.13.8 for CPython 3.11 from the commands in
@@ -109,13 +109,13 @@ The quick start does not install or exercise the emulator. For an emulator run:
 3. Export `POKEGENT_LOCAL_DATA_DIR` and an absolute `FIRERED_ROM_PATH` before startup.
 4. Follow the [clean-start recipe](docs/getting-started/clean-start.md) for a fresh game and agent choices.
 
-Install `.[firered,dashboard]` for later emulator setup (`firered` and `rom` are aliases for
+Install `.[firered]` for later emulator setup (`firered` and `rom` are aliases for
 `mgba`). The extra installs the Python binding only; the separate native `libmgba` and the
 [bounded native setup](docs/getting-started/native-install.md) preflight still apply. `POKEGENT_LOCAL_DATA_DIR`
 supplies the local game-data files; `POKEGENT_MAP_GROUPS` optionally overrides the map index.
 Keep generated data outside the repository. Unknown ROM revisions fail closed.
 
-The local dashboard listens on `http://127.0.0.1:19701`.
+Other programs can [watch a run](docs/contracts.md#15-watching-a-run-read-only) read only.
 See [connect your own agent or model](docs/getting-started/connect-your-agent.md),
 [configuration](docs/configuration.md), the [objective format](docs/objective-file.md),
 and [contracts](docs/contracts.md). Copy `pokegent.example.yaml` to ignored `pokegent.yaml`
@@ -129,12 +129,6 @@ See the [System One validation probe](docs/benchmarks/systemone-validation-probe
 synthetic, provider-neutral protocol, shape, identity and latency checks that are one slice of
 #134; it grants no authority and does not close that issue.
 See the [event SDK](docs/event-sdk.md) for bounded, metadata-only event pages.
-
-## Built live on stream
-
-An example agent plays live on Twitch.
-Stream link coming soon. The stream's agent sends fixes to this repository as pull requests.
-Maintainers review and merge accepted changes; the agent bot never merges its own PRs.
 
 ## Contributing and security
 

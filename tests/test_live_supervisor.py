@@ -28,7 +28,7 @@ from pathlib import Path
 p = argparse.ArgumentParser()
 p.add_argument("command", choices=["run"])
 for key in ("state", "config", "objective", "on-objective-done", "decider", "max-steps",
-            "run-id", "out", "viewer-port", "objective-plan"):
+            "run-id", "out", "objective-plan"):
     p.add_argument("--" + key)
 p.add_argument("--allow-remote", action="store_true")
 p.add_argument("--no-state-fallback", action="store_true")
@@ -150,7 +150,7 @@ def test_two_segments_continuity_and_explicit_config(live):
     plan.write_text('{"objectives": []}')
     child = start(
         [{"checkpoint": True}, {"summary": {"game_cleared": True}}],
-        PORT="19701", ALLOW_REMOTE="true", DECIDER="first", OBJECTIVE_PLAN=str(plan),
+        ALLOW_REMOTE="true", DECIDER="first", OBJECTIVE_PLAN=str(plan),
     )
     assert child.wait(timeout=5) == 0
     first, second = calls(home)
@@ -160,7 +160,7 @@ def test_two_segments_continuity_and_explicit_config(live):
     assert second["input"] == first["run_id"]
     assert first["on_objective_done"] == "continue"
     assert first["no_state_fallback"]
-    assert first["viewer_port"] == "19701" and first["allow_remote"]
+    assert first["allow_remote"]
     assert first["objective_plan"] == str(plan) and first["decider"] == "first"
     metadata = load(home / "live-run.json")
     assert metadata["status"] == "finished" and metadata["verdict"] == "clear"
@@ -217,7 +217,7 @@ def test_controlled_interrupt_without_successor_recovers_from_last_verified_stat
 
     Regression for issue #33: a ``requested`` stop (SIGTERM/restart/stop) whose runner
     never published a final.state left ``live-run.json`` with ``status=blocked``; every
-    restart then exited rc=4 ("previous run is blocked") and the viewer port spun empty.
+    restart then exited rc=4 ("previous run is blocked") and nothing played.
     """
     home, start = live
     initial = (home / "initial.state")
@@ -848,7 +848,7 @@ import argparse, json, os, time
 from pathlib import Path
 p = argparse.ArgumentParser(); p.add_argument("command", choices=["run"])
 for key in ("state","config","objective","on-objective-done","decider","max-steps",
-            "run-id","out","viewer-port","objective-plan"):
+            "run-id","out","objective-plan"):
     p.add_argument("--"+key)
 p.add_argument("--allow-remote", action="store_true")
 p.add_argument("--no-state-fallback", action="store_true")

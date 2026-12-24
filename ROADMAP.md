@@ -16,7 +16,7 @@ The goal is a complete Pokémon tool for arbitrary agents, not a fixed walkthrou
 | R08 | P1 | DS automation research | Compare archived PokéBot NDS, DS emulators, Gen 4/5 state/controls; no premature backend commitment |
 | R09 | P0 | Reproducible evaluation | Public synthetic corpus, private native scenario manifest, independent campaign outcomes for all modes; existing ledger as basis |
 | R10 | P1 | Game plugin and backend contracts | Characterize FireRed, prove minimum seam on second title and alternate backend; compatibility gates |
-| R11 | P2 | Add-on extension research | Policies use public core capabilities; shiny, Nuzlocke, speedrun, RNG, streaming integrations |
+| R11 | P2 | Add-on extension research | Policies use public core capabilities; shiny, Nuzlocke, speedrun, RNG |
 | R12 | P0/P1 | OSS maintenance | Existing issues for reproducibility, security, contribution ownership, release/compatibility evidence |
 
 ## Research delivery status (verified 2026-11-25)

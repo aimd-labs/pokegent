@@ -303,8 +303,8 @@ Everything is under `~/.pokegent` (`--home` or `POKEGENT_HOME` changes it):
 | `pokegent.yaml`, `play.json` | Settings, the remembered ROM path and the game played last. |
 | `data/`, `cache/` | Private game data. |
 
-`--dashboard-port 19701` also serves the local [dashboard](../README.md#optional-emulator-play-with-your-own-rom)
-at `http://127.0.0.1:19701`. Ports must be 19700-19799.
+To watch a run, let another program read the bridge and these files; see
+[watching a run](contracts.md#15-watching-a-run-read-only). `--realtime` runs the game at 60 fps.
 
 ## Troubleshooting
 

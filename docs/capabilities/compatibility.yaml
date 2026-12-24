@@ -728,28 +728,6 @@ games:
         sources: []
         test_paths: []
         limitations: Specialized extension not audited; no support claim.
-      addon.streaming:
-        implementation: present
-        evidence:
-        - path_inventory
-        - source_inspected
-        sources:
-        - docs/addons.md
-        - addons/runtime.py
-        - pokegent/addons.py
-        test_paths: []
-        limitations: Existing optional local service; not general third-party add-on API.
-      addon.dashboard:
-        implementation: present
-        evidence:
-        - path_inventory
-        - source_inspected
-        sources:
-        - docs/addons.md
-        - addons/runtime.py
-        - pokegent/addons.py
-        test_paths: []
-        limitations: Existing optional local service; not general third-party add-on API.
       addon.external_services:
         implementation: unknown
         evidence: []

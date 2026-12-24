@@ -54,9 +54,6 @@ run:
   save_final_state: false
   on_objective_done: pause
 new_game: {gender: male}
-viewer: {port: null}
-stream: {enabled: false}
-dashboard: {enabled: false}
 YAML
 cat > "$task_prefix/objective.json" <<'JSON'
 {
@@ -77,8 +74,8 @@ pokegent run --rom "$FIRERED_ROM_PATH" --new-game --no-state-fallback \
   --max-steps 160 --deadline-s 300 --out "$task_prefix/run"
 ```
 
-Use a free loopback port and an absent run directory. This selects no old state,
-provider or viewer. The `hold` objective has no automatic completion probe; the
+Use a free loopback port and an absent run directory. This selects no old state
+or provider. The `hold` objective has no automatic completion probe; the
 operator counts verified field actions and stops the run. The runner deadline is
 checked between iterations; it does not interrupt an indefinite agent choice wait.
 The caller must enforce a separate whole-attempt elapsed-time limit (for example,

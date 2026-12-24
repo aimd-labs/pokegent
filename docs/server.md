@@ -169,14 +169,14 @@ pokegent step --port 19760 screenshot --out current.png
 ```
 
 This is equivalent to `GET /screenshot`; `?scale=1`, `?scale=2`, `?scale=3`,
-or `?scale=4` selects nearest-neighbour output. Scale 1 is 240x160. Frames
-are captured by the core frame source and requests serve the last completed
-capture, so a screenshot request never pauses emulation. This works with both
-optional addons disabled. No overlay or internal decision data is included.
+or `?scale=4` selects nearest-neighbour output. Scale 1 is 240x160. Every
+request reads the picture between two frames and presses nothing. When the
+emulator does not answer, the reply is `503`, never an older picture.
+No overlay or internal decision data is included.
 
 ### Bound capture evidence (opt-in)
 
-`GET /screenshot` serves the last completed capture, which can be a different instant than the
+`GET /screenshot` serves the picture of this moment, which can be a different instant than the
 decision served by `GET /frame`. `GET /capture` is the additive, opt-in alternative: it reads one
 RAM snapshot and one framebuffer copy at the same emulator read boundary and serves them only when
 the emulator frame and known restore epoch agree with the pending decision's original observation.

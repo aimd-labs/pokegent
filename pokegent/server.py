@@ -14,8 +14,14 @@ from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from pokegent.capture_evidence import MATCH, UNAVAILABLE, Evidence, bind_evidence, capture_pair
-from pokegent.dashboard.stream.frames import FrameHub
+from pokegent.capture_evidence import (
+    MATCH,
+    UNAVAILABLE,
+    Evidence,
+    bind_evidence,
+    capture_pair,
+    encode_png,
+)
 from pokegent.options.compact import legend_for, served_compact
 from pokegent.options.diagnostics import served_diagnostics
 from pokegent.options.models import (
@@ -451,7 +457,6 @@ class ExternalDecider:
         self._macro_running = False
         self._interruptible_wait = False
         self._sequence = 0
-        self._frames = FrameHub(None)
         self._capture_source: Any = None
         self._capture_identity: dict[str, Any] | None = None
         self._server = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
@@ -571,16 +576,13 @@ class ExternalDecider:
                     if not 1 <= scale <= 4:
                         self._send(400, {"error": "scale must be an integer from 1 to 4"})
                         return
-                    # The agent may arrive after demand-driven capture went idle. Refresh
-                    # through the read-only source so a pending choice sees the current screen.
-                    frame = owner._frames.grab(max_age=0)
-                    if frame is None:
-                        self._send(503, {"error": "no frame yet"})
+                    picture = owner._picture()
+                    if picture is None:
+                        self._send(503, {"error": "the game picture cannot be read now"})
                         return
-                    try:
-                        body = frame.png(scale)
-                    except Exception as exc:  # noqa: BLE001 - isolate encoder failures
-                        self._send(500, {"error": f"could not encode screenshot: {exc}"})
+                    body = encode_png(picture, scale)
+                    if body is None:
+                        self._send(500, {"error": "could not encode screenshot"})
                         return
                     self._write_response(200, body, "image/png")
                     return
@@ -1949,22 +1951,28 @@ class ExternalDecider:
             self._condition.notify_all()
         self._server.shutdown()
         self._server.server_close()
-        self._frames.stop()
 
     def attach_screen_source(self, source: Any) -> None:
-        self._frames.attach(source)
-        # The same read-only source backs the optional bound-capture endpoint. Nothing starts
-        # reading until a client asks for evidence.
+        """The read-only emulator view behind ``/screenshot`` and ``/capture``."""
         self._capture_source = source
-        self._frames.touch()
+
+    def _picture(self) -> Any:
+        """The game picture of this moment, or ``None``: an old one would hide a dead emulator."""
+        try:
+            return self._capture_source.read_screen().image
+        except Exception as exc:  # noqa: BLE001 - not attached yet, closed or busy
+            logger.debug("the screen could not be read: %s", type(exc).__name__)
+            return None
 
 
-def request(port: int, path: str, *, body: dict[str, str] | None = None) -> Any:
+def request(
+    port: int, path: str, *, body: dict[str, str] | None = None, timeout: float = 35
+) -> Any:
     data = _json_bytes(body) if body is not None else None
     req = Request(f"http://127.0.0.1:{port}{path}", data=data, method="POST" if data else "GET")
     if data:
         req.add_header("Content-Type", "application/json")
-    with urlopen(req, timeout=35) as response:
+    with urlopen(req, timeout=timeout) as response:
         return json.loads(response.read())
 
 

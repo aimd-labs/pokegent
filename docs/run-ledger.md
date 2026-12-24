@@ -34,9 +34,9 @@ learned.
 
 Ingestion is a separate explicit operation, independent of the game loop. It accepts
 `--run-dir DIR` or `--runs-dir DIR`, and `--max-lines N` bounds each pass so ingestion can resume.
-The optional `--viewer-port PORT` or `--telemetry-file FILE` supplies fresh paired run telemetry;
-`--story-flag ID` selects additional flags. It uses no model and does not copy a ROM. Older
-telemetry without a typed observation block cannot reconstruct RAM history. For backfill, rerun
+Badges, key items, HMs, places and Pokedex counts come from the run's `journal.jsonl`; a run without
+one is ingested with its events only. Story flags are not recorded any more, because the journal has
+none. Ingestion uses no model and does not copy a ROM. For backfill, rerun
 bounded ingestion until complete event lines are caught up; a partial final line stays pending.
 Save and segment identities are explicit. Stored references remain data and are never opened as
 paths. The repository's [`ops/pokegent-ledger.timer.example`](../ops/pokegent-ledger.timer.example)
