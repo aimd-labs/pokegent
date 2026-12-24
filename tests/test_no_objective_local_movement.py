@@ -5,7 +5,7 @@ from test_field_targets_hidden_flags import _object
 from test_field_targets_hidden_flags import _state as _base_state
 from test_probe_primitives import snapshot
 
-from pokegent.actions._exec.models import Tap
+from pokegent.actions._exec.models import Tap, Terminal
 from pokegent.actions._exec.registry import StepContext
 from pokegent.actions.field.builder import FieldBuilder
 from pokegent.actions.field.macros import FieldMacros
@@ -371,6 +371,16 @@ def _walk_trace(state, option, *, after_first=None):
     try:
         step = next(generator)
         for _ in range(80):
+            if isinstance(step, Terminal):
+                # Drive the generator to its own exit (the finally/ledger row runs, exactly
+                # as the executor does), then report what the walk collected.
+                try:
+                    generator.send(Observation(
+                        context.snapshot.model_copy(update={"map": state}), context.scene
+                    ))
+                except StopIteration:
+                    pass
+                return positions, buttons, macros.ledger
             assert isinstance(step, Tap)
             buttons.append(step.buttons)
             direction = {"up": "N", "down": "S", "left": "W", "right": "E"}[step.buttons]
