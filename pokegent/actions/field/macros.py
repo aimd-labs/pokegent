@@ -3846,7 +3846,20 @@ class FieldMacros:
                             max_hold_frames=ARROW_MAX_HOLD,
                         )
                         outcome = yield from self._adopt(
-                            walk, walk.obs, start_map, final_step=True
+                            walk,
+                            walk.obs,
+                            start_map,
+                            final_step=True,
+                            # This final press is itself the door entry: it may start the
+                            # planned map transition before the destination block is readable.
+                            # Claim it like the walk's other crossing steps so an unreadable
+                            # fade is waited out (bounded, no input) instead of interrupting
+                            # (the adjacent-stand suffix originally lacked the crossing
+                            # argument; an unreadable field.map_transition at this boundary
+                            # fell through to the foreign-scene interrupt despite a planned
+                            # destination -- #719). Ordinary steps (expect_map is None) keep
+                            # the fail-closed foreign-scene interrupt.
+                            crossing=expect_map is not None,
                         )
                         if outcome == "failed":
                             reason = "step_failed"
