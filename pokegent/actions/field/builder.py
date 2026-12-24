@@ -459,15 +459,24 @@ def _fingerprint_options(chooseable) -> list[list]:
     options; the decision-relevant part is the SET of (id, args), not the order — a
     reordered frame would otherwise reject every pending choice as E_FINGERPRINT_CHANGED
     in NPC-dense rooms (live: Route 10 Pokemon Center reject-loop).
+
+    The path-derived ``tile:<x>:<y>`` walk options are excluded from the SET, not just
+    the order: their coordinates are re-chosen from the live path costs of the moment,
+    so they churn on *every* NPC step (tile:8:4 -> tile:9:4 -> tile:8:5 under walkers).
+    A stale tile coordinate is not decision-relevant and is guarded by the executor's own
+    per-option revalidation (E_OPTION_GONE / args comparison), so counting it in the
+    whole-frame fingerprint would again reject a perfectly stable nurse/warp choice.  The
+    stable action set (talks, warps, PCs, menu actions, field moves) stays in the digest.
     """
     def _sort_key(row):
         args = json.dumps(dict(row[1]), sort_keys=True, separators=(",", ":"))
         return (row[0], args)
 
+    stable = (o for o in chooseable if not o.id.startswith("tile:"))
     return [
         [row[0], row[1]]
         for row in sorted(
-            ((o.id, dict(o.executor_args)) for o in chooseable),
+            ((o.id, dict(o.executor_args)) for o in stable),
             key=_sort_key,
         )
     ]

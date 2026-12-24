@@ -42,7 +42,7 @@ def test_reordered_chooseable_options_do_not_change_fingerprint_part():
         _opt("talk:1", npc=1),
     ]
     assert _fingerprint_options(base) == _fingerprint_options(reordered)
-    assert len(_fingerprint_options(base)) == 5
+    assert len(_fingerprint_options(base)) == 3  # tile:* walk options excluded
 
 
 def test_changed_option_set_changes_fingerprint_part():
@@ -52,6 +52,29 @@ def test_changed_option_set_changes_fingerprint_part():
 
 
 def test_executor_args_are_part_of_fingerprint():
-    a = [_opt("tile:7:5", x=7, y=5)]
-    b = [_opt("tile:7:5", x=7, y=6)]  # same id, different args
+    a = [_opt("warp:21:0:1", warp=1)]
+    b = [_opt("warp:21:0:1", warp=2)]  # same id, different args
     assert _fingerprint_options(a) != _fingerprint_options(b)
+
+
+def test_tile_walk_options_are_excluded_from_fingerprint():
+    # The path-derived tile:<x>:<y> walk options are re-picked from live path costs on
+    # every NPC step (live: Route 10 Pokemon Center, tile:8:4 -> tile:9:4 -> tile:8:5
+    # under walkers).  Their coords are not decision-relevant; a choice of the nurse must
+    # not be rejected because a walker reordered/re-picked the offered tiles.  The
+    # executor revalidates a stale tile choice per-option (E_OPTION_GONE) instead.
+    before = [
+        _opt("tile:8:4", x=8, y=4),
+        _opt("tile:7:4", x=7, y=4),
+        _opt("talk:1", npc=1),
+    ]
+    after_npc_step = [
+        _opt("tile:9:4", x=9, y=4),
+        _opt("tile:7:4", x=7, y=4),
+        _opt("talk:1", npc=1),
+    ]
+    assert _fingerprint_options(before) == _fingerprint_options(after_npc_step)
+    # A stable option still counts: dropping talk:1 changes the digest.
+    dropped_talk = [_opt("tile:9:4", x=9, y=4), _opt("tile:7:4", x=7, y=4)]
+    assert _fingerprint_options(before) != _fingerprint_options(dropped_talk)
+    assert all(not row[0].startswith("tile:") for row in _fingerprint_options(before))
