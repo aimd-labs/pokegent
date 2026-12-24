@@ -164,6 +164,78 @@ def test_a_repeated_ended_frame_reports_the_episode_once():
     assert "after_battle" not in rows[0].details
 
 
+def test_unknown_between_active_scenes_does_not_double_report():
+    # artguerilla QA counterexample (#747, #868): battle.ended (valid WON, emits) ->
+    # unknown (invalid gate, same episode) -> battle.message (active) -> battle.ended
+    # (same outcome). The unreadable frame must not retire the spent episode, or the
+    # tail re-opens it and the same outcome emits twice.
+    runner, events = _runner()
+    runner._note_scene(_perception("battle.entering", active=True, seq=0))
+    runner._note_scene(_perception("battle.ended", active=True, outcome=WON, seq=1))
+    runner._note_scene(
+        _perception("unknown", valid=False, kind=PerceptionKind.UNKNOWN, seq=2)
+    )
+    runner._note_scene(_perception("battle.message", active=True, seq=3))
+    runner._note_scene(_perception("battle.ended", active=True, outcome=WON, seq=4))
+
+    rows = events.of_type(EventType.BATTLE_WON)
+    assert len(rows) == 1
+    assert "after_battle" not in rows[0].details
+
+
+def test_unsupported_between_active_scenes_does_not_double_report():
+    # Same tail with an UNSUPPORTED perception kind between the ended frames.
+    runner, events = _runner()
+    runner._note_scene(_perception("battle.entering", active=True, seq=0))
+    runner._note_scene(_perception("battle.ended", active=True, outcome=WON, seq=1))
+    runner._note_scene(
+        _perception("unknown", valid=False, kind=PerceptionKind.UNSUPPORTED, seq=2)
+    )
+    runner._note_scene(_perception("battle.message", active=True, seq=3))
+    runner._note_scene(_perception("battle.ended", active=True, outcome=WON, seq=4))
+
+    rows = events.of_type(EventType.BATTLE_WON)
+    assert len(rows) == 1
+
+
+def test_spent_episode_retires_only_on_corroborated_exit():
+    # A spent episode survives unreadable frames and is retired only by a real exit
+    # frame, not by the unknown noise in between.
+    runner, events = _runner()
+    runner._note_scene(_perception("battle.entering", active=True, seq=0))
+    runner._note_scene(_perception("battle.ended", active=True, outcome=WON, seq=1))
+    for seq in range(2, _bound() + 2):
+        runner._note_scene(
+            _perception("unknown", valid=False, kind=PerceptionKind.UNKNOWN, seq=seq)
+        )
+    runner._note_scene(_exit_frame(_bound() + 2, WON))
+
+    # Still exactly one row: the silence never retired the spent episode (so the debt
+    # could not be closed by a later battle's byte), and the corroborated exit has
+    # nothing left to emit (the latch already produced the row).
+    rows = events.of_type(EventType.BATTLE_WON)
+    assert len(rows) == 1
+    assert rows[0].details.get("after_battle") is None
+
+
+def test_unknown_after_exit_is_a_new_battle_not_a_second_row_of_the_old():
+    # An unreadable frame after a spent episode followed by a fresh battle.entering is
+    # explicit session invalidation: the next exit must report the NEW battle once,
+    # while the old battle kept its single row.
+    runner, events = _runner()
+    runner._note_scene(_perception("battle.entering", active=True, seq=0))
+    runner._note_scene(_perception("battle.ended", active=True, outcome=WON, seq=1))
+    runner._note_scene(
+        _perception("unknown", valid=False, kind=PerceptionKind.UNSUPPORTED, seq=2)
+    )
+    runner._note_scene(_perception("battle.entering", active=True, seq=3))
+    runner._note_scene(_exit_frame(4, LOST))
+
+    rows = events.of_type(EventType.BATTLE_WON, EventType.BATTLE_LOST)
+    assert [row.details["battle_outcome"] for row in rows] == ["won", "lost"]
+    assert rows[1].details["after_battle"] is True
+
+
 def test_a_frame_older_than_the_battle_cannot_close_it():
     runner, events = _runner()
     runner._note_scene(_perception("battle.entering", active=True, seq=10))

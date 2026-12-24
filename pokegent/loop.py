@@ -1264,6 +1264,14 @@ class Runner:
         """
         family = perception.scene.scene_id.split(".", 1)[0]
         if family == "battle":
+            if perception.scene.scene_id == "battle.entering":
+                # A battle entry is explicit session invalidation: any open episode –
+                # spent or not – is replaced by the new battle's debt. Tail scenes
+                # (message/ended/...) stay in the open episode below.
+                self._battle_episode = BattleEpisode(
+                    ident=perception.snapshot.snapshot_seq, in_battle=True
+                )
+                return
             if self._battle_episode is not None and self._battle_episode.in_battle:
                 return
             self._battle_episode = BattleEpisode(
@@ -1272,6 +1280,18 @@ class Runner:
             return
         if self._battle_episode is None:
             return
+        if (
+            perception.kind in (PerceptionKind.UNKNOWN, PerceptionKind.UNSUPPORTED)
+            and self._battle_episode.spent
+        ):
+            # The latch already emitted this battle's row; an unreadable frame has no scene
+            # evidence, so it neither retires the episode nor lets a later ``battle.ended``
+            # re-open it and double-report. Only a corroborated exit retires a spent
+            # episode (see ``_close_battle_episode``).
+            return
+        # An unreadable frame cannot confirm an open episode's exit (the debt is counted
+        # and may be dropped past the bound), and a battle scene that follows one belongs
+        # to a NEW battle.
         self._battle_episode.in_battle = False
         self._close_battle_episode(perception.scene.scene_id, perception)
 
