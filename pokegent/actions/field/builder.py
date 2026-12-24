@@ -32,6 +32,7 @@ walking NPCs are NOT part of it, so a rebuilt frame only differs when something 
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 from collections.abc import Callable, Mapping
@@ -449,6 +450,27 @@ def _objective_order_key(option: Option, objective: object | None) -> tuple[int,
         0 if objective is not None and option.facts.get("route_step") is True else 1,
         *_order_key(option),
     )
+
+
+def _fingerprint_options(chooseable) -> list[list]:
+    """Canonical, order-independent options part of the field fingerprint.
+
+    Walking NPCs change path costs and therefore the display order of the chooseable
+    options; the decision-relevant part is the SET of (id, args), not the order — a
+    reordered frame would otherwise reject every pending choice as E_FINGERPRINT_CHANGED
+    in NPC-dense rooms (live: Route 10 Pokemon Center reject-loop).
+    """
+    def _sort_key(row):
+        args = json.dumps(dict(row[1]), sort_keys=True, separators=(",", ":"))
+        return (row[0], args)
+
+    return [
+        [row[0], row[1]]
+        for row in sorted(
+            ((o.id, dict(o.executor_args)) for o in chooseable),
+            key=_sort_key,
+        )
+    ]
 
 
 def _shop_clerk_local_id(state: MapState, view: WorldView, item_id: int | None) -> int | None:
@@ -1798,7 +1820,7 @@ class FieldBuilder:
             map=list(map_key),
             at=[p.avatar_x, p.avatar_y, p.elevation],
             facing=p.facing,
-            options=[[o.id, dict(o.executor_args)] for o in chooseable],
+            options=_fingerprint_options(chooseable),
             goal=[objective.objective_id, objective.revision] if objective else None,
             cap=signature,
             world=(
