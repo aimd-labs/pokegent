@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping
@@ -69,14 +70,31 @@ def read_profile_bytes(path: Path) -> bytes:
     return path.read_bytes()
 
 
-def _parse(raw: bytes, path: Path) -> tuple[dict[str, Any], ProfileSet]:
+def _freeze(value: Any) -> Any:
+    """Read-only view of a parsed document: one parse is shared by every snapshot of its bytes."""
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze(item) for item in value)
+    return value
+
+
+@lru_cache(maxsize=4)
+def _parse(raw: bytes, path: Path) -> tuple[Mapping[str, Any], ProfileSet]:
+    """Parse one reading of the document, once per content.
+
+    ``existing_cache_path`` takes a snapshot for every path it hands out, several times per field
+    frame. The key is the bytes themselves, so an edit is still parsed on the next read, and a
+    document that does not parse raises every time (``lru_cache`` keeps no exceptions).
+    """
     try:
         document = yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         raise ProfileError(f"cannot load ROM profiles from {path}: {exc}") from exc
     if not isinstance(document, dict):
         raise ProfileError(f"{path}: expected a mapping at the top level")
-    return document, parse_profiles(document)
+    profiles = parse_profiles(document)
+    return _freeze(document), profiles
 
 
 def load_profile_input(
@@ -106,7 +124,7 @@ def load_profile_input(
             return ProfileInputSnapshot(
                 path=selected,
                 sha256=digest,
-                document=MappingProxyType(document),
+                document=document,
                 profiles=profiles,
             )
         seen.append(digest)
