@@ -94,8 +94,8 @@ def _finish_teach_tm(ctx, frame_for, monkeypatch):
     )
     macro = FieldMacros.__new__(FieldMacros)
     macro.item_catalog = None
-    return _pump(macro._finish_teach_tm(ctx, Observation(_snapshot(_ui(), _mon()), None), _mon(), 1),
-                 frame_for)
+    obs = Observation(_snapshot(_ui(), _mon()), None)
+    return _pump(macro._finish_teach_tm(ctx, obs, _mon(), 1), frame_for)
 
 
 def test_the_tm_replacement_decoder_survives_a_text_only_frame_then_confirms_yes(monkeypatch):
