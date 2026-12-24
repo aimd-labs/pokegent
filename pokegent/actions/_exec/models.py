@@ -175,6 +175,20 @@ class Interrupt:
 
 
 @dataclass(frozen=True)
+class Terminal:
+    """End the owning macro with a typed terminal cause before it could complete.
+
+    Distinct from :class:`Interrupt` (an unexpected scene takes over): a ``Terminal`` is the
+    macro's OWN verdict that the action cannot complete (target gone, planned seam unavailable,
+    blocked, step failed).  The executor reports the typed cause on the action outcome instead
+    of letting the postcondition verifier burn its window and name only the generic
+    ``E_POSTCONDITION_NOT_MET frame_limit`` (Refs #795).
+    """
+
+    reason: str
+
+
+@dataclass(frozen=True)
 class WaitUntil:
     """Run frames until the predicate holds on a fresh observation (frame and wall bounds)."""
 
@@ -188,7 +202,7 @@ class WaitUntil:
     failure_reason: str | None = None
 
 
-Step = Tap | Advance | Interrupt | WaitUntil
+Step = Tap | Advance | Interrupt | WaitUntil | Terminal
 
 
 @dataclass(frozen=True)

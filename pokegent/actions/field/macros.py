@@ -39,6 +39,7 @@ from pokegent.actions._exec.models import (
     Interrupt,
     Step,
     Tap,
+    Terminal,
     WaitUntil,
 )
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext
@@ -3687,10 +3688,12 @@ class FieldMacros:
             target = resolve(state0, N.Navigator(state0))
             if target is None:
                 reason = "target_gone"
+                yield Terminal(reason)
                 return
             target, bind_failure = self._bind_planned_approach(ctx, target)
             if bind_failure is not None:
                 reason = bind_failure
+                yield Terminal(reason)
                 return
             while True:
                 state = walk.state
@@ -3713,6 +3716,7 @@ class FieldMacros:
                         else "unreachable:" + T.unreachable_reason(state, target, nav)
                     )
                     progressed = walk.steps > 0
+                    yield Terminal(reason)
                     return
                 outcome = yield from self._follow(
                     walk, plan, target, start_map,
@@ -3725,6 +3729,7 @@ class FieldMacros:
                     if walk.replans > MAX_REPLANS:
                         reason = "blocked"
                         progressed = walk.steps > 0
+                        yield Terminal(reason)
                         return
                     continue
                 if outcome == "left_map":
@@ -3740,6 +3745,7 @@ class FieldMacros:
                 if outcome == "failed":
                     reason = "step_failed"
                     progressed = walk.steps > 0
+                    yield Terminal(reason)
                     return
                 if outcome == "engaged":
                     interaction_started = True

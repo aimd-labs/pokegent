@@ -33,6 +33,7 @@ from pokegent.actions._exec.models import (
     Interrupt,
     Step,
     Tap,
+    Terminal,
     WaitOutcome,
     WaitUntil,
 )
@@ -787,6 +788,25 @@ class Executor:
                         ErrorCode.E_INTERRUPTED_SCENE,
                         step.reason,
                     )
+                elif isinstance(step, Terminal):
+                    # The macro's own typed terminal cause (a zero-input end: target gone,
+                    # planned seam unavailable, blocked, step failed).  Drive the macro to
+                    # its own exit first so its finally/ledger row is written with the true
+                    # reason, then report the typed cause instead of letting the postcondition
+                    # verifier burn its window on a step that could no longer succeed (#795).
+                    tail = self._next(gen, last_obs)
+                    if tail is not None:
+                        raise _Stop(
+                            ActionStatus.UNCERTAIN,
+                            ErrorCode.E_BAD_ARGS,
+                            f"terminal step must be the macro's last step, got {tail!r}",
+                        )
+                    raise _Stop(
+                        ActionStatus.UNCERTAIN,
+                        ErrorCode.E_POSTCONDITION_NOT_MET,
+                        step.reason,
+                        failure_reason=step.reason,
+                    )
                 elif isinstance(step, WaitUntil):
                     room = spec.max_frames - spent
                     if room < 1:
@@ -1121,7 +1141,7 @@ class Executor:
         produced = spec.fn(ctx)
         if inspect.isgenerator(produced):
             return produced
-        if isinstance(produced, (Tap, Advance, WaitUntil)):
+        if isinstance(produced, (Tap, Advance, WaitUntil, Terminal)):
             return iter((produced,))
         return iter(produced)
 
