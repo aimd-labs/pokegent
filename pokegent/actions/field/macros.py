@@ -2811,8 +2811,11 @@ class FieldMacros:
 
             def decode_replacement_prompt(snapshot):
                 ui = self._ui(snapshot)
-                yes_no = ui.menu.yes_no
-                choice = ui.menu.menu
+                # The prompt's opening text box is admitted before any menu window exists, so
+                # read the answer state through a menu that may still be unallocated (#693).
+                menu = ui.menu
+                yes_no = menu.yes_no if menu is not None else None
+                choice = menu.menu if menu is not None else None
                 if (
                     yes_no is None
                     or not yes_no.window_in_use
