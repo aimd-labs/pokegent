@@ -409,6 +409,9 @@ class ExternalDecider:
     external_control = True
     supervisor_control = True
 
+    #: the open frame a new objective was set on: it knows nothing of it yet
+    _planning_on: str | None = None
+
     def __init__(
         self,
         port: int = 19760,
@@ -1220,6 +1223,9 @@ class ExternalDecider:
         if not isinstance(body, dict):
             raise ValueError("objective requires one JSON object")
         result = self._objective_store.propose(body)
+        if result.accepted:
+            with self._condition:
+                self._planning_on = (self._frame or {}).get("frame_id")
         return {
             "accepted": result.accepted,
             **({} if result.accepted else {"reason": result.refusal()}),
@@ -1404,6 +1410,10 @@ class ExternalDecider:
                 self._condition.wait(remaining)
             if self._frame_open():
                 result = dict(self._frame)
+                if self._planning_on is not None and self._planning_on == result.get("frame_id"):
+                    result["objective"] = (
+                        "set; the way there is still being worked out: observe again for it, "
+                        "or act on what you see")
                 diagnostic_rows = result.pop(_SERVED_DIAGNOSTICS_KEY, None)
                 compact_rows = result.pop(_SERVED_COMPACT_KEY, None)
                 if not all_options:

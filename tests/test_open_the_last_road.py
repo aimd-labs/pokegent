@@ -9,35 +9,38 @@ from pokegent.actions.battle import state as battle
 from pokegent.actions.field import open as open_field
 from pokegent.actions.field import verify
 from pokegent.games.gen3.firered.maps import boulders as B
+from pokegent.games.gen3.firered.maps.map_behaviors import MB
 from pokegent.navigation.models import NavigationEdge, NavigationNode, NavigationTarget
 from pokegent.navigation.planner import NavigationPlanner
+from pokegent.server import ExternalDecider
 
 TOWN = (3, 0)
 
 
-def _line(triggerable=True, map_key=TOWN):
+def _line(start=(3, 4), map_key=TOWN, **target):
     """A guard who asks for a badge as soon as somebody steps on 3,3."""
+    target = {"role": "script_gate", "local_id": 0, "at": (3, 3)} | target
     return NavigationEdge(
-        "line", NavigationNode(*map_key, 3, 4), NavigationNode(*map_key, 3, 2), "gate", 2,
-        executor_target=(("at", (3, 3)), ("triggerable", triggerable)))  # fmt: skip
+        "line", NavigationNode(*map_key, *start), NavigationNode(*map_key, 3, 2), "gate", 2,
+        executor_target=tuple(target.items()))  # fmt: skip
 
 
 def test_whoever_stands_before_a_guards_line_is_told_to_step_on_it():
     assert open_field._stepped_on(_line(), TOWN) == (3, 3)
-    assert open_field._stepped_on(_line(triggerable=False), TOWN) is None  # a door, not a line
+    assert open_field._stepped_on(_line(start=(3, 3)), TOWN) == (3, 2)  # on it: walk on
+    assert open_field._stepped_on(_line(local_id=2), TOWN) is None  # nobody walks onto a person
+    assert open_field._stepped_on(_line(role="locked_door"), TOWN) is None
     assert open_field._stepped_on(_line(map_key=(9, 9)), TOWN) is None  # on another map
     assert open_field._stepped_on(None, TOWN) is None
 
 
 def test_a_clerk_is_talked_to_across_the_counter():
-    counter = {(1, 7)}
+    counter, floor = MB["MB_COUNTER"], MB["MB_NORMAL"]
     clerk = SimpleNamespace(x=0, y=7)
     shop = SimpleNamespace(object_by_local_id=lambda _who: clerk, warps=(),
-                           behavior=lambda x, y: "counter" if (x, y) in counter else "floor")
-    graph = SimpleNamespace(maps={TOWN: shop}, provider=SimpleNamespace(
-        behavior_info=lambda behavior: SimpleNamespace(kind=behavior)))  # fmt: skip
+                           behavior=lambda x, y: counter if (x, y) == (1, 7) else floor)
     planner = NavigationPlanner.__new__(NavigationPlanner)
-    planner.graph = graph
+    planner.graph = SimpleNamespace(maps={TOWN: shop})
     there = planner._matcher(NavigationTarget(*TOWN, local_id=1))
     assert there(NavigationNode(*TOWN, 2, 7)) and there(NavigationNode(*TOWN, 0, 8))
     assert not there(NavigationNode(*TOWN, 1, 7))  # nobody stands on the counter
@@ -96,3 +99,20 @@ def test_what_a_player_sees_on_the_screen_is_said():
     said = battle.said(seen)
     assert "confused" in said and "falls asleep" in said and "Leech Seed" in said
     assert battle.said(("substitute",)) == "substitute"
+
+
+def test_a_fresh_objective_is_not_called_missing_while_its_way_is_planned():
+    owner = ExternalDecider(0)
+    try:
+        owner.bind_planning(SimpleNamespace(
+            propose=lambda _body: SimpleNamespace(accepted=True, as_dict=dict),
+            current=lambda: None, revision=lambda: 1))  # fmt: skip
+        owner._frame = {"frame_id": "external-1", "objective": "none set"}
+        owner._status = "waiting_for_choice"
+        assert owner.frame_response(wait_timeout=0)[1]["objective"] == "none set"
+        owner.objective_propose({"kind": "reach"})
+        assert "being worked out" in owner.frame_response(wait_timeout=0)[1]["objective"]
+        owner._frame = {"frame_id": "external-2", "objective": "Reach Pewter City"}
+        assert owner.frame_response(wait_timeout=0)[1]["objective"] == "Reach Pewter City"
+    finally:
+        owner.close()

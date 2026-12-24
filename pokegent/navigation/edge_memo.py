@@ -130,7 +130,8 @@ class EdgeMemo:
         self._groups: dict[tuple[Fact, ...], int] = {}
         self._facts: list[tuple[Fact, ...]] = []
         self._views: OrderedDict[int, _View] = OrderedDict()
-        self.variables: set[int] = set()
+        #: numbers of the flags and variables some result depends on; the two never overlap
+        self.asked: set[int] = set()
 
     def _view(self, capabilities: CapabilityState) -> _View:
         # The view holds a reference to its source, so an id in this table is never reused.
@@ -181,6 +182,6 @@ class EdgeMemo:
         if group is None:
             group = self._groups[facts] = len(self._facts)
             self._facts.append(facts)
-            self.variables.update(ident for kind, ident, _value in facts if kind == "var")
+            self.asked.update(ident for kind, ident, _value in facts if kind in ("var", "flags"))
         variants.append((group, pair))
         return pair

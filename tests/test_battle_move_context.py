@@ -17,6 +17,7 @@ def _context(types):
         ),
         opponent=NS(
             name="Charizard", species=6, level=54, hp_percent=80, status=(), stat_stages={},
+            volatile=(),
             types=types,
         ),
         weather=(),

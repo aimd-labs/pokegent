@@ -306,7 +306,7 @@ def test_somebody_who_is_not_there_yet_is_brought_first(monkeypatch):
     step = NavigationEdge("step", NavigationNode(*TOWN, 3, 2), NavigationNode(*TOWN, 3, 1),
                           "walk", 1)  # fmt: skip
     people = SimpleNamespace(
-        graph=SimpleNamespace(story=story, route_variables=lambda: frozenset(),
+        graph=SimpleNamespace(story=story, asked=lambda: frozenset(),
                               hopeless=frozenset()),
         plan=lambda _snap, goal: asked.append(goal) or plan(step), _plan_cache={})
     goal = SimpleNamespace(
@@ -332,7 +332,7 @@ def test_when_what_opens_a_way_lies_behind_it_another_way_is_taken(monkeypatch):
     monkeypatch.setattr(told, "errand", lambda deed, _goal: deed)
     monkeypatch.setattr(told, "say", lambda _deed: "talk to a captain")
     monkeypatch.setattr(open_field.T, "pretty_map_name", str)
-    graph = SimpleNamespace(story=told, route_variables=lambda: frozenset(), hopeless=frozenset())
+    graph = SimpleNamespace(story=told, asked=lambda: frozenset(), hopeless=frozenset())
     ways = [plan(tree), plan(detour)]
 
     def search(_snap, _goal):
@@ -523,7 +523,7 @@ def test_the_way_is_searched_again_after_a_new_failure_and_not_at_every_look(mon
                           "walk", 1)  # fmt: skip
     story = Told(room(TOWN))
     monkeypatch.setattr(story, "appears", lambda *_: None)
-    graph = SimpleNamespace(story=story, route_variables=lambda: frozenset(), hopeless=frozenset())
+    graph = SimpleNamespace(story=story, asked=lambda: frozenset(), hopeless=frozenset())
     way = SimpleNamespace(graph=graph, _plan_cache={},
                           plan=lambda *_: searched.append(1) or plan(step))  # fmt: skip
     goal = SimpleNamespace(
@@ -543,6 +543,38 @@ def test_the_way_is_searched_again_after_a_new_failure_and_not_at_every_look(mon
     assert look(first, {**first, "state_fingerprint": "b"}) == 3
 
 
+def test_what_the_search_learns_does_not_outdate_the_way_it_just_found(monkeypatch):
+    """Live on Route 22: every step searched the whole world again, for seconds."""
+    now, known, searched = {"door": 1}, set(), []
+    step = NavigationEdge("step", NavigationNode(*TOWN, 3, 2), NavigationNode(*TOWN, 3, 3),
+                          "walk", 1)  # fmt: skip
+
+    def search(*_):
+        known.add(VAR)
+        searched.append(1)
+        return plan(step)
+
+    story = Told(room(TOWN))
+    monkeypatch.setattr(story, "appears", lambda *_: None)
+    graph = SimpleNamespace(story=story, asked=lambda: frozenset(known),
+                            hopeless=frozenset())  # fmt: skip
+    way = SimpleNamespace(graph=graph, _plan_cache={}, plan=search)
+    goal = SimpleNamespace(
+        objective=SimpleNamespace(objective_id="goal", revision=1), navigation_target=None,
+        navigation_map_keys=frozenset(), target=SimpleNamespace(
+            species=None, map_key=FAR, npc=None))  # fmt: skip
+    route = open_field.Route()
+    monkeypatch.setattr("pokegent.navigation.capabilities.from_snapshot",
+                        lambda _snap: facts(flags, **now))  # fmt: skip
+    known.add(HIDES)
+    unrelated = 0x808  # the game sets it at every border
+    for value, flags, searches in ((1, (), 1), (1, (unrelated,), 1), (2, (), 2), (2, (), 2),
+                                   (2, (HIDES,), 3)):  # fmt: skip
+        now["door"] = value
+        route.plan(SimpleNamespace(among_people=way), snapshot(), goal, 0)
+        assert len(searched) == searches
+
+
 @pytest.mark.parametrize(("x", "y", "back"), [(6, 2, 1), (4, 5, 3), (3, 20, None)])
 def test_a_few_steps_beside_the_way_it_is_walked_back_to_and_not_searched_again(
         monkeypatch, x, y, back):  # fmt: skip
@@ -560,7 +592,7 @@ def test_a_few_steps_beside_the_way_it_is_walked_back_to_and_not_searched_again(
     story = Told(room(TOWN))
     monkeypatch.setattr(story, "appears", lambda *_: None)
     graph = SimpleNamespace(
-        story=story, route_variables=lambda: frozenset(), hopeless=frozenset(), edges_from=around,
+        story=story, asked=lambda: frozenset(), hopeless=frozenset(), edges_from=around,
         node=lambda key, *at: NavigationNode(*key, *at))  # fmt: skip
     people = SimpleNamespace(graph=graph, _plan_cache={},
                              plan=lambda *_: searched.append(1) or plan(*way))  # fmt: skip

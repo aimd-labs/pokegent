@@ -52,7 +52,7 @@ def test_a_fact_nothing_read_reuses_the_result_without_building():
     first = memo.edges(NODE, BASE, _build)
     other = CapabilityState(vars=((0x4000, 9), (0x4050, 1)))
     assert memo.edges(NODE, other, lambda *_args: pytest.fail("rebuilt")) is first
-    assert memo.variables == {0x4050}
+    assert memo.asked == {7, 0x4050}
 
 
 def test_an_unchanged_result_keeps_its_objects():

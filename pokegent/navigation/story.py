@@ -199,12 +199,14 @@ class Story:
 
     def __init__(self, graph: Any) -> None:
         self.graph = graph
-        #: story variables somebody asked for; the others cannot change an answer
-        self.variables: set[int] = set()
+        #: flags and story variables somebody asked for; the others cannot change an answer
+        self.asked: set[int] = set()
 
     def holds(self, guard: Guard, facts: CapabilityState) -> bool | None:
-        if guard.kind == "var" and guard.subject >= FIRST_STORY_VAR:
-            self.variables.add(guard.subject)
+        if guard.kind == "trainer":
+            self.asked.add(TRAINER_FLAGS + guard.subject)
+        elif guard.kind in ("flag", "badge", "var"):
+            self.asked.add(guard.subject)
         return asks(guard, facts)
 
     # -- people ------------------------------------------------------------------------------------
@@ -252,8 +254,10 @@ class Story:
                 continue
             at: Tile | None = (obj.x, obj.y)
             because: Wanted = ()
-            if obj.hidden_flag_id and obj.hidden_flag_id in facts.flags:
-                continue
+            if obj.hidden_flag_id:
+                self.asked.add(obj.hidden_flag_id)
+                if obj.hidden_flag_id in facts.flags:
+                    continue
             for effect in self._placings.get(key, {}).get(obj.local_id, ()):
                 if not all(self.holds(guard, facts) for guard in effect.guards):
                     continue

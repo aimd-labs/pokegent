@@ -312,6 +312,7 @@ class Route:
 
     def __init__(self) -> None:
         self._key: object = None
+        self._asked: frozenset[int] = frozenset()
         self._plan: NavigationPlan | None = None
         self._at: dict[tuple[tuple[int, int], int, int], int] = {}
         self._errands: Errands | None = None
@@ -356,7 +357,6 @@ class Route:
 
         facts = from_snapshot(snap)
         navigation = navigation.among_people
-        used = navigation.graph.route_variables() | navigation.graph.story.variables
         key = (
             resolved.objective.objective_id,
             resolved.objective.revision,
@@ -364,13 +364,14 @@ class Route:
             resolved.navigation_map_keys,
             facts.capabilities,
             facts.items,
-            facts.flags,
+            facts.visited_maps,
+            facts.strength_active,
+            teachable(facts),
             facts.biking,
-            tuple(row for row in facts.vars if row[0] in used),
             self._failed,
             sum(when for when, _ in self.looked_at.values()),
         )
-        if key == self._key and self._plan is not None and (
+        if (key, self._answers(facts)) == self._key and self._plan is not None and (
             position in self._at or self._back_on_the_way(navigation.graph, state, facts)
         ):  # fmt: skip
             rest = self._plan.route[self._at[position]:]
@@ -408,11 +409,19 @@ class Route:
         self.lessons = tuple(dict.fromkeys(
             need.key for edge in (plan.route if plan is not None else ())
             for need in edge.requirements if need.key in missing))  # fmt: skip
-        self._key, self._plan, self._at = key, None, {}
+        # The search itself finds out what matters, so that is compared as of now.
+        self._asked = navigation.graph.asked() | navigation.graph.story.asked
+        self._key, self._plan, self._at = (key, self._answers(facts)), None, {}
         if plan is not None and plan.route:
             self._plan = plan
             self._follow(plan.route)
         return plan
+
+    def _answers(self, facts: Any) -> tuple[frozenset[int], tuple[tuple[int, int], ...]]:
+        """The flags and script variables that the remembered route depends on. The game sets
+        many others on the way, for the name shown at a border for example."""
+        return facts.flags & self._asked, tuple(
+            row for row in facts.vars if row[0] in self._asked)
 
     def _back_on_the_way(self, graph: Any, state: MapState, facts: Any) -> bool:
         """A few steps beside the planned way, as after a border crossed one tile further on:
@@ -719,7 +728,12 @@ def _stepped_on(
     if action is None or action.kind != "gate" or action.unmet or action.source.map_key != here:
         return None
     target = action.target_dict()
-    return tuple(target["at"]) if target.get("triggerable") is True else None
+    if target.get("role") != "script_gate" or target.get("local_id"):
+        return None  # a person or a door is not walked onto
+    line, end = target["at"], action.destination
+    if line == (action.source.x, action.source.y):  # already on it
+        return (end.x, end.y) if end.map_key == here else None
+    return line
 
 
 def _untried(

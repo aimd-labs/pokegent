@@ -998,10 +998,10 @@ class NavigationGraph:
             flights = self._flights(node, self.state(node.map_key, live), capabilities)
         return edges, split, flights
 
-    def route_variables(self) -> frozenset[int]:
-        """Script variables that some known edge depends on; all others cannot change a route."""
+    def asked(self) -> frozenset[int]:
+        """Flags and variables that some known edge depends on; no other can change a route."""
         memos = (self.__dict__.get("_edge_memo"), *self.__dict__.get("_live_memos", {}).values())
-        return frozenset().union(*(memo.variables for memo in memos if memo is not None))
+        return frozenset().union(*(memo.asked for memo in memos if memo is not None))
 
     def _live_edge_memo(self, node: NavigationNode, live: MapState) -> EdgeMemo | None:
         """The edges remembered for this live map, or ``None`` where they must be computed.

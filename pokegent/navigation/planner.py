@@ -13,6 +13,7 @@ from typing import Any, TypeVar
 
 from pokegent.actions.field.fly import FLY_OVERHEAD
 from pokegent.events import EventSink, EventType
+from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info
 from pokegent.games.gen3.firered.maps.map_constants import MAPGRID_UNDEFINED
 from pokegent.games.gen3.firered.maps.map_schema import MapState
 from pokegent.navigation.capabilities import requirement
@@ -1296,13 +1297,13 @@ class NavigationPlanner:
 
         return matches
 
-    def _beside(self, state: Any, obj: Any) -> frozenset[tuple[int, int]]:
+    @staticmethod
+    def _beside(state: Any, obj: Any) -> frozenset[tuple[int, int]]:
         """Where one stands to talk to somebody: next to them, or across the counter."""
         tiles = set()
         for dx, dy in ((0, 1), (0, -1), (1, 0), (-1, 0)):
             x, y = obj.x + dx, obj.y + dy
-            info = self.graph.provider.behavior_info(state.behavior(x, y))
-            far = 2 if info.kind == "counter" else 1
+            far = 2 if behavior_info(state.behavior(x, y)).kind == "counter" else 1
             tiles.add((obj.x + far * dx, obj.y + far * dy))
         return frozenset(tiles)
 
