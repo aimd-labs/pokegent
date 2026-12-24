@@ -303,6 +303,7 @@ def dig_teleport_done(ctx: VerifyContext) -> bool:
         player is not None
         and isinstance(player.avatar_x, int)
         and isinstance(player.avatar_y, int)
+        and player.position_consistent is True
     )
 
 
