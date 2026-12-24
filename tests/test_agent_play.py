@@ -437,7 +437,7 @@ def launched(monkeypatch, tmp_path):
 def test_play_sets_up_once_then_resumes_the_newest_save(launched, tmp_path):
     assert play.run(_args(tmp_path, "--rom", str(tmp_path / "game.gba"))) == 0
     assert "--new-game" in launched["run"][0]
-    checkpoint = tmp_path / "home/runs/a/checkpoints/ckpt-0000050.state"
+    checkpoint = tmp_path / "home/games/main/runs/a/checkpoints/ckpt-0000050.state"
     checkpoint.parent.mkdir(parents=True)
     checkpoint.write_bytes(b"s")
     assert play.run(_args(tmp_path)) == 0  # the ROM path is remembered

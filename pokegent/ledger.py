@@ -116,6 +116,10 @@ _MIGRATIONS = ((
     """ALTER TABLE saves ADD COLUMN game_origin_seconds INTEGER CHECK(
         game_origin_seconds IS NULL OR (typeof(game_origin_seconds)='integer'
         AND game_origin_seconds BETWEEN 0 AND 3599999))""",
+), (
+    "ALTER TABLE runs ADD COLUMN player TEXT",
+    "ALTER TABLE runs ADD COLUMN decisions INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE runs ADD COLUMN failed INTEGER NOT NULL DEFAULT 0",
 ),)
 SCHEMA_VERSION = len(_MIGRATIONS)
 

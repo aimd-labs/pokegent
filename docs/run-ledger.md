@@ -1,5 +1,9 @@
 # Local run ledger
 
+`pokegent play` fills a ledger of its own, `~/.pokegent/ledger.sqlite3`, and `pokegent runs` shows it;
+see [who played how well](play.md#who-played-how-well). This page is about the general commands, which
+also read that file (`--db ~/.pokegent/ledger.sqlite3`, the save identity is the name of the game).
+
 The ledger is an opt-in local record. It does not start the game, load a ROM, or call a model.
 Keep its SQLite database on a local filesystem with WAL support. The default is
 `$LIVE_HOME/ledger.sqlite3` (set with `--live-home` or `LIVE_HOME`); `--db FILE` selects an

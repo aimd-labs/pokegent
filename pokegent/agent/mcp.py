@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -57,6 +58,9 @@ TOOLS = [
     _tool("clear_objective", "Remove the active objective.", read_only=False),
     _tool("briefing", "Party, bag, badges, position and progress, for planning."),
     _tool("screenshot", "The current screen as an image. Unclear screens come with it anyway."),
+    _tool("save", "Keep this moment of the game under a name, for example before a hard fight. "
+          "The person at the keyboard can start from it again.",
+          {"name": _TEXT}, ("name",), read_only=False),
     _tool("interrupt", "Stop the running action at its next safe point.",
           {"end_run": {"type": "boolean",
                        "description": "while a decision is open: end the run and save"}},
@@ -105,6 +109,8 @@ def call(bridge: Bridge, name: str, args: dict[str, Any]) -> dict[str, Any]:
         return _text(f"Objective refused, nothing changed. {why}", error=True)
     if name == "screenshot":
         return {"content": [_picture(bridge)], "isError": False}
+    if name == "save":
+        return _text(f"Saved as {bridge.save(str(args['name']))['name']!r}.")
     if name == "interrupt" and not args.get("end_run") and has_frame(bridge.frame(wait=0)):
         return _text("No action is running, a decision is open. Ending the run here takes "
                      "end_run.", error=True)
@@ -117,6 +123,8 @@ def add_shell_parser(sub: Any) -> None:
     """``pokegent agent ...``: the same tools for a harness that only has a shell."""
     parser = sub.add_parser("agent", help="Play from a shell: the MCP tools as short commands")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="agent bridge port")
+    parser.add_argument("--player", default=os.environ.get("POKEGENT_PLAYER", ""), metavar="NAME",
+                        help="your model or harness, for `pokegent runs` (or POKEGENT_PLAYER)")
     tools = parser.add_subparsers(dest="tool", required=True)
     tools.add_parser("guide", help="how to play; read this first")
     observe = tools.add_parser("observe", help="read the open decision")
@@ -137,6 +145,8 @@ def add_shell_parser(sub: Any) -> None:
     interrupt = tools.add_parser("interrupt", help="stop the running action")
     interrupt.add_argument("--end-run", action="store_true",
                            help="while a decision is open: end the run and save")
+    save = tools.add_parser("save", help="keep this moment of the game under a name")
+    save.add_argument("name")
     screenshot = tools.add_parser("screenshot")
     screenshot.add_argument("file", help="PNG file to write")
 
@@ -178,7 +188,7 @@ def read_probes(values: list[str]) -> list[dict[str, Any]]:
 
 
 def shell(args: Any) -> int:
-    bridge = Bridge(args.port)
+    bridge = Bridge(args.port, player=args.player)
     values = vars(args)
     try:
         if args.tool == "guide":
@@ -214,6 +224,9 @@ def handle(bridge: Bridge, message: Any) -> dict[str, Any] | None:
         from pokegent.cli import __version__
 
         asked = params.get("protocolVersion")
+        client = params.get("clientInfo")
+        if not bridge.player and isinstance(client, dict):
+            bridge.player = str(client.get("name") or "")[:80]
         result: dict[str, Any] = {
             "protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0],
             "capabilities": {"tools": {}},

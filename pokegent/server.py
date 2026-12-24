@@ -462,6 +462,7 @@ class ExternalDecider:
         self._objective_status_cache: dict[str, Any] = {}
         self._objective_status_refreshing = False
         self._pending_frame_refresh: Any = None
+        self._save: Any = None
         self._decision_valid: Any = None
         self._stale_decision = False
         self._choice_rejection: RejectedChoiceLimit | None = None
@@ -707,7 +708,7 @@ class ExternalDecider:
                     code, result = owner.diagnose(body)
                     self._send(code, result)
                     return
-                if self.path == "/act":
+                if self.path in ("/act", "/save"):
                     if not self._authorized():
                         return
                     try:
@@ -718,7 +719,7 @@ class ExternalDecider:
                     except Exception as exc:  # malformed framing/JSON must remain JSON
                         self._send(400, {"accepted": False, "error": str(exc)})
                         return
-                    self._send(*owner.act(body))
+                    self._send(*(owner.act if self.path == "/act" else owner.save)(body))
                     return
                 if self.path == "/objective":
                     if not self._authorized():
@@ -1085,6 +1086,26 @@ class ExternalDecider:
     def bind_pending_frame(self, refresh: Any) -> None:
         """Bind a same-snapshot frame refresh used while an agent is choosing."""
         self._pending_frame_refresh = refresh
+
+    def bind_save(self, save: Any) -> None:
+        """``save(name)`` writes a named savestate and returns its name, or ``None``."""
+        self._save = save
+
+    def save(self, body: Any) -> tuple[int, dict[str, Any]]:
+        """``POST /save``: keep this moment under a name, while a decision is open."""
+        if self._save is None:
+            return 409, {"saved": False, "error": "this run keeps no savestates"}
+        with self._condition:
+            if not self._frame_open():
+                return 409, {"saved": False, "error": "an action is running; save when a decision "
+                                                      "is open"}
+        try:
+            name = self._save(body.get("name") if isinstance(body, dict) else None)
+        except ValueError as exc:
+            return 400, {"saved": False, "error": str(exc)}
+        if name is None:
+            return 500, {"saved": False, "error": "the savestate could not be written"}
+        return 200, {"saved": True, "name": name}
 
     def bind_decision_valid(self, valid: Any) -> None:
         """Read a latched actor guard; never read the emulator on the HTTP thread."""

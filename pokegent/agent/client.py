@@ -121,8 +121,11 @@ def _newest(lines: list[str]) -> list[str]:
 
 
 class Bridge:
-    def __init__(self, port: int = DEFAULT_PORT, *, detail: str = "agent") -> None:
+    def __init__(self, port: int = DEFAULT_PORT, *, detail: str = "agent",
+                 player: str = "") -> None:
         self.port = port
+        #: who plays, for the run ledger, where an action does not name its model
+        self.player = player
         self.detail = detail
         self._refused: set[str] = set()
         # The bridge is loopback only: never route it through a configured proxy.
@@ -177,7 +180,7 @@ class Bridge:
             model_id: str = "", auto: bool = False, all_options: bool = False) -> dict[str, Any]:
         """Choose and wait for the next decision. A refusal is an answer, not an exception."""
         body = {"frame_id": frame_id, "option_id": option_id, "wait": wait,
-                "detail": self.detail, "model_id": model_id}
+                "detail": self.detail, "model_id": model_id or self.player}
         if all_options:
             body["all"] = True
         try:
@@ -255,6 +258,10 @@ class Bridge:
             "story": _newest(story),
             "auto_steps": steps,
         }
+
+    def save(self, name: str) -> dict[str, Any]:
+        """Keep this moment of the game under a name."""
+        return self._json("POST", "/save", {"name": name}, timeout=60)
 
     def objective(self) -> dict[str, Any]:
         return self._json("GET", "/objective")

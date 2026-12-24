@@ -68,6 +68,9 @@ the record with the new `frame_id`, objective revision, option hash and remainin
 extending the wait, and a choice posted with the previous token returns HTTP 409. On expiry the
 `decision.agent.expired` event stays keyed to the decision id and reason; it does not restate
 snapshot/objective identity, so use the record on the last served frame for token identity.
+`POST /save` with `{"name": "before brock"}` keeps this moment as a savestate, while a decision is
+open; the decision stays valid. It answers `{"saved": true, "name": ...}`, or 409 while an action runs.
+
 Use `POST /interrupt` to request interruption of an active macro or interruptible wait.
 
 `GET /frame` long-polls for the next frame for up to 30 seconds by default. Clients must set their

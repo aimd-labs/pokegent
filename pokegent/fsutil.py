@@ -52,6 +52,14 @@ def unlock_file(handle: int | IO) -> None:
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 
+def pread(fd: int, size: int, offset: int) -> bytes:
+    """``os.pread``, also on Windows. The descriptor's position is not to be relied on after it."""
+    if hasattr(os, "pread"):
+        return os.pread(fd, size, offset)
+    os.lseek(fd, offset, os.SEEK_SET)
+    return os.read(fd, size)
+
+
 def fsync_dir(path: str | os.PathLike[str]) -> None:
     """Persist a directory entry after a rename or unlink. Windows cannot open directories."""
     if os.name == "nt":

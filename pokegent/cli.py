@@ -743,6 +743,9 @@ def main(argv=None):
     from pokegent.agent.play import add_parser as add_play_parser
 
     add_play_parser(sub)
+    from pokegent.agent.games import add_parsers as add_games_parsers
+
+    add_games_parsers(sub)
     from pokegent.agent.mcp import add_shell_parser
 
     add_shell_parser(sub)
@@ -1061,6 +1064,10 @@ def main(argv=None):
         from pokegent.agent.play import run as run_play
 
         sys.exit(run_play(args))
+    elif args.command in ("saves", "runs"):
+        from pokegent.agent.games import run_runs, run_saves
+
+        sys.exit((run_saves if args.command == "saves" else run_runs)(args))
     elif args.command == "agent":
         from pokegent.agent.mcp import shell
 

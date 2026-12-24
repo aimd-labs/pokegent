@@ -57,6 +57,7 @@ from pokegent.goals import (
 )
 from pokegent.goals.validate import MapDirectory
 from pokegent.history import DEFAULT_KEEP, MAX_KEEP
+from pokegent.journal import Journal, save_name
 from pokegent.loop import (
     ON_OBJECTIVE_DONE,
     EscalationAction,
@@ -1605,6 +1606,13 @@ class _StateWriter:
         self.final: str | None = None
         self.errors = 0
         self._lock = threading.Lock()
+        self.journal: Journal | None = None
+        if self.dir is not None:
+            self.journal = Journal(self.dir)
+            app.runner.after_iteration.append(self._note_progress)
+            bind_save = getattr(getattr(app.runner, "decider", None), "bind_save", None)
+            if callable(bind_save):
+                bind_save(self.save_as)
         if self.dir is not None and config.checkpoint_every:
             (self.dir / "checkpoints").mkdir(parents=True, exist_ok=True)
             app.runner.after_iteration.append(self._maybe_checkpoint)
@@ -1680,6 +1688,25 @@ class _StateWriter:
                     old = self.dir / "checkpoints" / self.checkpoints.pop(0)
                     old.unlink(missing_ok=True)
 
+    def _note_progress(self, _iteration: int) -> None:
+        self.journal.note(self.app.runner._last_snapshot)
+
+    def _note_save(self, path: Path) -> None:
+        try:
+            self.journal.note(self.app.runner._last_snapshot,
+                              save=path.relative_to(self.dir).as_posix())
+        except OSError:  # the state itself is written; the journal only describes it
+            logger.warning("the journal could not be written", exc_info=True)
+
+    def save_as(self, name: str) -> str | None:
+        """A savestate the player asked for, under its own name. ``None``: it failed."""
+        path = self.dir / "saves" / f"{save_name(name)}.state"
+        with self._lock:
+            if self.final is not None or not self._save(path):
+                return None
+            self._note_save(path)
+            return path.stem
+
     def finish(self) -> bool:
         """Publish the final state once; concurrent watchdog/main calls serialize here."""
         if self.dir is None or not self.config.save_final_state:
@@ -1690,6 +1717,7 @@ class _StateWriter:
             self.dir.mkdir(parents=True, exist_ok=True)
             if self._save(self.dir / "final.state"):
                 self.final = "final.state"
+                self._note_save(self.dir / self.final)
                 return True
             return False
 

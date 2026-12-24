@@ -16,6 +16,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from pokegent.fsutil import pread
+
 _CHUNK = 64 * 1024
 _PREFIX = 4096
 _MAX_RECORD = 2 * 1024 * 1024
@@ -144,7 +146,7 @@ def _read_record(path: str | os.PathLike[str] | None) -> dict[str, Any] | None:
 
 
 def _check_prefix(fd: int, length: int, expected: str) -> None:
-    data = os.pread(fd, length, 0)
+    data = pread(fd, length, 0)
     if len(data) != length:
         raise IngestError("source prefix was truncated")
     if hashlib.sha256(data).hexdigest() != expected:
@@ -177,7 +179,7 @@ def _source_id(
         return matching
     generation = prior_generation + 1
     prefix_len = min(_PREFIX, stat.st_size)
-    prefix = os.pread(fd, prefix_len, 0)
+    prefix = pread(fd, prefix_len, 0)
     if len(prefix) != prefix_len:
         raise IngestError("source changed while reading initial prefix")
     prefix_hash = hashlib.sha256(prefix).hexdigest()
@@ -198,7 +200,7 @@ def _verify_boundary(
     if offset == 0:
         return
     start = max(0, offset - _CHUNK - 1)
-    tail = os.pread(fd, offset - start, start)
+    tail = pread(fd, offset - start, start)
     if len(tail) != offset - start or not tail.endswith(b"\n"):
         raise IngestError("source cursor does not end at a complete event")
     previous = tail.rfind(b"\n", 0, len(tail) - 1)
@@ -220,7 +222,7 @@ def _read_line(fd: int, start: int) -> tuple[bytes | None, int]:
     line = bytearray()
     cursor = start
     while len(line) <= _CHUNK:
-        part = os.pread(fd, min(8192, _CHUNK + 2 - len(line)), cursor)
+        part = pread(fd, min(8192, _CHUNK + 2 - len(line)), cursor)
         if not part:
             return (bytes(line), cursor) if b"\n" in line else (None, start)
         newline = part.find(b"\n")
@@ -327,6 +329,14 @@ def _project_event(
                 at,
             ),
         )
+    elif typ == "decision.agent.completed":
+        model = event["details"].get("model_id")
+        db.execute(
+            "UPDATE runs SET decisions=decisions+1,player=COALESCE(?,player) WHERE id=?",
+            (model if isinstance(model, str) and model else None, segment_id),
+        )
+    elif typ == "action.failed":
+        db.execute("UPDATE runs SET failed=failed+1 WHERE id=?", (segment_id,))
     elif typ == "navigation.plan_budget_exceeded":
         db.execute(
             "INSERT INTO incidents(id,segment_id,kind,started_at,source_ref,source_event_id,"
@@ -430,7 +440,8 @@ def ingest_run(
     for raw_path in event_paths:
         path = Path(raw_path)
         try:
-            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                         | getattr(os, "O_BINARY", 0))  # fmt: skip
         except FileNotFoundError:
             continue
         try:

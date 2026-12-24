@@ -1,7 +1,7 @@
 # Play with your agent
 
-`pokegent play` sets up once, resumes the newest save (or starts a new game) and runs the agent
-bridge. You choose who decides: a model endpoint, an MCP harness, or your own code.
+`pokegent play` sets up once, goes on with the game you played last (or starts a new one) and runs
+the agent bridge. You choose who decides: a model endpoint, an MCP harness, or your own code.
 
 Pokegent is alpha. Read [what is tested](../README.md#tested-combinations) before you rely on it.
 
@@ -62,7 +62,7 @@ pokegent play --model <model-id> --base-url https://api.anthropic.com \
 The built-in player sends text, plus the screenshot when no typed option fits the screen. A model
 that refuses pictures gets text only from then on. Each turn is one request with the guide,
 its notebook, its last 12 actions and the current decision. The notebook is
-`~/.pokegent/notes.txt`. After four answers that name no offered option, the player stops and the
+`notes.txt` in the folder of the game. After four answers that name no offered option, the player stops and the
 run ends and saves.
 
 ## (b) An MCP harness
@@ -107,6 +107,7 @@ The tools are:
 | `clear_objective` | Removes the objective. |
 | `briefing` | Party, bag, badges, position and progress. |
 | `screenshot` | The screen as a PNG image. |
+| `save` | `name`. Keeps this moment, while a decision is open. |
 | `interrupt` | Stops the running action. With `end_run`, while a decision is open: ends the run and saves. |
 
 The server sends the playing guide as its instructions. It holds no game state, so you can start
@@ -124,11 +125,14 @@ pokegent agent objective reach map=Route1 --why "head north"
 pokegent agent clear_objective
 pokegent agent briefing
 pokegent agent screenshot screen.png
+pokegent agent save "before brock"
 pokegent agent interrupt            # --end-run: end the run while a decision is open
 ```
 
 `--port` goes before the subcommand: `pokegent agent --port 19761 observe`. The command exits
-with code 1 if the request is refused or no run answers.
+with code 1 if the request is refused or no run answers. `--player NAME` or the variable
+`POKEGENT_PLAYER` says who plays, for `pokegent runs`; MCP harnesses and the built-in player say it
+themselves.
 
 From any language, use HTTP on `127.0.0.1`. See [`/act` and `detail=agent`](server.md#act-one-call-per-decision).
 
@@ -245,27 +249,59 @@ With it off there is no `tile:x:y` and no `key:*`, the objective can hide option
 destructive prompt is blocked, and an unreadable or unknown prompt pauses the run. `play` writes
 this file only when it is missing; your edits stay.
 
-## Saves, resume, stop
+## Games and saves
+
+A game is one playthrough with a name. It has its own saves, objective and notebook, and games never
+mix. The first one is called `main`.
+
+```sh
+pokegent play                                  # go on with the game played last
+pokegent play --new-game --game nuzlocke       # start another one; the others stay
+pokegent play --game main                      # switch back
+pokegent saves                                 # games and saves with place, badges and clock
+pokegent play --from "before brock"            # go back to a save of this game
+pokegent play --from "before brock" --game second-try   # a copy: play on from there as a new game
+```
+
+- The player names a save while it plays: the tool `save`, `pokegent agent save "before brock"` or
+  `POST /save`. The game goes on where it was.
+- Without being asked, every run keeps its end and a savestate every 50 iterations (the newest 5).
+  `play` goes on from the newest of all of them. It does not use the in-game SAVE.
+- `--from` takes a name from `pokegent saves`, or from `pokegent saves --all`, which also lists the
+  automatic ones. `<game>/<save>` takes a save of another game. Going back in the same game renames
+  its `objective.json` and `notes.txt` (`….old`), because they belong to the later plan.
+- `pokegent play --state path/to.state` starts from any savestate and only reads it.
+- Stop with Ctrl+C in the `play` terminal, once. The run saves its end. You can also
+  end it with `interrupt --end-run` (MCP: `end_run: true`) while a decision is open.
+- Nothing is deleted for you. `pokegent saves --tidy` deletes the automatic checkpoints of finished
+  runs; named saves, the end of every run and each game's newest run stay.
+- `--max-steps` (default 1000000) ends the run after that many iterations.
+
+## Who played how well
+
+`pokegent runs` lists every run: the player, time, decisions, failed actions, fights and the badges
+won with the time they took. With more than one player it adds a sum for each, so you can compare
+models. `--json` gives the same for a program.
+
+The numbers come from the [run ledger](run-ledger.md) `~/.pokegent/ledger.sqlite3`. `play` and `runs`
+fill it from the run folders, also after a crash. You can delete it at any time; it is built again.
+A model is not a fair test after one run: start both from the same save and play more than once.
+
+## Files
 
 Everything is under `~/.pokegent` (`--home` or `POKEGENT_HOME` changes it):
 
 | Path | Content |
 | --- | --- |
-| `runs/<UTC time>/final.state` | Savestate written when a run ends. |
-| `runs/<UTC time>/checkpoints/` | A savestate every 50 iterations; the newest 5 are kept. |
-| `runs/<UTC time>/events.jsonl`, `summary.json` | What happened and why the run stopped. |
-| `objective.json`, `notes.txt` | Objective and the built-in player's notebook. |
-| `pokegent.yaml`, `play.json` | Settings and the remembered ROM path. |
+| `games/<game>/runs/<UTC time>/final.state` | Savestate written when a run ends. |
+| `games/<game>/runs/<UTC time>/saves/` | The saves with a name. |
+| `games/<game>/runs/<UTC time>/checkpoints/` | The automatic savestates. |
+| `games/<game>/runs/<UTC time>/journal.jsonl` | New badges, key items, places and saves, as they happen. |
+| `games/<game>/runs/<UTC time>/events.jsonl`, `summary.json` | What happened and why the run stopped. |
+| `games/<game>/objective.json`, `notes.txt` | Objective and the built-in player's notebook. |
+| `ledger.sqlite3` | The runs in numbers. |
+| `pokegent.yaml`, `play.json` | Settings, the remembered ROM path and the game played last. |
 | `data/`, `cache/` | Private game data. |
-
-- `pokegent play` resumes the newest savestate of any run. It does not use the in-game SAVE.
-- `pokegent play --new-game` starts over and keeps old saves. The old `objective.json` and
-  `notes.txt` are renamed (`….old`), so the new game starts with a fresh plan.
-- `pokegent play --state path/to.state` starts from that state and only reads it.
-- Stop with Ctrl+C in the `play` terminal, once. The run saves `final.state`. You can also
-  end it with `interrupt --end-run` (MCP: `end_run: true`) while a decision is open.
-- Run directories are not deleted for you.
-- `--max-steps` (default 1000000) ends the run after that many iterations.
 
 `--dashboard-port 19701` also serves the local [dashboard](../README.md#optional-emulator-play-with-your-own-rom)
 at `http://127.0.0.1:19701`. Ports must be 19700-19799.
