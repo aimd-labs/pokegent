@@ -22,7 +22,12 @@ from pokegent.games.gen3.firered.reader.menu_decoders import (
     decode_start_menu,
 )
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
-from pokegent.options.models import Legality, Option, Risk, fingerprint
+from pokegent.games.gen3.firered.reader.screen_text import (
+    MAIL_LOST_TASK,
+    MAIL_TO_PC_TASK,
+    SWAP_TASKS,
+)
+from pokegent.options.models import Form, Legality, Option, Risk, fingerprint
 from pokegent.options.registry import BuildContext, FrameDraft
 
 START_VERBS = {
@@ -33,6 +38,22 @@ START_VERBS = {
     "start:save": "SAVE",
     "start:options": "OPTIONS",
     "start:exit": "EXIT",
+}
+SUMMARIES = {
+    R.START: "The START menu is open.",
+    R.PARTY_LIST: "The party. Choose a Pokemon.",
+    R.PARTY_ACTION: "The menu of the chosen Pokemon.",
+    R.PARTY_REORDER: "Swap places with which Pokemon?",
+    R.PARTY_HELD_ITEM: "The item of the chosen Pokemon.",
+}
+START_EFFECTS = {
+    "start:pokedex": "the Pokemon seen and caught",
+    "start:pokemon": "the party: its order, items and field moves",
+    "start:bag": "items, key items with the TM CASE, balls",
+    "start:player_card": "badges, money and time played",
+    "start:save": "asks before it saves",
+    "start:options": "text speed, battle style, sound",
+    "start:exit": "close this menu",
 }
 ACTION_VERBS = {
     "party_action:summary": "SUMMARY",
@@ -90,6 +111,13 @@ def _species_label(tables: Any, species: int) -> str:
     return str(name) if name else f"species {int(species)}"
 
 
+def _move_label(tables: Any, move_id: int) -> str:
+    try:
+        return str(tables.move_name(int(move_id))).title()
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return f"move {int(move_id)}"
+
+
 def _training_targets(ctx: BuildContext, tables: Any = None) -> tuple[dict[str, Any], ...]:
     """Party members still below a level goal of the active objective, with that goal."""
     found: dict[int, dict[str, Any]] = {}
@@ -107,6 +135,18 @@ def _training_targets(ctx: BuildContext, tables: Any = None) -> tuple[dict[str, 
                     },
                 )
     return tuple(found[slot] for slot in sorted(found))
+
+
+def _teach_form(options: list[Option]) -> tuple[Form, ...]:
+    """START's way straight to a TM or HM; the TM CASE in the bag says more about each of them."""
+    by_id = {option.id.partition(":")[2]: option for option in options}
+    if not by_id:
+        return ()
+    names = ", ".join(f"{key} {option.facts['move_name']}" for key, option in by_id.items())
+    return (Form(
+        "teach:<TM or HM>", f"teach a move from the TM CASE, then choose who learns it: {names}",
+        lambda text: by_id.get(text) or f"nobody can be taught {text} now",
+    ),)  # fmt: skip
 
 
 def _facts(ctx: BuildContext, entry: MenuEntry, *, novelty: str = "n/a") -> dict[str, Any]:
@@ -326,8 +366,12 @@ class StartPartyBuilder:
 
     def build(self, ctx: BuildContext) -> FrameDraft:
         scene = ctx.scene.scene_id
-        if scene == R.PARTY_LIST and ctx.scene.evidence.get("phase") == "ack_message":
-            return self._ack_message_frame(ctx)
+        if scene == R.PARTY_LIST:
+            phase = ctx.scene.evidence.get("phase")
+            if phase == "ack_message":
+                return self._ack_message_frame(ctx)
+            if phase in R.QUESTIONS:
+                return self._question_frame(ctx, phase)
         model = _model(ctx.snapshot, scene)
         if model is None or model.surface != scene.replace("party.reorder", "party.list"):
             return FrameDraft(
@@ -363,7 +407,7 @@ class StartPartyBuilder:
         selected = None
         if scene == R.PARTY_REORDER:
             ui = ctx.snapshot.ui
-            selected = ui.menu.party.slot_id2 if ui and ui.menu.party else None
+            selected = ui.menu.party.slot_id if ui and ui.menu.party else None
         choose_task = any(t.func.name == "Task_HandleChooseMonInput"
                           for t in (ctx.snapshot.ui.tasks.active if ctx.snapshot.ui else ()))
         if not choose_task and scene == R.PARTY_LIST:
@@ -375,6 +419,7 @@ class StartPartyBuilder:
             party_menu = ui.menu.party if ui is not None and ui.valid else None
             choose_task = scripted_choose_menu(party_menu, ctx.snapshot.party)
         options: list[Option] = []
+        forms: tuple[Form, ...] = ()
         give_items: tuple[tuple[int, int], ...] = ()
         if scene == R.PARTY_HELD_ITEM:
             give_items = tuple(
@@ -384,10 +429,12 @@ class StartPartyBuilder:
                 if pocket.pocket in {"items", "berries"} and item.quantity > 0 and item.item_id > 0
             )
         for entry in model.entries:
-            if scene == R.START and entry.stable_key == "start:bag":
+            if scene == R.START and entry.stable_key == "start:bag" and not ctx.open:
                 # No supported field-bag decision builder/detector exists yet; keep the
                 # decoded BAG row and its cursor index, but do not offer the choice.
                 continue
+            if ctx.open and entry.stable_key in START_EFFECTS:
+                entry = entry.model_copy(update={"effect": START_EFFECTS[entry.stable_key]})
             mon = next(
                 (
                     member
@@ -404,12 +451,16 @@ class StartPartyBuilder:
             item_entries: tuple[tuple[int | None, MenuEntry], ...] = ((None, entry),)
             if scene == R.PARTY_HELD_ITEM and entry.stable_key == "party_action:give":
                 tables = _tables_from_env()
+                slot = ctx.snapshot.ui.menu.party.slot_id
+                old = next((m.held_item for m in ctx.snapshot.party if m.slot == slot), 0)
+                swap = f"; {self._item_name(tables, old)} goes back to the bag" if old else ""
                 item_entries = tuple(
                     (
                         item_id,
                         entry.model_copy(
                             update={
-                                "effect": f"give {self._item_name(tables, item_id)} (x{quantity})",
+                                "effect": f"give {self._item_name(tables, item_id)} (x{quantity})"
+                                + swap,
                                 "label": f"Give {self._item_name(tables, item_id)} (x{quantity})",
                             }
                         ),
@@ -427,6 +478,12 @@ class StartPartyBuilder:
                         item_id=item_id,
                     )
                 )
+        if scene == R.PARTY_REORDER and ctx.open:
+            back = MenuEntry(stable_key="party:cancel", label="CANCEL",
+                             effect="keep the order and go back to the party list")  # fmt: skip
+            options.append(self._option(ctx, scene, back, None, None).model_copy(
+                update={"id": "cancel", "verb": "CANCEL", "postcondition_ref": R.POST_MOVED_ON}
+            ))  # fmt: skip
         if scene == R.START and self.item_options is not None:
             teach_options = [
                 option
@@ -446,36 +503,107 @@ class StartPartyBuilder:
                 teach_options = _mark_teach_options_serving_objective(
                     teach_options, objective, ctx.snapshot
                 )
-            options.extend(teach_options)
-        facts = party_facts(ctx.snapshot)
+            if ctx.open:
+                forms = _teach_form(teach_options)
+            else:
+                options.extend(teach_options)
+        facts = () if ctx.open else party_facts(ctx.snapshot)
         targets = _training_targets(ctx, _tables_from_env())
         return FrameDraft(
             options=tuple(options),
+            forms=forms,
             state_fingerprint=_fingerprint(scene, model, ctx.snapshot),
             context={
-                "summary": f"Choose one of {len(options)} decoded {scene} entries.",
+                "summary": SUMMARIES[scene] if ctx.open
+                else f"Choose one of {len(options)} decoded {scene} entries.",
                 "party": tuple(
                     f"{mon.nickname or mon.species} L{mon.level} HP {mon.hp}/{mon.max_hp}"
                     for mon in ctx.snapshot.party
                 ),
-                "team_facts": facts,
-                "team_facts_text": "\n".join(facts),
+                **({} if ctx.open else {
+                    "team_facts": facts, "team_facts_text": "\n".join(facts)
+                }),
                 **({"training_targets": targets} if targets else {}),
             },
         )
 
+    def _question_frame(self, ctx: BuildContext, phase: str) -> FrameDraft:
+        """"Restore which move?" with the moves the game lists, or a yes/no of the party screen."""
+        party_menu = ctx.snapshot.ui.menu.party
+        mon = next((m for m in ctx.snapshot.party if m.slot == party_menu.slot_id), None)
+        tables = self.item_options.catalog.tables if self.item_options is not None else None
+        item = self._item_name(tables, party_menu.item_id)
+        name = _species_label(tables, mon.species) if mon is not None else "the Pokemon"
+        lost = False
+        if phase == "choose_move":
+            question = f"Use {item} on which move of {name}?"
+            rows = [
+                (f"move:{slot}", _move_label(tables, move.move_id),
+                 f"{move.pp} PP left" + (f"; {tables.move_text(move.move_id)}" if tables else ""))
+                for slot, move in enumerate(mon.moves if mon is not None else ())
+                if move.move_id
+            ]  # fmt: skip
+            back = Option(
+                id="cancel", label="CANCEL", description=f"Do not use {item}.",
+                legality=Legality.LEGAL, executor_ref=R.REF_ANSWER, executor_args={"entry": -1},
+                postcondition_ref=R.POST_MOVED_ON, risk=Risk.LOW, verb="CANCEL",
+                facts={"escape": True},
+            )  # fmt: skip
+        else:
+            question = "The party screen asks a yes/no question."
+            asking = {task.func.ptr & ~1 for task in ctx.snapshot.ui.tasks.active}
+            # The item of an earlier question stays in RAM: only its own task speaks of it.
+            swap = (mon is not None and mon.held_item and party_menu.item_id
+                    and not asking.isdisjoint(SWAP_TASKS))  # fmt: skip
+            held = self._item_name(tables, mon.held_item) if swap else ""
+            if swap:
+                question = f"{name} already holds {held}. Swap it for {item}?"
+            rows = [
+                ("yes", "YES", f"{name} gets {item}; {held} goes to the bag." if swap
+                 else "Answers YES to the question on the screen."),
+                ("no", "NO", "Nothing changes." if swap
+                 else "Answers NO to the question on the screen."),
+            ]  # fmt: skip
+            if MAIL_TO_PC_TASK in asking:
+                question = f"Send the mail of {name} to the PC?"
+                rows = [("yes", "YES", "The mail goes to the PC with its message."),
+                        ("no", "NO", "The game asks next if its message may be lost.")]
+            elif lost := MAIL_LOST_TASK in asking:
+                question = f"Take the mail of {name} although its message is lost?"
+                rows = [("yes", "YES", "The mail goes to the bag; its message is gone for good."),
+                        ("no", "NO", f"{name} keeps the mail.")]
+        options = [
+            Option(
+                id=option_id, label=label, description=effect, legality=Legality.LEGAL,
+                executor_ref=R.REF_ANSWER, executor_args={"entry": entry},
+                postcondition_ref=R.POST_MOVED_ON,
+                semantic_prompt=question, effect_description=effect,
+                irreversible=lost and not entry, risk=Risk.HIGH if lost and not entry
+                else Risk.NORMAL,
+            )
+            for entry, (option_id, label, effect) in enumerate(rows)
+        ]  # fmt: skip
+        return FrameDraft(
+            options=(*options, back) if phase == "choose_move" else tuple(options),
+            state_fingerprint=fingerprint(
+                R.PARTY_LIST, phase=phase, slot=party_menu.slot_id, item=party_menu.item_id,
+                rows=tuple(rows),
+            ),
+            context={"summary": question},
+        )  # fmt: skip
+
     @staticmethod
     def _ack_message_frame(ctx: BuildContext) -> FrameDraft:
-        """Post-give party message: A is the only input (never YES/NO, never party B-cancel)."""
+        """A message of the party screen: A is the only input (never YES/NO, never B-cancel)."""
         from pokegent.actions.menu.dialog import builder as dialog
 
         option = Option(
             id="acknowledge_party_message",
             label="Acknowledge the message",
-            description="The party shows the post-give message; press A once.",
+            description="The message is finished; press A once.",
             legality=Legality.LEGAL,
             executor_ref=dialog.REF_ADVANCE,
-            postcondition_ref=dialog.POST_BOX_MOVED_ON,
+            postcondition_ref=R.POST_MOVED_ON if ctx.open else dialog.POST_BOX_MOVED_ON,
             risk=Risk.LOW,
             verb="ADVANCE_TEXT",
             facts={"blocked_on": "printer", "inputs": 1},
@@ -531,7 +659,7 @@ class StartPartyBuilder:
             state_fingerprint=_fingerprint(R.PARTY_LIST, model, ctx.snapshot),
             context={
                 "summary": f"Choose a legal target/replacement for {item_name}, or cancel.",
-                "team_facts": party_facts(ctx.snapshot),
+                **({} if ctx.open else {"team_facts": party_facts(ctx.snapshot)}),
             },
         )
 

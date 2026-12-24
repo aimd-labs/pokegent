@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pokegent.actions.menu.dialog import evidence as E
 from pokegent.actions.menu.dialog.text import TextSidecar
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
-from pokegent.state.scenes import PriorityClass, SceneResult
+from pokegent.state.scenes import OncePerSnapshot, PriorityClass, SceneResult
 
 
 @dataclass(frozen=True)
@@ -47,20 +47,30 @@ CLAIMS: tuple[ClaimSpec, ...] = (
 CLAIMED_SCENES = frozenset(c.scene_id for c in CLAIMS)
 
 
+def _classifier() -> OncePerSnapshot:
+    return OncePerSnapshot(lambda snapshot, text: E.classify(snapshot, text))
+
+
 class DialogDetector:
     """Claims ``scene_id`` iff the family classifier says so. Satisfies ``SceneDetector``."""
 
-    def __init__(self, spec: ClaimSpec, sidecar: TextSidecar | None = None) -> None:
+    def __init__(
+        self,
+        spec: ClaimSpec,
+        sidecar: TextSidecar | None = None,
+        classify: OncePerSnapshot | None = None,
+    ) -> None:
         self.name = f"dialog-family:{spec.scene_id}"
         self.priority = spec.priority
         self.specificity = spec.specificity
         self.scene_id = spec.scene_id
         self.claimed_scenes = frozenset({spec.scene_id})
         self._sidecar = sidecar
+        self._classify = classify or _classifier()
 
     def detect(self, snapshot: StateSnapshot) -> SceneResult | None:
         text = self._sidecar.get(snapshot) if self._sidecar is not None else None
-        verdict = E.classify(snapshot, text)
+        verdict = self._classify(snapshot, text)
         if verdict is None or verdict.scene_id != self.scene_id:
             return None
         return SceneResult(
@@ -72,4 +82,5 @@ class DialogDetector:
 
 
 def build_detectors(sidecar: TextSidecar | None = None) -> tuple[DialogDetector, ...]:
-    return tuple(DialogDetector(spec, sidecar) for spec in CLAIMS)
+    classify = _classifier()
+    return tuple(DialogDetector(spec, sidecar, classify) for spec in CLAIMS)

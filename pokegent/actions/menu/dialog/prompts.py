@@ -305,8 +305,8 @@ def prompt_consequences(
             "continues the current Pokémon box operation",
             "leaves Pokémon storage and returns to the previous PC phase",
         )
-    if "nickname" in question:
-        return "opens the naming screen", "keeps the default name"
+    if "give a nickname to" in question:  # other questions about nicknames lead elsewhere
+        return "opens the naming screen", "keeps the name of its species"
     starter_question = "starter" in question or bool(
         re.search(r"\b(?:grass|fire|water)\s+pokemon\b", question)
     )

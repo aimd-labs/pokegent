@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from functools import lru_cache
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pokegent.actions.field import fly
 from pokegent.games.gen3.firered.maps import map_constants as K
@@ -34,6 +36,7 @@ from pokegent.games.gen3.firered.rom.script_effects import (
 from pokegent.games.gen3.firered.rom.script_scan import ROM_BASE, decode_stream, reachable
 from pokegent.games.gen3.firered.rom.static_audit_codec import AuditCall
 from pokegent.navigation.capabilities import requirement
+from pokegent.navigation.edge_memo import EdgeMemo, live_contents
 from pokegent.navigation.models import (
     CapabilityState,
     NavigationEdge,
@@ -111,6 +114,8 @@ DIRECTIONS: tuple[Facing, ...] = ("N", "S", "W", "E")
 _ROM_GRAPH_CACHE_MAX_ENTRIES = 2
 _ROM_GRAPH_CACHE: dict[tuple[str, str, str, str], "NavigationGraph"] = {}
 _PUZZLES_UNLOADED = object()
+#: Grass and water tiles repeat a handful of risk tuples; every edge shares one of each.
+_RISKS: dict[tuple[str, ...], tuple[str, ...]] = {}
 
 
 def _rom_graph_cache_identity(
@@ -302,6 +307,29 @@ def _simple_path_corridor(
         else:
             corridor.add(value)  # type: ignore[arg-type]
     return frozenset(corridor)
+
+
+_WALK_TARGETS: dict[Facing, tuple[tuple[str, object], ...]] = {
+    direction: (("kind", "walk"), ("step_dir", direction)) for direction in DIRECTIONS
+}
+
+
+@lru_cache(maxsize=256)
+def _fly_target(map_key: tuple[int, int]) -> tuple[tuple[str, object], ...]:
+    return ("kind", "fly"), ("dest", map_key)
+
+
+class Flight(NamedTuple):
+    """One Fly destination, without the launch tile.
+
+    A launchable tile offers every visited destination, so the edge objects are only made for a
+    caller that wants them; a search needs one only where flying improves a distance.
+    """
+
+    name: str
+    map_key: tuple[int, int]
+    destination: NavigationNode
+    kind: str = "fly"
 
 
 class NavigationGraph:
@@ -640,7 +668,9 @@ class NavigationGraph:
         alternatives: dict[tuple[int, int], list[tuple[tuple[int, ...], int, int]]] = defaultdict(
             list
         )
-        for flags, command in rows:
+        # In the order the script draws them: what is drawn last is what the player sees.
+        for flags, command in sorted(rows, key=lambda row: (
+                row[1].source if isinstance(row[1], Effect) else row[1].addr)):  # fmt: skip
             if isinstance(command, Effect):
                 xy = (command.value("x"), command.value("y"))
                 metatile = command.value("metatile")
@@ -655,7 +685,7 @@ class NavigationGraph:
             selected = next(
                 (
                     (metatile, collision)
-                    for flags, metatile, collision in choices
+                    for flags, metatile, collision in reversed(choices)
                     if all(flag in capabilities.flags for flag in flags)
                 ),
                 None,
@@ -670,7 +700,17 @@ class NavigationGraph:
                 )
         if not changes:
             return state
-        return self._apply_setmetatiles(state, changes)
+        if state is not baseline:
+            return self._apply_setmetatiles(state, changes)
+        # The drawn layout of a static map is fixed by its changes: build each variant once.
+        drawn = self.__dict__.setdefault("_drawn_layouts", {})
+        key = map_key, tuple(changes.items())
+        cached = drawn.get(key)
+        if cached is None or cached[0] is not baseline:
+            if len(drawn) >= 256:
+                drawn.clear()
+            cached = drawn[key] = baseline, self._apply_setmetatiles(state, changes)
+        return cached[1]
 
     @staticmethod
     def _apply_setmetatiles(
@@ -733,8 +773,16 @@ class NavigationGraph:
         return "; ".join(sorted(reasons)) or None
 
     def node(self, map_key: tuple[int, int], x: int, y: int) -> NavigationNode:
+        # One object per tile: a world route holds hundreds of thousands of references to them.
         state = self.maps[map_key]
-        return NavigationNode(map_key[0], map_key[1], x, y, state.elevation(x, y))
+        nodes = self.__dict__.setdefault("_interned_nodes", {})
+        node = nodes.get((map_key, x, y))
+        elevation = state.elevation(x, y)
+        if node is None or node.elevation != elevation:
+            node = nodes[(map_key, x, y)] = NavigationNode(
+                map_key[0], map_key[1], x, y, elevation
+            )
+        return node
 
     def _resolved_warp_dest(
         self, source_map: tuple[int, int], warp: WarpInfo
@@ -906,9 +954,99 @@ class NavigationGraph:
         live: MapState | None = None,
         include_unmet: bool = False,
     ) -> tuple[NavigationEdge, ...]:
+        edges, split, flights = self.search_edges(
+            node, capabilities, live=live, include_unmet=include_unmet
+        )
+        if not flights:
+            return edges
+        flown = self._fly_edges(node, self.state(node.map_key, live), capabilities)
+        return edges[:split] + flown + edges[split:]
+
+    def search_edges(
+        self,
+        node: NavigationNode,
+        capabilities: CapabilityState,
+        *,
+        live: MapState | None,
+        include_unmet: bool,
+    ) -> tuple[tuple[NavigationEdge, ...], int, tuple[Flight, ...]]:
+        """The edges of ``node`` apart from Fly, and the Fly destinations which belong there.
+
+        ``edges_from`` is these edges with one Fly edge per destination inserted at ``split``.
+        The edge tuple is the same object for as long as the facts behind it hold.
+        """
+        memo = None
+        if live is None:
+            memo = self.__dict__.get("_edge_memo")
+            if memo is None:
+                memo = self.__dict__["_edge_memo"] = EdgeMemo()
+            build = self._static_edges
+        else:
+            memo = self._live_edge_memo(node, live)
+
+            def build(at: NavigationNode, facts: Any) -> tuple[tuple[NavigationEdge, ...], int]:
+                return self._edges_from(at, facts, live=live, include_unmet=True)
+
+        if memo is None:
+            edges, split = self._edges_from(
+                node, capabilities, live=live, include_unmet=include_unmet
+            )
+        else:
+            edges, split = memo.edges(node, capabilities, build)[0 if include_unmet else 1]
+        flights = ()
+        if "fly" in capabilities.capabilities:
+            flights = self._flights(node, self.state(node.map_key, live), capabilities)
+        return edges, split, flights
+
+    def route_variables(self) -> frozenset[int]:
+        """Script variables that some known edge depends on; all others cannot change a route."""
+        memos = (self.__dict__.get("_edge_memo"), *self.__dict__.get("_live_memos", {}).values())
+        return frozenset().union(*(memo.variables for memo in memos if memo is not None))
+
+    def _live_edge_memo(self, node: NavigationNode, live: MapState) -> EdgeMemo | None:
+        """The edges remembered for this live map, or ``None`` where they must be computed.
+
+        A live map changes with every step because the player moves, but the player's position
+        only matters for boulder plans, which start at the player's own tile, and for ON_LOAD
+        barriers. Everything else is keyed on the map's contents without the player.
+        """
+        player = live.player
+        map_key = live.identity.group, live.identity.number
+        if (
+            node.map_key != map_key
+            or player is None
+            or (player.avatar_x, player.avatar_y) == (node.x, node.y)
+            or map_key in self._on_load_barriers
+        ):
+            return None
+        current = self.__dict__.get("_live_memo")
+        if current is None or current[0] is not live:
+            memos = self.__dict__.setdefault("_live_memos", {})
+            contents = live_contents(live)
+            memo = memos.pop(contents, None) or EdgeMemo()
+            memos[contents] = memo
+            while len(memos) > 4:
+                del memos[next(iter(memos))]
+            current = self.__dict__["_live_memo"] = live, memo
+        return current[1]
+
+    def _static_edges(
+        self, node: NavigationNode, capabilities: Any
+    ) -> tuple[tuple[NavigationEdge, ...], int]:
+        return self._edges_from(node, capabilities, live=None, include_unmet=True)
+
+    def _edges_from(
+        self,
+        node: NavigationNode,
+        capabilities: CapabilityState,
+        *,
+        live: MapState | None,
+        include_unmet: bool,
+    ) -> tuple[tuple[NavigationEdge, ...], int]:
+        """Every edge except Fly, and the position in them where the Fly edges go."""
         state = self._state_for(node.map_key, capabilities, live)
         if state is None or not self._inside(state, node.x, node.y):
-            return ()
+            return (), 0
         out: list[NavigationEdge] = []
         out.extend(
             edge
@@ -942,7 +1080,7 @@ class NavigationGraph:
             if include_unmet or edge.available
         )
         out.extend(self._toggle_edges(node, state, capabilities))
-        out.extend(self._fly_edges(node, state, capabilities))
+        split = len(out)
         for direction in DIRECTIONS:
             edge = self._step_edge(state, node, direction, capabilities, live=live)
             if edge is not None and (include_unmet or edge.available):
@@ -952,7 +1090,7 @@ class NavigationGraph:
             )
             if ice_fall is not None and (include_unmet or ice_fall.available):
                 out.append(ice_fall)
-        return tuple(out)
+        return tuple(out), split
 
     def _ferry_edge(
         self, route: FerryRoute, capabilities: CapabilityState
@@ -1025,7 +1163,7 @@ class NavigationGraph:
                 if actual is None:
                     return None
             else:
-                actual = dict(capabilities.vars).get(guard.subject, 0)
+                actual = capabilities.var(guard.subject)
             expected = int(guard.value)
             met = {
                 "lt": actual < expected,
@@ -1197,8 +1335,10 @@ class NavigationGraph:
         # movement; RAM then proves that stepping away is legal.
         if self._script_gate_at(state, nx, ny):
             return None
-        source_info = self.provider.behavior_info(state.behavior(node.x, node.y))
-        info = self.provider.behavior_info(state.behavior(nx, ny))
+        source_behavior = state.behavior(node.x, node.y)
+        behavior = state.behavior(nx, ny)
+        source_info = self.provider.behavior_info(source_behavior)
+        info = self.provider.behavior_info(behavior)
         if info.waterfall and direction != "N":
             return None
         barrier = self._on_load_barriers.get(node.map_key, {}).get((nx, ny))
@@ -1211,9 +1351,9 @@ class NavigationGraph:
             need = requirement(
                 barrier_key,
                 capabilities,
-                label=self._on_load_barrier_labels.get(
-                    (node.map_key, (nx, ny)), self._barrier_label(barrier_key)
-                ),
+                label=self._on_load_barrier_labels.get((node.map_key, (nx, ny)))
+                or self._switch_label(barrier_key)
+                or self._barrier_label(barrier_key),
             )
             return NavigationEdge(
                 stable_key=f"barrier:{node.map_group}:{node.map_number}:{nx}:{ny}",
@@ -1276,7 +1416,6 @@ class NavigationGraph:
         if info.kind == "cracked_ice":
             return None
         source_warp = self._warp_at(state, node.x, node.y, node.elevation)
-        source_info = self.provider.behavior_info(state.behavior(node.x, node.y))
         if source_warp is not None and source_info.warp_trigger in ("arrow", "stairs"):
             if source_info.warp_direction == direction:
                 return self._warp_edge(state, node, source_warp, direction, capabilities)
@@ -1284,9 +1423,9 @@ class NavigationGraph:
             return self._warp_edge(state, node, warp, direction, capabilities)
         if _walk_into_signpost(state, (nx, ny), direction):
             return None
-        if self.provider.blocks_side(
-            state.behavior(node.x, node.y), direction
-        ) or self.provider.blocks_side(state.behavior(nx, ny), OPPOSITE[direction]):
+        if self.provider.blocks_side(source_behavior, direction) or self.provider.blocks_side(
+            behavior, OPPOSITE[direction]
+        ):
             return None
         if info.ledge == direction:
             lx, ly = nx + dx, ny + dy
@@ -1317,10 +1456,10 @@ class NavigationGraph:
         # an elevation-4 rock facing elevation-1 water answers not_standing_on_land and
         # the engine refuses the step as "elevation".  The surf bypass may skip the
         # elevation mismatch only for that legal mount; a mover already surfing keeps the
-        # normal rule (water tiles share elevation 1).
+        # normal rule (water tiles share elevation 1).  Without Surf the edge stays, with its
+        # requirement unmet: a route has to be able to say that the way leads across water.
         surf_mount = (
             info.surfable
-            and capabilities.has("surf")
             and not source_info.surfable
             and node.elevation == 3
         )
@@ -1364,23 +1503,27 @@ class NavigationGraph:
             kind = "forced"
             cost = max(1, len(forced_path))
         risks = self._risks_at(state, destination.x, destination.y)
-        executor_target: list[tuple[str, object]] = [
-            ("kind", "dismount" if dismount else "walk"),
-            ("step_dir", direction),
-        ]
+        executor_target = _WALK_TARGETS[direction]
         if dismount:
-            executor_target.append(("landing", (nx, ny)))
+            executor_target = (
+                ("kind", "dismount"),
+                ("step_dir", direction),
+                ("landing", (nx, ny)),
+            )
         elif kind == "surf":
-            executor_target.append(("water_body", self._water_body_id(state, nx, ny)))
+            executor_target += (("water_body", self._water_body_id(state, nx, ny)),)
         return NavigationEdge(
-            stable_key=f"move:{node.map_group}:{node.map_number}:{node.x}:{node.y}:{direction}",
+            # Interned: walking and cycling variants of a tile name their edges alike.
+            stable_key=sys.intern(
+                f"move:{node.map_group}:{node.map_number}:{node.x}:{node.y}:{direction}"
+            ),
             source=node,
             destination=destination,
             kind=kind,
             cost=cost + (4 if "wild_encounter" in risks else 0),
             requirements=tuple(dict.fromkeys(requirements)),
             direction=direction,
-            executor_target=tuple(executor_target),
+            executor_target=executor_target,
             forced_path=forced_path,
             risks=risks,
         )
@@ -1847,24 +1990,57 @@ class NavigationGraph:
         cls, clauses: Iterable[tuple[Guard, ...]]
     ) -> tuple[frozenset[Guard], ...]:
         """Reduce path-expanded DNF without inventing facts or dropping alternatives."""
-        terms = {frozenset(clause) for clause in clauses}
+        rows = {frozenset(clause) for clause in clauses}
+        if len(rows) < 2:
+            return tuple(rows)
+        # Number the literals and hold each term as a bit mask: subset tests are one integer
+        # operation, and two terms merge only if they are equal apart from one bit.
+        numbers: dict[Guard, int] = {}
+        literals: list[Guard] = []
+        terms: set[int] = set()
+        for term in rows:
+            mask = 0
+            for guard in term:
+                number = numbers.get(guard)
+                if number is None:
+                    number = numbers[guard] = len(literals)
+                    literals.append(guard)
+                mask |= 1 << number
+            terms.add(mask)
         changed = True
         while changed:
             changed = False
-            terms = {term for term in terms if not any(other < term for other in terms)}
-            additions: set[frozenset[Guard]] = set()
-            rows = tuple(terms)
-            for index, first in enumerate(rows):
-                for second in rows[index + 1 :]:
-                    left, right = first - second, second - first
-                    if len(left) == len(right) == 1 and cls._opposite_guards(
-                        next(iter(left)), next(iter(right))
-                    ):
-                        additions.add(first & second)
-            if additions - terms:
+            kept: list[int] = []
+            for term in sorted(terms, key=int.bit_count):
+                if not any(other & term == other for other in kept):
+                    kept.append(term)
+            terms = set(kept)
+            by_rest: dict[int, list[int]] = defaultdict(list)
+            for term in kept:
+                remaining = term
+                while remaining:
+                    bit = remaining & -remaining
+                    by_rest[term ^ bit].append(bit.bit_length() - 1)
+                    remaining ^= bit
+            additions = {
+                rest
+                for rest, removed in by_rest.items()
+                if len(removed) > 1
+                and rest not in terms
+                and any(
+                    cls._opposite_guards(literals[first], literals[second])
+                    for index, first in enumerate(removed)
+                    for second in removed[index + 1 :]
+                )
+            }
+            if additions:
                 terms.update(additions)
                 changed = True
-        return tuple(sorted(terms, key=lambda term: (len(term), repr(sorted(term, key=repr)))))
+        reduced = (
+            frozenset(guard for number, guard in enumerate(literals) if term >> number & 1)
+            for term in terms
+        )
+        return tuple(sorted(reduced, key=lambda term: (len(term), repr(sorted(term, key=repr)))))
 
     def _map_effects(
         self, key: tuple[int, int], script_type: int, *, reader: str
@@ -2079,6 +2255,17 @@ class NavigationGraph:
         if key.startswith("flag:"):
             return f"required flag 0x{int(key[5:]):X}"
         return key.replace(":", " ")
+
+    def _switch_label(self, key: str) -> str | None:
+        """What a barrier waits for when a boulder opens it (Victory Road)."""
+        read = getattr(self.provider, "puzzles", None)
+        if read is None or not key.startswith("var:"):
+            return None
+        for puzzle in read(allow_empty=True).values():
+            for switch in puzzle.switches:
+                if key == f"var:{switch.var}:100":
+                    return "a boulder pushed onto the floor switch at {},{}".format(*switch.tile)
+        return None
 
     @staticmethod
     def _coordinate_completion_requirement(
@@ -3380,37 +3567,63 @@ class NavigationGraph:
                 risks.append(f"trainer_sight:{obj.local_id}")
             elif y == obj.y and abs(x - obj.x) <= obj.trainer_range:
                 risks.append(f"trainer_sight:{obj.local_id}")
-        return tuple(dict.fromkeys(risks))
+        found = tuple(dict.fromkeys(risks))
+        return _RISKS.setdefault(found, found)
 
-    def _fly_edges(
-        self, node: NavigationNode, state: MapState, capabilities: CapabilityState
-    ) -> Iterable[NavigationEdge]:
+    def _flights(
+        self, node: NavigationNode, state: MapState | None, capabilities: CapabilityState
+    ) -> tuple[Flight, ...]:
         if (
             "fly" not in capabilities.capabilities
-            or state.identity.map_type not in fly.FLY_MAP_TYPES
-            or not fly.can_launch(state)
+            or state is None
+            or not self._inside(state, node.x, node.y)
         ):
             return ()
-        out = []
-        for destination in fly.DESTINATIONS:
-            if (
-                destination.map_key not in capabilities.visited_maps
-                or destination.map_key == node.map_key
-            ):
-                continue
-            target = self.node(destination.map_key, *destination.landing)
-            out.append(
-                NavigationEdge(
-                    f"fly:{destination.name}",
-                    node,
-                    target,
-                    "fly",
-                    fly.FLY_OVERHEAD,
-                    (requirement("fly", capabilities),),
-                    executor_target=(("kind", "fly"), ("dest", destination.map_key)),
+        known = self.__dict__.setdefault("_known_flights", {})
+        identity = state.identity
+        key = node.map_key, identity.map_type, identity.identity_verified
+        # The map name table is part of the question ``can_launch`` answers.
+        key += capabilities.visited_maps, fly.map_names.map_name
+        flights = known.get(key)
+        if flights is None:
+            if len(known) >= 1024:
+                known.clear()
+            # ``can_launch`` looks up the map's name, too slow to repeat for every tile.
+            launchable = identity.map_type in fly.FLY_MAP_TYPES and fly.can_launch(state)
+            flights = known[key] = tuple(
+                Flight(
+                    destination.name,
+                    destination.map_key,
+                    self.node(destination.map_key, *destination.landing),
                 )
+                for destination in (fly.DESTINATIONS if launchable else ())
+                if destination.map_key in capabilities.visited_maps
+                and destination.map_key != node.map_key
             )
-        return tuple(out)
+        return flights
+
+    def _fly_edges(
+        self, node: NavigationNode, state: MapState | None, capabilities: CapabilityState
+    ) -> tuple[NavigationEdge, ...]:
+        flights = self._flights(node, state, capabilities)
+        if not flights:
+            return ()
+        needs = (requirement("fly", capabilities),)
+        return tuple(self.flight_edge(node, flight, needs) for flight in flights)
+
+    @staticmethod
+    def flight_edge(
+        node: NavigationNode, flight: Flight, needs: tuple[NavigationRequirement, ...]
+    ) -> NavigationEdge:
+        return NavigationEdge(
+            f"fly:{flight.name}",
+            node,
+            flight.destination,
+            "fly",
+            fly.FLY_OVERHEAD,
+            needs,
+            executor_target=_fly_target(flight.map_key),
+        )
 
     def _requirement_context(self, key: str) -> tuple[str | None, tuple[str, ...]]:
         if key.startswith("item:"):
@@ -3437,16 +3650,11 @@ class NavigationGraph:
         return None, ()
 
     def _script_gate_at(self, state: MapState, x: int, y: int) -> FieldObstacle | None:
-        return next(
-            (
-                obstacle
-                for obstacle in self._script_obstacles.get(
-                    (state.identity.group, state.identity.number), ()
-                )
-                if (obstacle.x, obstacle.y) == (x, y)
-            ),
-            None,
-        )
+        map_key = state.identity.group, state.identity.number
+        for obstacle in self._script_obstacles.get(map_key, ()):
+            if obstacle.x == x and obstacle.y == y:
+                return obstacle
+        return None
 
     def _script_gate_edges(
         self, node: NavigationNode, state: MapState, capabilities: CapabilityState
@@ -3455,72 +3663,71 @@ class NavigationGraph:
         map_key = (state.identity.group, state.identity.number)
         for obstacle in self._script_obstacles.get(map_key, ()):
             on_obstacle = (node.x, node.y) == (obstacle.x, obstacle.y)
-            if "&" in obstacle.kind.requirement_key:
-                obstacle_requirements = tuple(
-                    requirement(
-                        key,
-                        capabilities,
-                        label=(
-                            obstacle.requirement_label
-                            if "&" not in obstacle.kind.requirement_key
-                            else self._requirement_context(key)[0]
-                        ),
-                        equivalent_keys=(
-                            obstacle.equivalent_requirements
-                            if "&" not in obstacle.kind.requirement_key
-                            else self._requirement_context(key)[1]
-                        ),
-                    )
-                    for key in obstacle.kind.requirement_key.split("&")
+            obstacle_requirements = tuple(
+                requirement(
+                    key,
+                    capabilities,
+                    label=(
+                        obstacle.requirement_label
+                        if "&" not in obstacle.kind.requirement_key
+                        else self._requirement_context(key)[0]
+                    ),
+                    equivalent_keys=(
+                        obstacle.equivalent_requirements
+                        if "&" not in obstacle.kind.requirement_key
+                        else self._requirement_context(key)[1]
+                    ),
                 )
-                door_adjacent = any(
-                    not warp.dynamic
-                    and abs(warp.x - obstacle.x) + abs(warp.y - obstacle.y) == 1
-                    and (warp.x == obstacle.x or warp.y == obstacle.y)
-                    and self._script_door_gates.get((map_key, warp.index), (None, None, ()))[0]
-                    == obstacle.kind.requirement_key
-                    for warp in state.warps
-                )
-                if (
-                    obstacle.source == "tile"
-                    and obstacle.local_id is None
-                    and door_adjacent
-                    and not on_obstacle
-                ):
-                    for direction in DIRECTIONS:
-                        dx, dy = VECTOR[direction]
-                        if (node.x + dx, node.y + dy) != (obstacle.x, obstacle.y):
-                            continue
-                        if not self._plain_walkable(state, node.x, node.y):
-                            continue
-                        if not self._same_mode_step(
-                            state, (node.x, node.y), (obstacle.x, obstacle.y)
-                        ):
-                            continue
-                        out.append(
-                            NavigationEdge(
-                                stable_key=(
-                                    f"script_gate_entry:{map_key[0]}:{map_key[1]}:"
-                                    f"{obstacle.x}:{obstacle.y}:{direction}"
-                                ),
-                                source=node,
-                                destination=self.node(map_key, obstacle.x, obstacle.y),
-                                kind="gate",
-                                cost=1,
-                                requirements=obstacle_requirements,
-                                direction=direction,
-                                executor_target=(
-                                    ("kind", "obstacle"),
-                                    ("role", obstacle.kind.role),
-                                    ("local_id", obstacle.local_id or 0),
-                                    ("at", (obstacle.x, obstacle.y)),
-                                    ("requirement", obstacle.kind.requirement_key),
-                                    ("triggerable", obstacle.triggerable),
-                                    ("declinable", obstacle.declinable),
-                                ),
-                                prompt=not all(need.met for need in obstacle_requirements),
-                            )
+                for key in obstacle.kind.requirement_key.split("&")
+            )
+            door_adjacent = any(
+                not warp.dynamic
+                and abs(warp.x - obstacle.x) + abs(warp.y - obstacle.y) == 1
+                and (warp.x == obstacle.x or warp.y == obstacle.y)
+                and self._script_door_gates.get((map_key, warp.index), (None, None, ()))[0]
+                == obstacle.kind.requirement_key
+                for warp in state.warps
+            )
+            if (
+                obstacle.source == "tile"
+                and obstacle.local_id is None
+                and door_adjacent
+                and not on_obstacle
+            ):
+                for direction in DIRECTIONS:
+                    dx, dy = VECTOR[direction]
+                    if (node.x + dx, node.y + dy) != (obstacle.x, obstacle.y):
+                        continue
+                    if not self._plain_walkable(state, node.x, node.y):
+                        continue
+                    if not self._same_mode_step(
+                        state, (node.x, node.y), (obstacle.x, obstacle.y)
+                    ):
+                        continue
+                    out.append(
+                        NavigationEdge(
+                            stable_key=(
+                                f"script_gate_entry:{map_key[0]}:{map_key[1]}:"
+                                f"{obstacle.x}:{obstacle.y}:{direction}"
+                            ),
+                            source=node,
+                            destination=self.node(map_key, obstacle.x, obstacle.y),
+                            kind="gate",
+                            cost=1,
+                            requirements=obstacle_requirements,
+                            direction=direction,
+                            executor_target=(
+                                ("kind", "obstacle"),
+                                ("role", obstacle.kind.role),
+                                ("local_id", obstacle.local_id or 0),
+                                ("at", (obstacle.x, obstacle.y)),
+                                ("requirement", obstacle.kind.requirement_key),
+                                ("triggerable", obstacle.triggerable),
+                                ("declinable", obstacle.declinable),
+                            ),
+                            prompt=not all(need.met for need in obstacle_requirements),
                         )
+                    )
             for direction in DIRECTIONS:
                 dx, dy = VECTOR[direction]
                 if on_obstacle:
@@ -3562,8 +3769,15 @@ class NavigationGraph:
                     warp_edge = self._warp_edge(state, source, warp, direction, capabilities)
                     if warp_edge is None:
                         continue
-                    destination = warp_edge.destination
                     opening_requirements += warp_edge.requirements
+                elif (warp := self._step_warp_at(state, tx, ty)) is not None:
+                    # Nobody ever stands on a tile that warps by itself (Route 22's north gate).
+                    warp_edge = self._warp_edge(state, source, warp, direction, capabilities)
+                    if warp_edge is None:
+                        continue
+                    opening_requirements = warp_edge.requirements
+                if warp_edge is not None:
+                    destination = warp_edge.destination
                 obstacle_requirements = tuple(
                     requirement(
                         key,
@@ -3654,14 +3868,10 @@ class NavigationGraph:
 
     @staticmethod
     def _warp_at(state: MapState, x: int, y: int, elevation: int) -> WarpInfo | None:
-        return next(
-            (
-                warp
-                for warp in state.warps
-                if (warp.x, warp.y) == (x, y) and warp.elevation in (0, elevation)
-            ),
-            None,
-        )
+        for warp in state.warps:
+            if warp.x == x and warp.y == y and warp.elevation in (0, elevation):
+                return warp
+        return None
 
     @staticmethod
     def _step_warp_at(state: MapState, x: int, y: int) -> WarpInfo | None:
@@ -3672,14 +3882,12 @@ class NavigationGraph:
         (Seafoam B3F ladders beside an elevation-0 walk).  Undefined tiles report 0, so
         only elevation-0 rows match there (fail-closed).
         """
-        elevation = state.elevation(x, y)
-        return next(
-            (
-                warp
-                for warp in state.warps
-                if (warp.x, warp.y) == (x, y)
+        for warp in state.warps:
+            if (
+                warp.x == x
+                and warp.y == y
                 and warp.trigger == "step"
-                and warp.elevation in (0, elevation)
-            ),
-            None,
-        )
+                and warp.elevation in (0, state.elevation(x, y))
+            ):
+                return warp
+        return None

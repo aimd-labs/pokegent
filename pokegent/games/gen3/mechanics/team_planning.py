@@ -240,9 +240,8 @@ def render_member_fact(
             continue
         try:
             data = tables.move(int(slot.move_id))
-            category = (
-                "physical" if data.is_physical else "special" if data.is_special else "status"
-            )
+            kind = "status" if data.is_status else (
+                f"{data.power} {'physical' if data.is_physical else 'special'}")
             max_pp = (
                 int(data.pp)
                 + int(data.pp)
@@ -252,8 +251,7 @@ def render_member_fact(
             )
             type_name = _name(tables, "type_name", data.type)
             moves.append(
-                f"{data.name.title()} {type_name} {data.power or 'status'} "
-                f"{category} PP {slot.pp}/{max_pp}"
+                f"{data.name.title()} {type_name} {kind} PP {slot.pp}/{max_pp}"
             )
         except (AttributeError, KeyError, IndexError, TypeError, ValueError):
             pass

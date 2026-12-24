@@ -22,59 +22,12 @@ from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.options import render
 
 
-def _move_text(m: Any) -> str | None:
-    if not isinstance(m, Mapping):
-        return None
-    name = m.get("name")
-    if not isinstance(name, str):
-        return None
-    detail = []
-    if isinstance(m.get("type"), str):
-        detail.append(m["type"])
-    if isinstance(m.get("power"), int):
-        detail.append(f"power {m['power']}" if m["power"] else "no power")
-    if isinstance(m.get("accuracy"), int):
-        detail.append(f"accuracy {m['accuracy']}" if m["accuracy"] else "never misses")
-    max_pp = m.get("max_pp")
-    if isinstance(m.get("pp"), int):
-        detail.append(f"PP {m['pp']}/{max_pp}" if isinstance(max_pp, int) else f"PP {m['pp']}")
-    elif isinstance(max_pp, int):
-        detail.append(f"PP {max_pp}")
-    return name + (f" ({', '.join(detail)})" if detail else "")
-
-
 def render_system_flow(f: Mapping[str, Any]) -> Sequence[str]:
     out: list[str] = []
-    ev = f.get("evolution")
-    if isinstance(ev, Mapping):
-        src, dst = ev.get("from"), ev.get("to")
-        if isinstance(src, str) and isinstance(dst, str):
-            out.append(f"{src} would evolve into {dst}")
-        if ev.get("can_cancel") is True:
-            out.append("the evolution can still be cancelled in this window")
-        elif ev.get("can_cancel") is False:
-            out.append("this evolution cannot be cancelled")
     if f.get("default") is True:
         out.append("the default answer")
-    forgets, learns = _move_text(f.get("forgets")), _move_text(f.get("learns"))
-    if forgets and learns:
-        out.append(f"forgets {forgets} to learn {learns}")
-    elif forgets:
-        out.append(f"forgets {forgets}")
-    new = _move_text(f.get("new_move"))
-    if new:
-        out.append(f"new move {new}")
-    elif f.get("new_move_unknown") is True:
-        out.append("the new move is not readable in this screen")
-    known = f.get("known_moves")
-    if isinstance(known, (list, tuple)):
-        texts = [t for t in (_move_text(m) for m in known) if t]
-        if texts:
-            out.append("known moves: " + "; ".join(texts))
     if f.get("new_game_forbidden") is True and f.get("new_game_mode") is not True:
         out.append("NEW GAME is never chosen (it would start over)")
-    if f.get("owner") == "none" and isinstance(f.get("menu"), str):
-        out.append(f"the {render._word(f['menu'])} has no owning plan; backing out changes nothing")
     if f.get("game_clear") is True:
         out.append("the game is already cleared")
     return out

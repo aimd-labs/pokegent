@@ -150,6 +150,12 @@ def _dialog_fingerprint(perceiver: Any, obs: Observation | None) -> str | None:
 _DIALOG_PAGE_SCENES = frozenset({"dialog.advance", "dialog.end", "dialog.item_receive"})
 
 
+def drain_battle_log(perceiver: Any) -> tuple[str, ...]:
+    """Battle messages, HP and level changes that no result has reported yet."""
+    log = getattr(getattr(perceiver, "source", None), "battle_log", None)
+    return log.drain() if log is not None else ()
+
+
 def _dialog_page_text(perceiver: Any, snapshot: Any, scene_id: str) -> tuple[str, str]:
     """Return ``(page_key, text)`` for the proven visible page, never a stale guess."""
     sidecar = getattr(getattr(perceiver, "source", None), "sidecar", None)
@@ -449,7 +455,7 @@ class Executor:
                 ErrorCode.E_UNKNOWN_OPTION, f"{option_id!r} is not in the frame", **base
             )
         base["executor_ref"] = option.executor_ref
-        if not option.chooseable or option_id not in frame.all_chooseable_ids():
+        if not frame.offers(option_id):
             return ActionResult.rejected(
                 ErrorCode.E_NOT_CHOOSEABLE, f"{option_id!r} is {option.legality.value}", **base
             )
@@ -531,12 +537,17 @@ class Executor:
     def _revalidate(
         frame: DecisionFrame, option_id: str, fresh: Perception
     ) -> tuple[ErrorCode, str] | None:
+        from pokegent.actions import keys
+
         if fresh.kind is PerceptionKind.INVALID or not readable(fresh.snapshot, fresh.scene):
             return ErrorCode.E_SNAPSHOT_INVALID, "fresh snapshot is not usable"
         if fresh.snapshot.snapshot_seq < frame.snapshot_seq:
             return ErrorCode.E_STALE_SNAPSHOT, (
                 f"fresh snapshot_seq {fresh.snapshot.snapshot_seq} < frame {frame.snapshot_seq}"
             )
+        if "trouble" in frame.context and keys.is_key(frame.get(option_id)):
+            # Handed over to the agent because nothing else works here: the game may well be busy.
+            return keys.refusal(frame.get(option_id), fresh.snapshot)
         if fresh.scene.scene_id != frame.scene_id:
             return ErrorCode.E_SCENE_CHANGED, (
                 f"scene is now {fresh.scene.scene_id!r}, decided in {frame.scene_id!r}"
@@ -563,7 +574,7 @@ class Executor:
             if now is not None and not now.chooseable:
                 return ErrorCode.E_NOT_CHOOSEABLE, f"option is {now.legality.value} now"
             return None
-        if now is None or option_id not in fresh.frame.all_chooseable_ids():
+        if now is None or not fresh.frame.offers(option_id):
             if now is not None and now.legality in (
                 Legality.UNAVAILABLE,
                 Legality.UNKNOWN,
@@ -657,13 +668,50 @@ class Executor:
                 progressed=progressed,
                 non_positional_progress=non_positional_progress,
                 dialog_fingerprint=dialog_fingerprint,
-                dialog_text=tuple(captured_dialog_text),
+                dialog_text=(*captured_dialog_text, *drain_battle_log(perceiver)),
                 interrupted_scene=(interrupted_obs.scene.scene_id if interrupted_obs else None),
                 **base,
                 **kw,
             )
 
         gen = self._steps(spec, ctx)
+        notes: list[str] = []
+        failure_reasons: list[str] = []
+
+        def verification_of(obs: Observation) -> VerifyContext:
+            return VerifyContext(
+                before=ctx.snapshot,
+                after=obs.snapshot,
+                scene=obs.scene,
+                option=ctx.option,
+                frame=ctx.frame,
+                args=ctx.args,
+            )
+
+        def holds(obs: Observation) -> bool:
+            if not readable(obs.snapshot, obs.scene):
+                return False
+            verification = verification_of(obs)
+            try:
+                matched = bool(verifier.predicate(verification))
+                if not matched and verifier.failure_reason is not None:
+                    reason = verifier.failure_reason(verification)
+                    if isinstance(reason, str) and reason:
+                        failure_reasons.append(reason)
+                return matched
+            except Exception as exc:  # a buggy predicate is "not verified", never a crash
+                notes.append(f"{type(exc).__name__}: {exc}")
+                typed = getattr(exc, "failure_reason", None)
+                if isinstance(typed, str):
+                    failure_reasons.append(typed)
+                return False
+
+        def pressed_everything(obs: Observation) -> bool:
+            """The macro has no step left: only the game's answer was still running."""
+            try:
+                return self._next(gen, obs) is None
+            except Exception:
+                return False
 
         def clean_after_failure(reason: str) -> str:
             """Run an owning macro's bounded cleanup and surface any failure to the caller."""
@@ -845,7 +893,7 @@ class Executor:
                     ):
                         grass_position_changed = True
                     previous_ram_position = current_ram_position
-                if last_obs.scene.busy and not spec.macro_manages_busy:
+                if last_obs.scene.busy and not (spec.macro_manages_busy or spec.sends_only):
                     waited = self.wait_while_busy(
                         spec.settle_frames, spec.settle_wall_s, initial=last_obs
                     )
@@ -853,6 +901,20 @@ class Executor:
                     last_obs = waited.last or last_obs
                     capture_dialog_page(last_obs)
                     if not waited.satisfied:
+                        # A long text or animation is no failure: whether the action worked is
+                        # the postcondition's to say, if one exists and nothing is left to press.
+                        if verifier is not None and pressed_everything(last_obs):
+                            answered = self.wait_until(
+                                holds,
+                                max_frames=verifier.max_frames,
+                                max_wall_s=verifier.max_wall_s,
+                                chunk=verifier.check_every,
+                                initial=last_obs,
+                            )
+                            spent += answered.frames
+                            last_obs = answered.last or last_obs
+                            if answered.satisfied:
+                                break
                         raise _Stop(
                             ActionStatus.TIMED_OUT,
                             waited.error_code,
@@ -915,24 +977,13 @@ class Executor:
                     and interrupted_obs is not None
                     and readable(interrupted_obs.snapshot, interrupted_obs.scene)
                 ):
-                    try:
-                        verification = VerifyContext(
-                            before=ctx.snapshot,
-                            after=interrupted_obs.snapshot,
-                            scene=interrupted_obs.scene,
-                            option=ctx.option,
-                            frame=ctx.frame,
-                            args=ctx.args,
+                    if holds(interrupted_obs):
+                        verified = True
+                        self._release()
+                        return result(
+                            status=ActionStatus.APPLIED,
+                            reason="applied and verified at expected follow-up scene",
                         )
-                        if verifier.predicate(verification):
-                            verified = True
-                            self._release()
-                            return result(
-                                status=ActionStatus.APPLIED,
-                                reason="applied and verified at expected follow-up scene",
-                            )
-                    except Exception:
-                        pass
             reason = clean_after_failure(stop.reason)
             self._release()
             return result(
@@ -977,37 +1028,6 @@ class Executor:
             # ordinary postcondition; leave verified_outcome unknown for downstream accounting.
             return result(status=ActionStatus.APPLIED)
         if verifier is not None:
-            notes: list[str] = []
-            failure_reasons: list[str] = []
-
-            def verification_of(obs: Observation) -> VerifyContext:
-                return VerifyContext(
-                    before=ctx.snapshot,
-                    after=obs.snapshot,
-                    scene=obs.scene,
-                    option=ctx.option,
-                    frame=ctx.frame,
-                    args=ctx.args,
-                )
-
-            def holds(obs: Observation) -> bool:
-                if not readable(obs.snapshot, obs.scene):
-                    return False
-                verification = verification_of(obs)
-                try:
-                    matched = bool(verifier.predicate(verification))
-                    if not matched and verifier.failure_reason is not None:
-                        reason = verifier.failure_reason(verification)
-                        if isinstance(reason, str) and reason:
-                            failure_reasons.append(reason)
-                    return matched
-                except Exception as exc:  # a buggy predicate is "not verified", never a crash
-                    notes.append(f"{type(exc).__name__}: {exc}")
-                    typed = getattr(exc, "failure_reason", None)
-                    if isinstance(typed, str):
-                        failure_reasons.append(typed)
-                    return False
-
             def refused(obs: Observation) -> bool:
                 """Only a verifier proving the outcome is already lost may end its own wait."""
                 if verifier.give_up is None or not readable(obs.snapshot, obs.scene):

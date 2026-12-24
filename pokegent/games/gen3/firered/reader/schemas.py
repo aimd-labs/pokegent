@@ -165,6 +165,8 @@ class Player(_Frozen):
     play_time: PlayTime | None = None
     money: int
     coins: int
+    #: the name the player gave the rival
+    rival: str = ""
     badges: tuple[int, ...] = ()  # badge numbers 1..8, from FLAG_BADGE01_GET..08
 
 

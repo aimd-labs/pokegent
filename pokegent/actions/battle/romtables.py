@@ -166,6 +166,23 @@ class RomTables:
                 return None
         return self._name("gMoveNames", move_id, 13)
 
+    def move_description(self, move_id: int) -> str:
+        """The game's own text for the move, on one line; empty when it cannot be read."""
+        raw = self._row("gMoveDescriptionPointers", move_id - 1)
+        if raw is None:
+            return ""
+        address = struct.unpack("<I", raw)[0]
+        key = (self._profile.profile_id, "move_description", address)
+        if key not in self._cache:
+            try:
+                text = self._port.read_range(address, 128).split(b"\xff")[0]
+            except (MemoryReadError, ValueError):
+                return ""
+            # 0xFE breaks a line, 0x00 is a space
+            words = decode_gen3_text(text.replace(b"\xfe", b"\x00") + b"\xff").split()
+            self._cache[key] = " ".join(words)
+        return str(self._cache[key])
+
     def species_name(self, species: int) -> str | None:
         if self._tables:
             try:
@@ -388,6 +405,7 @@ def _effect_info(effect: ItemEffect) -> S.ItemEffectInfo:
         revive=effect.revive,
         cures=tuple(sorted(effect.cures)),
         heal_pp=effect.heal_pp is not None,
+        heal_pp_all_moves=bool(effect.heal_pp_all_moves),
         stat_boost=effect.stat_boost,
         focus_energy=effect.focus_energy,
         guard_spec=effect.guard_spec,

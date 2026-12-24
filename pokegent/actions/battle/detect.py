@@ -52,10 +52,14 @@ from typing import Any
 
 from pokegent.actions.battle import state as S
 from pokegent.actions.battle.reader import battle_of
+from pokegent.actions.menu.start_party.detect import WHICH_MOVE_TASK
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.games.gen3.firered.reader.ui_schemas import UiEvidence
 from pokegent.state.scenes import PriorityClass, SceneResult
 
+#: The list of berries behind the BERRY POUCH (src/berry_pouch.c), found on a live game.
+CB2_BERRY_POUCH = 0x0813CE00
+POUCH_PHASES = {0x0813DA68: "pouch_list", 0x0813DDA0: "pouch_context"}
 #: callback2 words seen only while a battle is starting / re-showing after a menu. Provenance:
 #: the runtime contracts section 3 (battle start) and the live traces recorded in
 #: the runtime contracts (the three `Reshow` hops after a party/bag screen).
@@ -350,6 +354,12 @@ def _classify_inner(ui, block, cb2_name, cb2_ptr, c0) -> Claim | None:  # noqa: 
     # -- bag opened from the battle --------------------------------------------------------------
     if cb2_name == "CB2_BagMenuRun":
         return _bag(ui, base)
+    if cb2_ptr == CB2_BERRY_POUCH:
+        phase = next((POUCH_PHASES[task.func.ptr & ~1] for task in ui.tasks.active
+                      if task.func.ptr & ~1 in POUCH_PHASES), None)
+        ready = phase is not None and not _fade_active(ui)
+        return Claim("battle.bag", 0.94 if ready else 0.85, not ready, phase or "settling",
+                     "berry pouch", base)
 
     if block is not None and block.move_to_learn and not evolution_active:
         if cb2_name == "CB2_SetUpPSS":
@@ -473,6 +483,8 @@ def _party(ui: UiEvidence, cb2_name: str, base: dict[str, Any]) -> Claim | None:
         return Claim(scene, 0.96, False, "choose", "Task_HandleChooseMonInput", base)
     if _task_active(ui, "Task_HandleSelectionMenuInput") and not fade:
         return Claim(scene, 0.94, False, "submenu", "Task_HandleSelectionMenuInput", base)
+    if any(task.func.ptr & ~1 == WHICH_MOVE_TASK for task in ui.tasks.active) and not fade:
+        return Claim(scene, 0.94, False, "choose_move", "Task_HandleWhichMoveInput", base)
     return Claim(scene, 0.85, True, "settling", "party screen busy", base)
 
 

@@ -23,14 +23,17 @@ strategy.
 from __future__ import annotations
 
 import heapq
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from pokegent.actions.field.surf import nav as surf_nav
 from pokegent.games.gen3.firered.maps import map_constants as K
-from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info, blocks_side
+from pokegent.games.gen3.firered.maps.map_behaviors import BehaviorInfo, behavior_info, blocks_side
 from pokegent.games.gen3.firered.maps.map_motion import _walk_into_signpost, traverse_forced
 from pokegent.games.gen3.firered.maps.map_schema import Facing, MapObject, MapState, WarpInfo
+from pokegent.games.gen3.firered.maps.map_surf import LAND_ELEVATION
 from pokegent.games.gen3.firered.maps.obstacles import KINDS, ROLES
 
 DIRECTIONS: tuple[Facing, ...] = ("N", "S", "W", "E")
@@ -43,6 +46,7 @@ OPPOSITE = K.OPPOSITE
 ENCOUNTER_COST = 10_000
 GRASS_COST = ENCOUNTER_COST  # compatibility name for callers/tests that describe land encounters
 SCRIPT_TILE_COST = 12  # an active coordinate event takes the controls
+SIGN_COST = 4  # a detour this long is better than a sign box nobody asked for
 LEDGE_COST = 2
 
 #: movement types of objects that walk (their tile changes); everything else stays where it is
@@ -105,6 +109,7 @@ class Constraints:
     """Which obstacles stop a path. The default is the world as it is right now."""
 
     wanderers: bool = True  # walking NPCs block (at their current and previous tile)
+    leaving: bool = True  # so does the tile a walking NPC is just stepping off
     statics: bool = True  # standing NPCs / item balls block (they never leave their tile)
     obstacles: bool = True  # cut trees, smash rocks, boulders, Snorlax block
     water: bool = False  # surfable water / waterfall tiles are walkable (never true in reality)
@@ -129,6 +134,7 @@ class Move:
 
 
 Node = tuple[int, int, int]  # x, y, elevation
+_UNREACHED = 1 << 30
 
 
 @dataclass
@@ -174,6 +180,65 @@ def _compatible(a: int, b: int) -> bool:
     return a == 0 or b == 0 or a == b
 
 
+@dataclass(frozen=True, slots=True)
+class _TileFacts:
+    """Everything one step needs to know about a tile, resolved once per navigator."""
+
+    outside: bool
+    collision: int
+    elevation: int
+    info: BehaviorInfo
+    risk: int  # 1 on encounter-risk terrain
+    water: bool  # surfable or waterfall
+    swims: bool  # a node here is a swimmer unless it stands at the land elevation
+    forced: bool
+    connection: str | None
+    script: bool
+    warps: tuple[WarpInfo, ...]
+    blocked: bool  # some object stands here (its category still depends on the elevation)
+
+
+class SearchCache:
+    """Finished searches by map *content*, so an unchanged world is flooded only once.
+
+    The runner builds a frame, and the executor builds it again from a fresh snapshot right before
+    the input. The key is :attr:`MapState.digest` of that fresh snapshot, never object identity or
+    age: any relevant change (player, object, warp, script tile, grid) is a different key, so a hit
+    returns exactly what a new search would. A :class:`Search` is read-only once returned.
+    """
+
+    def __init__(self, size: int = 16) -> None:
+        self.size = size
+        self.hits = self.misses = 0
+        self._entries: OrderedDict[tuple, Search] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple) -> Search | None:
+        with self._lock:
+            found = self._entries.get(key)
+            if found is None:
+                self.misses += 1
+                return None
+            self.hits += 1
+            self._entries.move_to_end(key)
+            return found
+
+    def put(self, key: tuple, search: Search) -> None:
+        with self._lock:
+            self._entries[key] = search
+            self._entries.move_to_end(key)
+            while len(self._entries) > self.size:
+                self._entries.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self.hits = self.misses = 0
+
+
+SEARCH_CACHE = SearchCache()
+
+
 class Navigator:
     """Passability and shortest paths for one map state under :class:`Constraints`."""
 
@@ -188,6 +253,7 @@ class Navigator:
             self._warps.setdefault((warp.x, warp.y), []).append(warp)
         self._script_tiles = {(c.x, c.y) for c in state.coord_events if c.active}
         self._tile_cache: dict[tuple[int, int], tuple] = {}
+        self._facts_cache: dict[tuple[int, int], _TileFacts] = {}
 
     # -- static per-tile facts (cached) ---------------------------------------------------------
 
@@ -201,6 +267,28 @@ class Navigator:
             cached = (outside, st.collision(x, y), st.elevation(x, y), behavior_info(beh))
             self._tile_cache[(x, y)] = cached
         return cached
+
+    def _facts(self, x: int, y: int) -> _TileFacts:
+        facts = self._facts_cache.get((x, y))
+        if facts is None:
+            outside, collision, elevation, info = self._tile(x, y)
+            facts = self._facts_cache[(x, y)] = _TileFacts(
+                outside=outside,
+                collision=collision,
+                elevation=elevation,
+                info=info,
+                risk=int(self.encounter_risk_at(x, y)),
+                water=info.surfable or info.waterfall,
+                swims=info.surfable and not info.waterfall,
+                forced=info.forced is not None
+                or info.ice
+                or info.kind in ("slide", "spin", "conveyor"),
+                connection=self._connection_of(x, y),
+                script=(x, y) in self._script_tiles,
+                warps=tuple(self._warps.get((x, y), ())),
+                blocked=(x, y) in self._blockers,
+            )
+        return facts
 
     def encounter_at(self, x: int, y: int) -> bool:
         """Whether the ROM marks this tile for a land or water encounter roll."""
@@ -220,7 +308,7 @@ class Navigator:
                 if obj.role in OBSTACLE_ROLES:
                     category = "obstacle"
                 elif is_mobile(obj):
-                    category = "wanderer"
+                    category = "wanderer" if tile == (obj.x, obj.y) else "leaving"
                 else:
                     category = "npc"
                 elevation = obj.live.elevation if obj.live is not None else obj.elevation
@@ -237,6 +325,9 @@ class Navigator:
             if category == "npc" and not self.constraints.statics:
                 continue
             if category == "wanderer" and not self.constraints.wanderers:
+                continue
+            if category == "leaving" and not (
+                    self.constraints.leaving and self.constraints.wanderers):
                 continue
             return category
         return None
@@ -259,14 +350,27 @@ class Navigator:
 
     def step(self, node: Node, d: Facing) -> tuple[Node, Move] | None:
         """The move from ``node`` in direction ``d``, or ``None`` if the player cannot make it."""
+        return self._step(node, d, 0, None)
+
+    def _step(
+        self, node: Node, d: Facing, spent: int, best: dict[Node, int] | None
+    ) -> tuple[Node, Move] | None:
+        """:meth:`step`; with ``best`` a plain walk that cannot improve on it is dropped early.
+
+        The search and every single-step caller share these rules. ``spent`` is the cost of
+        reaching ``node``; the early drop only saves building a :class:`Move` the search would
+        throw away.
+        """
         x, y, e = node
-        if surf_nav.is_swimmer(self, node):  # the surf rules (actions/field/surf/nav.py)
+        here = self._facts(x, y)
+        if here.swims and e != LAND_ELEVATION:  # the surf rules (actions/field/surf/nav.py)
             return surf_nav.surf_step(self, node, d)
         vx, vy = VECTOR[d]
         nx, ny = x + vx, y + vy
-        outside, collision, map_elev, info = self._tile(nx, ny)
-        if outside:
+        there = self._facts(nx, ny)
+        if there.outside:
             return None
+        info = there.info
         if (
             self.constraints.water
             and info.surfable
@@ -275,14 +379,20 @@ class Navigator:
             return mounted  # relaxation only: "Surf would unlock this" (never an executable move)
         if info.ledge == d:
             return self._ledge(node, d, (nx, ny))
-        if d == "N" and info.kind == "door" and self.warp_at(nx, ny, e) is not None:
+        warp = None
+        for candidate in there.warps:
+            if candidate.elevation in (0, e):
+                warp = candidate
+                break
+        if d == "N" and info.kind == "door" and warp is not None:
             return None  # TryDoorWarp: the press warps, it never walks onto the door tile
-        if _walk_into_signpost(self.state, (nx, ny), d):
+        if info.kind == "sign" and _walk_into_signpost(self.state, (nx, ny), d):
             return None  # TrySetUpWalkIntoSignpostScript runs before a north/south walk
-        if collision:
+        if there.collision:
             return None
-        if self._edge_blocked(x, y, nx, ny, d):
+        if d in here.info.blocked_sides or OPPOSITE[d] in info.blocked_sides:
             return None
+        map_elev = there.elevation
         # IsElevationMismatchAt (src/event_object_movement.c:8346-8351) returns FALSE when
         # the mover's currentElevation is 0, and 15 is the wildcard/elevator level: neither
         # has an elevation mismatch. Elevation-0 tiles (rock stairs, cave floors, bridges)
@@ -290,69 +400,85 @@ class Navigator:
         # step onto any elevation.
         if e not in (0, 15) and map_elev not in (0, 15) and map_elev != e:
             return None
-        category = self.blocker_category(nx, ny, e)
-        if category is not None:
+        if there.blocked and self.blocker_category(nx, ny, e) is not None:
             return None
-        if not self.constraints.water and (info.surfable or info.waterfall):
+        if there.water and not self.constraints.water:
             return None
-        forced = info.forced is not None or info.ice or info.kind in ("slide", "spin", "conveyor")
-        if forced and not self.constraints.forced:
+        if there.forced:
+            return self._forced_step(node, d, info) if self.constraints.forced else None
+        nxt = (nx, ny, e if map_elev == 15 else map_elev)
+        cost = 1 + ENCOUNTER_COST * there.risk + (SCRIPT_TILE_COST if there.script else 0)
+        beyond = nx, ny + K.VECTOR[d][1]
+        if self._facts(*beyond).info.kind == "sign" and _walk_into_signpost(
+            self.state, beyond, d
+        ):
+            cost += SIGN_COST  # a step north or south that ends before a sign opens it by itself
+        if best is not None and spent + cost >= best.get(nxt, _UNREACHED):
             return None
-        ne = e if map_elev == 15 else map_elev
-        warp = self.warp_at(nx, ny, e)
-        traversal = None
-        run: tuple[tuple[int, int], ...] = ((nx, ny),)
-        destination = (nx, ny)
-        if forced:
-            traversal = traverse_forced(self.state, d, from_xy=(x, y))
-            if traversal is None or traversal.loop:
-                return None
-            # A forced run does not pass through what blocks it. ``traverse_forced`` only knows
-            # live objects, so a static blocker (item ball, standing NPC) or a warp tile inside the
-            # run would otherwise be slid over: the plan would stall on the first slide. Stop the
-            # run at the first such tile, as the game does, and refuse a run that never leaves its
-            # own start tile (that is not progress).
-            #
-            # The landing and every executed-path field (tiles, cost, encounter risk, grass) come
-            # from this one prefix. Reading the untruncated run next to a truncated landing paid
-            # for steps the player never takes and described a path the run does not follow.
-            stop = next(
-                (
-                    index
-                    for index, tile in enumerate(traversal.tiles)
-                    if self.warp_at(*tile, e) is not None
-                    or self._static_blocker_at(tile, e)
-                ),
-                len(traversal.tiles),
-            )
-            run = traversal.tiles[:stop]
-            if not run:
-                return None
-            destination = run[-1]
-            map_elev = self.state.elevation(*destination)
-            ne = e if map_elev == 15 else map_elev
-            warp = self.warp_at(*destination, e)
+        return nxt, Move(
+            direction=d,
+            src=(x, y),
+            dst=(nx, ny),
+            kind="walk",
+            cost=cost,
+            grass=info.tall_grass,
+            encounter_tiles=there.risk,
+            script=there.script,
+            connection=there.connection,
+            warp_index=warp.index if warp is not None else None,
+            behavior_name=info.name,
+        )
+
+    def _forced_step(self, node: Node, d: Facing, info: BehaviorInfo) -> tuple[Node, Move] | None:
+        """A step onto ice, a slide, a spinner or a conveyor: one move to where the ride ends."""
+        x, y, e = node
+        traversal = traverse_forced(self.state, d, from_xy=(x, y))
+        if traversal is None or traversal.loop:
+            return None
+        # A forced run does not pass through what blocks it. ``traverse_forced`` only knows live
+        # objects, so a static blocker (item ball, standing NPC) or a warp tile inside the run would
+        # otherwise be slid over: the plan would stall on the first slide. Stop the run at the first
+        # such tile, as the game does, and refuse a run that never leaves its own start tile (that
+        # is not progress).
+        #
+        # The landing and every executed-path field (tiles, cost, encounter risk, grass) come from
+        # this one prefix. Reading the untruncated run next to a truncated landing paid for steps
+        # the player never takes and described a path the run does not follow.
+        stop = next(
+            (
+                index
+                for index, tile in enumerate(traversal.tiles)
+                if self.warp_at(*tile, e) is not None or self._static_blocker_at(tile, e)
+            ),
+            len(traversal.tiles),
+        )
+        run = traversal.tiles[:stop]
+        if not run:
+            return None
+        destination = run[-1]
+        map_elev = self.state.elevation(*destination)
+        warp = self.warp_at(*destination, e)
         encounter_tiles = sum(self.encounter_risk_at(*tile) for tile in run)
+        script = destination in self._script_tiles
         move = Move(
             direction=d,
             src=(x, y),
             dst=destination,
-            kind="forced" if forced else "walk",
-            cost=1
-            + (len(run) - 1)
+            kind="forced",
+            cost=len(run)
             + ENCOUNTER_COST * encounter_tiles
-            + (SCRIPT_TILE_COST if destination in self._script_tiles else 0),
+            + (SCRIPT_TILE_COST if script else 0),
             grass=info.tall_grass
             or any(self._tile(*tile)[3].tall_grass for tile in run),
             encounter_tiles=encounter_tiles,
-            script=destination in self._script_tiles,
+            script=script,
             connection=self._connection_of(*destination),
             warp_index=warp.index if warp is not None else None,
             behavior_name=info.name,
-            forced_tiles=run if forced else (),
-            forced_landing=destination if forced else None,
+            forced_tiles=run,
+            forced_landing=destination,
         )
-        return (destination[0], destination[1], ne), move
+        return (destination[0], destination[1], e if map_elev == 15 else map_elev), move
 
     def _ledge(self, node: Node, d: Facing, over: tuple[int, int]) -> tuple[Node, Move] | None:
         x, y, e = node
@@ -412,7 +538,15 @@ class Navigator:
 
     def search(self, *, limit: int = 20000, ordinary_land: bool = False) -> Search:
         """Dijkstra from the player. Terminal nodes (a warp tile, a connection ring tile) are
-        recorded with their cost but not expanded."""
+        recorded with their cost but not expanded. The result is shared: treat it as read-only."""
+        key = (self.state.digest, self.constraints, limit, ordinary_land)
+        found = SEARCH_CACHE.get(key)
+        if found is None:
+            found = self._search(limit, ordinary_land)
+            SEARCH_CACHE.put(key, found)
+        return found
+
+    def _search(self, limit: int, ordinary_land: bool) -> Search:
         start = self.start_node()
         result = Search(start=start)
         result.cost[start] = 0
@@ -428,14 +562,14 @@ class Navigator:
             if node in result.terminal:
                 continue
             for d in DIRECTIONS:
-                stepped = self.step(node, d)
+                stepped = self._step(node, d, cost, result.cost)
                 if stepped is None:
                     continue
                 nxt, move = stepped
                 if ordinary_land and not self.ordinary_land_move(move):
                     continue
                 new_cost = cost + move.cost
-                if new_cost < result.cost.get(nxt, 1 << 30):
+                if new_cost < result.cost.get(nxt, _UNREACHED):
                     result.cost[nxt] = new_cost
                     result.parent[nxt] = (node, move)
                     if move.warp_index is not None or move.connection is not None:

@@ -6,7 +6,6 @@ Configuration is declarative environment data; see docs/live-supervisor.md.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import math
 import os
@@ -23,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from pokegent.events import EventType, read_events
+from pokegent.fsutil import lock_file
 from pokegent.live import payload, read_json, successor_state, verdict
 
 
@@ -549,7 +549,7 @@ class Supervisor:
         """Write the incident only while holding the lifecycle lock (skipped if held elsewhere)."""
         with suppress(ValueError, OSError), (self.home / "live.lock").open("a") as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_file(lock, blocking=False)
             except BlockingIOError:
                 return
             self.incident(reason, exit_code)
@@ -572,7 +572,7 @@ class Supervisor:
         # Do not unlink this file: replacing it would allow two independent flock inodes.
         with (self.home / "live.lock").open("a") as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_file(lock, blocking=False)
             except BlockingIOError as exc:
                 raise ValueError("live lifecycle lock is held") from exc
             if self.stop_requested():

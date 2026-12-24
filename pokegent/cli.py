@@ -13,6 +13,9 @@ Usage:
                       [--on-objective-done pause|hold|continue]
                       [--viewer-port 19700-19799 [--realtime|--no-realtime]
                        [--viewer-static DIR] [--viewer-public-only]]    (docs/addons.md)
+    pokegent play --rom ROM [--model M --base-url URL]   (set up, resume and play; docs/play.md)
+    pokegent mcp                                          (bridge as MCP tools for any harness)
+    pokegent agent guide|observe|act|objective|...        (the same tools for a plain shell)
     pokegent scenes [--all] [--markdown|--json]            (scene ownership / coverage table)
     pokegent objective show|validate|write|clear [--file objective.json]
     pokegent status [--live-home DIR]                     (agent bridge status)
@@ -562,6 +565,7 @@ def cmd_run(args):
             autoplay=args.autoplay,
             external_walk_step_limit=args.external_walk_step_limit,
             new_game=args.new_game,
+            checkpoint_every=args.checkpoint_every,
             state_fallback=not args.no_state_fallback,
             hybrid_escalate_below_confidence=args.hybrid_escalate_below_confidence,
             hybrid_override_window_s=args.hybrid_override_window_s,
@@ -667,7 +671,16 @@ def cmd_scenes(args):
     sys.exit(1 if report.conflicts else 0)
 
 
+def _speak_utf8():
+    """Windows gives a pipe or a file a code page without "♂": printing a name would end the run."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        change = getattr(stream, "reconfigure", None)
+        if change is not None:
+            change(errors="replace", **({} if stream.isatty() else {"encoding": "utf-8"}))
+
+
 def main(argv=None):
+    _speak_utf8()
     parser = argparse.ArgumentParser(
         prog="pokegent",
         description="Pokemon Agent — AI-powered Pokemon game controller",
@@ -727,6 +740,15 @@ def main(argv=None):
     doctor_p = sub.add_parser("doctor", help="Check static setup prerequisites (JSON)")
     doctor_p.add_argument("--rom", help="Explicit local ROM path; no implicit search")
 
+    from pokegent.agent.play import add_parser as add_play_parser
+
+    add_play_parser(sub)
+    from pokegent.agent.mcp import add_shell_parser
+
+    add_shell_parser(sub)
+    mcp_p = sub.add_parser("mcp", help="Serve the running game as MCP tools over stdio")
+    mcp_p.add_argument("--port", type=int, default=19760, help="agent bridge port")
+
     # --- run (offline router loop, M2.5) ---
     run_p = sub.add_parser(
         "run",
@@ -742,6 +764,10 @@ def main(argv=None):
     source = run_p.add_mutually_exclusive_group(required=True)
     source.add_argument("--state", help="savestate (*.state), read-only")
     source.add_argument("--new-game", action="store_true", help="cold boot and start a fresh game")
+    run_p.add_argument(
+        "--checkpoint-every", type=int, default=None, metavar="N",
+        help="write a verified savestate checkpoint every N iterations (0: off)",
+    )
     run_p.add_argument(
         "--no-state-fallback", action="store_true",
         help="refuse an invalid requested savestate without trying older checkpoints",
@@ -1031,6 +1057,19 @@ def main(argv=None):
         return run_doctor(args)
     elif args.command == "run":
         cmd_run(args)
+    elif args.command == "play":
+        from pokegent.agent.play import run as run_play
+
+        sys.exit(run_play(args))
+    elif args.command == "agent":
+        from pokegent.agent.mcp import shell
+
+        sys.exit(shell(args))
+    elif args.command == "mcp":
+        from pokegent.agent.client import Bridge
+        from pokegent.agent.mcp import serve
+
+        sys.exit(serve(Bridge(args.port)))
     elif args.command == "step":
         from pokegent.server import request
 

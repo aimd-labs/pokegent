@@ -19,6 +19,7 @@ def _frame(monkeypatch, kind, objective_kind):
     monkeypatch.setattr(b, "_ball_options", lambda *a: [])
     monkeypatch.setattr(b, "_escape_option", lambda v: _opt("escape") if kind == "wild" else None)
     monkeypatch.setattr(b, "_context", lambda v, extra=None: dict(extra or {}))
+    monkeypatch.setattr(b, "_fight_context", lambda *a: {})
     monkeypatch.setattr(b, "_fp", lambda *a, **k: "fp")
     monkeypatch.setattr(B, "foe_facts", lambda *a: {})
     party = tuple(
@@ -27,23 +28,19 @@ def _frame(monkeypatch, kind, objective_kind):
     )
     view = NS(kind=kind, opponent=NS(species=1, hp_percent=100), tables=None, party=party)
     kw = {"objective_kind": objective_kind, "objective_levels": ((None, None, 20),)}
-    ctx = BuildContext(scene=NS(scene_id="s"), snapshot=NS(pokedex=None), objective=None, **kw)
+    snapshot = NS(pokedex=None, party=())
+    ctx = BuildContext(scene=NS(scene_id="s"), snapshot=snapshot, objective=None, **kw)
     return b._action(ctx, view, "p")
 
 
-def test_train_wild_frame_reports_training_and_escape_cancels_it(monkeypatch):
+def test_train_wild_frame_keeps_every_option_and_names_no_ids(monkeypatch):
     draft = _frame(monkeypatch, "wild", "train")
-    fact = draft.context["training_in_battle"]
-    assert fact["lowest_party_level"] == 12
-    assert fact["target_levels"] == [{"personality": None, "slot": None, "level": 20}]
-    escape = draft.options[-1]
     assert [o.id for o in draft.options] == ["move:0", "switch:1", "escape"]
-    assert escape.facts["cancels_training"] is True
-    assert escape.description.endswith("; escaping gives no experience toward the train objective")
+    assert "training_goal" in draft.context
+    assert "personality" not in str(draft.context)
 
 
 @pytest.mark.parametrize(("kind", "obj"), [("wild", None), ("wild", "heal"), ("trainer", "train")])
 def test_no_training_fact_otherwise(monkeypatch, kind, obj):
     draft = _frame(monkeypatch, kind, obj)
-    assert "training_in_battle" not in draft.context
-    assert all("cancels_training" not in o.facts for o in draft.options)
+    assert "training_goal" not in draft.context

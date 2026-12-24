@@ -66,7 +66,7 @@ def shop(revision=1, *, quantity=2, item=1, map_name=MAP):
         "objective_id": f"shop{revision}",
         "revision": revision,
         "kind": "shop",
-        "target": {"map": map_name, "item": item, "quantity": quantity},
+        "target": {"map": map_name, "item": item, "until": quantity},
     }
 
 

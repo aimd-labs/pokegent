@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pokegent.actions._exec.models import Advance, ExecutionKind, Tap, WaitUntil
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext
+from pokegent.actions.menu.amount import dial
 from pokegent.actions.menu.shop import evidence as E
 from pokegent.actions.menu.shop import refs as R
 from pokegent.actions.menu.shop import symbols as S
@@ -102,10 +103,7 @@ def _move_cursor(ctx: StepContext, target: int):
 
 
 def _main_cursor(ctx: StepContext):
-    try:
-        yield from _move_cursor(ctx, int(ctx.args["target"]))
-    except CursorMismatch:
-        yield _tap("b")
+    yield from _move_cursor(ctx, int(ctx.args["target"]))
 
 
 def _prompt_cursor(ctx: StepContext):
@@ -164,41 +162,38 @@ def _prompt_cursor(ctx: StepContext):
 
 def _list_item(ctx: StepContext):
     target = int(ctx.args["item_index"])
-    try:
-        current = _list_index(ctx.snapshot)
-        if current is None:
-            raise CursorMismatch("shop list cursor is unreadable")
+    current = _list_index(ctx.snapshot)
+    if current is None:
+        raise CursorMismatch("shop list cursor is unreadable")
+    unchanged = 0
+    while current != target:
+        button = "down" if current < target else "up"
+        expected = current + (1 if current < target else -1)
+        obs = yield _tap(button)
+        seen = _list_index(obs.snapshot)
+        if seen == current:
+            # FireRed can still be consuming the previous list input when the next
+            # tap arrives.  An unchanged RAM cursor is not a mismatch; retry the
+            # same bounded input rather than cancelling the item selection.
+            unchanged += 1
+            if unchanged > 4:
+                raise CursorMismatch(
+                    f"shop list cursor did not move from {current} after retries"
+                )
+            continue
+        if seen != expected:
+            raise CursorMismatch(f"shop list index read {seen}, expected {expected}")
+        current = seen
         unchanged = 0
-        while current != target:
-            button = "down" if current < target else "up"
-            expected = current + (1 if current < target else -1)
-            obs = yield _tap(button)
-            seen = _list_index(obs.snapshot)
-            if seen == current:
-                # FireRed can still be consuming the previous list input when the next
-                # tap arrives.  An unchanged RAM cursor is not a mismatch; retry the
-                # same bounded input rather than cancelling the item selection.
-                unchanged += 1
-                if unchanged > 4:
-                    raise CursorMismatch(
-                        f"shop list cursor did not move from {current} after retries"
-                    )
-                continue
-            if seen != expected:
-                raise CursorMismatch(f"shop list index read {seen}, expected {expected}")
-            current = seen
-            unchanged = 0
-        yield _tap("a")
-        yield WaitUntil(
-            lambda observation: (
-                (result := E.classify(observation.snapshot)) is not None
-                and result.scene_id == R.BUY_QUANTITY
-            ),
-            max_frames=180,
-            failure_reason="shop item selection did not reach the quantity prompt",
-        )
-    except CursorMismatch:
-        yield _tap("b")
+    yield _tap("a")
+    yield WaitUntil(
+        lambda observation: (
+            (result := E.classify(observation.snapshot)) is not None
+            and result.scene_id == R.BUY_QUANTITY
+        ),
+        max_frames=180,
+        failure_reason="shop item selection did not reach the quantity prompt",
+    )
 
 
 def _back(ctx: StepContext):
@@ -272,60 +267,39 @@ def _sell_failure_cleanup(actor, perceiver, _ctx: StepContext) -> None:
 
 
 def _quantity(ctx: StepContext):
-    target = int(ctx.args["target_quantity"])
-    current = E.quantity(ctx.snapshot)
-    if current is None:
-        yield _tap("b")
-        return
-    try:
-        while current != target:
-            button = "up" if current < target else "down"
-            expected = current + (1 if current < target else -1)
-            obs = yield _tap(button)
-            seen = E.quantity(obs.snapshot)
-            if seen != expected:
-                raise CursorMismatch(f"shop quantity read {seen}, expected {expected}")
-            current = seen
-        yield _tap("a")
-        yield WaitUntil(
-            lambda observation: (
-                (result := E.classify(observation.snapshot)) is not None
-                and result.scene_id in {R.BUY_CONFIRM, R.SELL_CONFIRM, R.BUY_DONE, R.SELL_DONE}
-            ),
-            max_frames=180,
-            failure_reason="shop quantity selection did not advance",
-        )
-    except CursorMismatch:
-        yield _tap("b")
+    snapshot = yield from dial(ctx.snapshot, E.quantity, int(ctx.args["target_quantity"]), _press)
+    yield from _press(snapshot, "a")
+    yield WaitUntil(
+        lambda observation: (
+            (result := E.classify(observation.snapshot)) is not None
+            and result.scene_id in {R.BUY_CONFIRM, R.SELL_CONFIRM, R.BUY_DONE, R.SELL_DONE}
+        ),
+        max_frames=240,
+        failure_reason="shop quantity selection did not advance",
+    )
 
 
 def _confirm(ctx: StepContext):
-    try:
-        yield from _move_cursor(ctx, 0)
-        observation = yield WaitUntil(
-            lambda current: (
-                E.task_active(current.snapshot, S.PURCHASE_DONE_TASK)
-                or E.task_active(current.snapshot, S.BUY_TASK)
-            ),
-            max_frames=360,
-            failure_reason="shop purchase result did not become input-ready",
+    yield from _move_cursor(ctx, 0)
+    observation = yield WaitUntil(
+        lambda current: (
+            E.task_active(current.snapshot, S.PURCHASE_DONE_TASK)
+            or E.task_active(current.snapshot, S.BUY_TASK)
+        ),
+        max_frames=360,
+        failure_reason="shop purchase result did not become input-ready",
+    )
+    if E.task_active(observation.snapshot, S.PURCHASE_DONE_TASK):
+        yield _tap("a")
+        yield WaitUntil(
+            lambda current: E.task_active(current.snapshot, S.BUY_TASK),
+            max_frames=120,
+            failure_reason="shop list did not regain input ownership",
         )
-        if E.task_active(observation.snapshot, S.PURCHASE_DONE_TASK):
-            yield _tap("a")
-            yield WaitUntil(
-                lambda current: E.task_active(current.snapshot, S.BUY_TASK),
-                max_frames=120,
-                failure_reason="shop list did not regain input ownership",
-            )
-    except CursorMismatch:
-        yield _tap("b")
 
 
 def _confirm_no(ctx: StepContext):
-    try:
-        yield from _move_cursor(ctx, 1)
-    except CursorMismatch:
-        yield _tap("b")
+    yield from _move_cursor(ctx, 1)
 
 
 def _done_continue(ctx: StepContext):
@@ -488,32 +462,6 @@ def _sell_item(ctx: StepContext):
         if seen != expected:
             raise CursorMismatch(f"sell bag cursor read {seen}, expected {expected}")
     raise CursorMismatch(f"sell item index {target} is not reachable")
-
-
-def _sell_quantity(ctx: StepContext):
-    target = int(ctx.args["target_quantity"])
-    current = E.quantity(ctx.snapshot)
-    snapshot = ctx.snapshot
-    if current is None:
-        raise CursorMismatch("sell quantity is unreadable")
-    while current != target:
-        button = "up" if current < target else "down"
-        expected = current + (1 if button == "up" else -1)
-        observation = yield from _press(snapshot, button)
-        snapshot = observation.snapshot
-        seen = E.quantity(snapshot)
-        if seen != expected:
-            raise CursorMismatch(f"sell quantity read {seen}, expected {expected}")
-        current = seen
-    yield from _press(snapshot, "a")
-    yield WaitUntil(
-        lambda observation: (
-            (result := E.classify(observation.snapshot)) is not None
-            and result.scene_id == R.SELL_CONFIRM
-        ),
-        max_frames=240,
-        failure_reason="sell quantity selection did not reach confirmation",
-    )
 
 
 def _confirm_settled(observation) -> bool:
@@ -764,7 +712,7 @@ def executor_specs() -> tuple[ExecutorSpec, ...]:
         ExecutorSpec(
             R.REF_SELL_QUANTITY,
             ExecutionKind.MACRO,
-            _sell_quantity,
+            _quantity,
             args={
                 "item_ref": Arg(int, min=1, max=374),
                 "target_quantity": Arg(int, min=1, max=99),

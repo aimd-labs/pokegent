@@ -11,6 +11,7 @@ from pokegent.actions.menu.dialog.evidence import (
 )
 from pokegent.actions.menu.start_party import refs as R
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
+from pokegent.games.gen3.firered.reader.screen_text import PARTY_YES_NO_TASKS
 from pokegent.state.scenes import PriorityClass, SceneResult
 
 #: ``gPartyMenu.action`` values that mean an item/held-item transfer owns the screen. Such a list
@@ -104,11 +105,42 @@ def give_message_waiting(snapshot: Any, task_names: frozenset[str]) -> bool:
     )
 
 
+#: Task_HandleWhichMoveInput: "Restore which move?" / "Raise the PP of which move?"
+WHICH_MOVE_TASK = 0x081256C0
+#: The tasks of src/party_menu.c that read a yes/no answer (swap the held items, mail, cancel),
+#: beside those the dialog family owns. The window alone stays allocated after the answer.
+YES_NO_TASKS = PARTY_YES_NO_TASKS
+
+
+def item_animation(ui: Any) -> str | None:
+    """The picture an item used from the party plays; at the end it waits for A."""
+    states = [task.item_use_anim.state for task in ui.tasks.active if task.item_use_anim]
+    return ("ack_message" if 12 in states else "load_party") if states else None
+
+
+def asked(ui: Any) -> str | None:
+    """What the party screen waits for beside its lists: a move, a yes/no, or A on a message."""
+    text, menu = ui.text, ui.menu.menu
+    if text.valid and any(p.waiting_for_button for p in text.printers):
+        return "ack_message"
+    if text.valid and text.printers or menu is None or not menu.window_in_use:
+        return None
+    if not menu.consistent or menu.min_cursor_pos != 0:
+        return None
+    owners = {task.func.ptr & ~1 for task in ui.tasks.active}
+    if WHICH_MOVE_TASK in owners:
+        return "choose_move"
+    return "yes_no" if menu.max_cursor_pos == 1 and owners.intersection(YES_NO_TASKS) else None
+
+
 class StartPartyDetector:
     name = "start_party"
     priority = PriorityClass.MENU
     specificity = 40
     claimed_scenes = R.CLAIMED_SCENES
+
+    def __init__(self, open_mode: bool = False) -> None:
+        self.open = open_mode  # name every question instead of taking it for a busy screen
 
     def detect(self, snapshot: StateSnapshot) -> SceneResult | None:
         ui = snapshot.ui
@@ -133,6 +165,13 @@ class StartPartyDetector:
             )
 
         party = ui.menu.party
+        if self.open and (phase := item_animation(ui)):
+            return SceneResult(
+                scene_id=R.PARTY_LIST,
+                confidence=0.9,
+                busy=phase == "load_party",
+                evidence={"phase": phase, "party_action": "item_animation"},
+            )
         if party is None or party.active_hint is not True:
             return None
         scripted_choose = scripted_choose_menu(party, getattr(snapshot, "party", ()))
@@ -159,6 +198,10 @@ class StartPartyDetector:
             phase = "choose_action"
         elif building:
             scene, phase = R.PARTY_ACTION, "build_action_menu"
+        elif self.open and not choose:
+            scene, phase = R.PARTY_LIST, asked(ui) or "load_party"
+            if phase == "load_party" and _idle_resume_list(ui, party, task_names):
+                phase = "close_only"
         elif give_message_waiting(snapshot, task_names):
             scene, phase = R.PARTY_LIST, "ack_message"
         elif choose:
@@ -185,5 +228,5 @@ class StartPartyDetector:
         )
 
 
-def build_detectors() -> tuple[StartPartyDetector, ...]:
-    return (StartPartyDetector(),)
+def build_detectors(open_mode: bool = False) -> tuple[StartPartyDetector, ...]:
+    return (StartPartyDetector(open_mode),)

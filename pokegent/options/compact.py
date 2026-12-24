@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from pokegent.options.models import DecisionFrame, Legality, Option
+from pokegent.options.models import DecisionFrame, Legality, Option, states_chance
 
 COMPACT_SCHEMA = "frame/compact/1"
 
@@ -34,7 +34,6 @@ LEGEND: tuple[tuple[str, str], ...] = (
     ("visited", "already visited, read or talked to"),
     ("uncertain", "outcome depends on hidden state"),
     ("ko", "likely knocks the foe out"),
-    ("no_damage", "does no damage"),
 )
 FLAG_ORDER: tuple[str, ...] = tuple(token for token, _ in LEGEND)
 
@@ -100,10 +99,8 @@ def flags(option: Option) -> list[str]:
             or facts.get("talked_before") is True
             or facts.get("no_new_information") is True
         ),
-        "uncertain": option.legality is Legality.CONDITIONAL,
+        "uncertain": option.legality is Legality.CONDITIONAL and not states_chance(option),
         "ko": is_move and facts.get("can_ko") in {"yes", "likely"},
-        "no_damage": is_move
-        and (facts.get("category") == "status" or facts.get("no_damage") is True),
     }
     return [token for token in FLAG_ORDER if present[token]]
 

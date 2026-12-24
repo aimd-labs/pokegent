@@ -82,6 +82,10 @@ class MainEvidence(_Section):
     naming_screen_page: int | None = None
     naming_cursor_x: int | None = None
     naming_cursor_y: int | None = None
+    naming_text: str | None = None  # what is typed so far
+    naming_stored: str | None = None  # the string the screen was opened for, written on OK
+    naming_max_chars: int | None = None
+    naming_kind: int | None = None  # NAMING_SCREEN_*
 
 
 # -- gTasks -------------------------------------------------------------------------------------
@@ -255,6 +259,7 @@ class MenuEvidence(_Section):
     party: PartyMenuInfo | None = None
     bag: BagInfo | None = None
     summary_screen_open: bool | None = None  # sMonSummaryScreen pointer is set
+    summary_cursor: int | None = None  # row of its move list, while the screen is open
     quest_log_state: int | None = None  # 0 off, 1 recording, 2 playback, 3 last playback
 
 
@@ -418,54 +423,6 @@ class UiEvidence(_Frozen):
         }
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         return "sha256:" + hashlib.sha256(canonical.encode("ascii")).hexdigest()
-
-
-def stale_generic_window(ui: UiEvidence) -> bool:
-    """The generic sMenu window flag a closed menu left behind on an otherwise clean field.
-
-    The live-0973 wedge (#844): a peripheral flow (Safari START) closed its menu but
-    ``menu.menu.window_in_use`` stayed set, so every walk/press verb was withheld on a visibly
-    clean overworld until a checkpoint rollback.  The flag is only trusted while SOMETHING
-    corroborates a live window on that slot, and only *positive* absence proves staleness:
-
-    * no start-menu input task running (``task_active`` False; None is unknown and keeps the gate),
-    * no party or bag list drawing (``active_hint`` False),
-    * no multichoice or list menu drawing on the same window (``_live_menu_on_window``),
-    * no summary screen and no message box waiting for a button press,
-    * no live yes/no pair (a non-stale yes/no box keeps the gate whatever sMenu says),
-    * the field is otherwise input-ready (overworld callback, no script lock, no forced move), so
-      the window slot is the ONLY thing standing between the agent and a legal press.
-    """
-    menu = ui.menu
-    sm = menu.menu
-    if sm is None or not sm.window_in_use:
-        return False
-    if menu.start_menu is not None and menu.start_menu.task_active is not False:
-        return False
-    if menu.party is not None and menu.party.active_hint is not False:
-        return False
-    if menu.bag is not None and menu.bag.active_hint is not False:
-        return False
-    if _live_menu_on_window(ui, sm.window_id):
-        return False
-    if menu.summary_screen_open:
-        return False
-    if ui.text is not None and ui.text.waiting_for_button is not False:
-        return False
-    yn = menu.yes_no
-    if yn is not None and yn.window_in_use and not stale_yes_no_window(ui):
-        return False
-    if ui.main.callback2 is None or ui.main.callback2.name != "CB2_Overworld":
-        return False
-    if (
-        ui.script is None
-        or ui.script.running is not False
-        or ui.script.controls_locked is not False
-    ):
-        return False
-    if ui.field is None or ui.field.forced_movement is not False:
-        return False
-    return True
 
 
 def _live_menu_on_window(ui: UiEvidence, window_id: int) -> bool:

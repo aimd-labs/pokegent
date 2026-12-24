@@ -6,12 +6,14 @@ the OUTCOME the game shows, never at what the macro believed:
 * warp: the readable map is the destination (when known) and the player stands on, or next to, the
   destination map's own warp ``dest_warp`` (a door arrival lands on the warp tile and steps out);
 * edge: the readable map is the connected map;
-* interaction: a script, dialog or battle now has the screen;
+* interaction: a script, dialog or battle now has the screen, and it is not somebody else's;
 * tile: the player stands on the tile, same map;
 * facing: the avatar faces the direction.
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping
 
 from pokegent.actions._exec.registry import VerifierSpec, VerifyContext
 from pokegent.actions.field import builder as B
@@ -19,8 +21,10 @@ from pokegent.actions.field import cut_door, fishing, fly, thin_ice
 from pokegent.actions.field import evidence as E
 from pokegent.actions.field.boulder_options import PC_BOULDER
 from pokegent.actions.items import EffectClass, ItemCatalog
+from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info
 from pokegent.games.gen3.firered.maps.map_schema import MapState
 from pokegent.games.gen3.firered.reader.menu_decoders import decode_start_menu
+from pokegent.goals.tracker import person_in_script
 
 
 def _key(state: MapState) -> tuple[int, int]:
@@ -77,7 +81,30 @@ def edge_done(ctx: VerifyContext) -> bool:
     return _key(after) == (ctx.args["dest_group"], ctx.args["dest_number"])
 
 
+def _with_somebody_else(ctx: VerifyContext) -> bool:
+    """RAM shows that what began on the way to a person is not the talk with that person."""
+    target = ctx.option.facts.get("target")
+    state = ctx.after.map
+    if not isinstance(target, Mapping) or target.get("kind") != "npc" or state is None:
+        return False
+    person = state.object_by_local_id(target.get("local_id"))
+    player = state.player
+    if person is None or player is None:
+        return False
+    fights = person.role == "trainer"
+    if ctx.scene.scene_id == E.TRAINER_VISION and not fights:
+        return True
+    at = person.live if person.live is not None else person
+    away = abs(player.avatar_x - at.x) + abs(player.avatar_y - at.y)
+    if away > 2 and not (fights and ctx.scene.scene_id == E.TRAINER_VISION):
+        return True  # two tiles: across the counter of a shop
+    faced = person_in_script(ctx.after)
+    return faced is not None and faced[1] != person.local_id
+
+
 def interaction_started(ctx: VerifyContext) -> bool:
+    if _with_somebody_else(ctx):
+        return False
     scene = ctx.scene.scene_id
     if scene.startswith(("dialog.", "battle.", "system.")) or scene in (
         E.TRAINER_VISION,
@@ -165,10 +192,16 @@ def at_tile(ctx: VerifyContext) -> bool:
     after, before = ctx.after.map, ctx.before.map
     if after is None or after.player is None or before is None:
         return False
-    return _key(after) == _key(before) and (after.player.avatar_x, after.player.avatar_y) == (
-        ctx.args["x"],
-        ctx.args["y"],
-    )
+    at, wanted = (after.player.avatar_x, after.player.avatar_y), (ctx.args["x"], ctx.args["y"])
+    if _key(after) != _key(before):
+        return False
+    info = behavior_info(before.behavior(*wanted))
+    if info.forced is None and not info.ice:
+        return at == wanted
+    # The tile carries the player on: the ride is over once they stand still somewhere else.
+    start = before.player
+    return at != (start.avatar_x, start.avatar_y) and not (
+        after.player.moving or after.player.forced)
 
 
 def facing_failure_reason(ctx: VerifyContext) -> str | None:

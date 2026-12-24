@@ -1,16 +1,11 @@
-"""Short, stable rendering for battle item facts.
-
-The mechanics layer owns the numbers.  This adapter only orders the facts that are
-safe to show to the decider: effect, target numbers, remaining quantity, danger,
-and the turn cost.  Keeping this separate from the generic renderer prevents an
-item's internal ids and handler details from becoming prompt text.
-"""
+"""What using a battle item would do, as short text. The mechanics layer owns the numbers."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from pokegent.actions.battle.lines import STAT_NAMES
 from pokegent.options.render import register_fact_renderer, renderer_names
 
 
@@ -18,52 +13,36 @@ def _render(facts: Mapping[str, Any]) -> Sequence[str]:
     out: list[str] = []
     if facts.get("would_have_effect") is False:
         reason = facts.get("reason")
-        text = "would have no effect"
-        if isinstance(reason, str) and reason:
-            text += f" ({reason})"
-        out.append(text)
+        out.append("would have no effect" + (f" ({reason})" if reason else ""))
         if facts.get("turn_still_used") is True:
             out.append("the turn is still used")
-    else:
-        restored = facts.get("hp_restored")
-        after = facts.get("hp_after")
-        if isinstance(restored, int):
-            out.append(f"restores {restored} HP")
-        if isinstance(facts.get("target_hp"), int) and isinstance(facts.get("target_max_hp"), int):
-            hp = f"HP {facts['target_hp']}/{facts['target_max_hp']}"
-            if isinstance(after, int):
-                hp += f" -> {after}/{facts['target_max_hp']}"
-            out.append(hp)
-        current = facts.get("cures_current")
-        cures = facts.get("cures")
-        statuses = current if isinstance(current, (list, tuple)) and current else cures
-        if isinstance(statuses, (list, tuple)) and statuses:
-            out.append("heals " + ", ".join(str(x) for x in statuses))
+    elif facts.get("item_id") is not None or facts.get("kind"):
+        if isinstance(facts.get("hp_restored"), int):
+            before, most = facts.get("target_hp"), facts.get("target_max_hp")
+            out.append(f"restores {facts['hp_restored']} HP" if before is None else
+                       f"HP {before} -> {facts.get('hp_after')}/{most}")
+        cures = facts.get("cures_current") or facts.get("cures") or ()
+        if cures:
+            out.append("cures " + ", ".join(map(str, cures)))
         if facts.get("kind") == "revive":
-            out.append(
-                "revives to 50% HP" if facts.get("hp_restored") else "revives a fainted Pokemon"
-            )
-        wakes = facts.get("wakes")
-        if isinstance(wakes, (list, tuple)):
-            targets = [target for target in wakes if isinstance(target, str) and target]
-            if targets:
-                out.append(f"wakes up {' and '.join(targets)}")
-        # Move facts also carry stat_changes.  This renderer is for item options only;
-        # otherwise a foe-targeted move such as Tail Whip gets the false generic claim.
-        if facts.get("item_id") is not None and facts.get("stat_changes"):
-            out.append("raises a battle stat")
-    quantity = facts.get("quantity")
-    # Shop options also carry a quantity, but their price/total-cost facts are
-    # rendered by the shop family.  Do not let the battle item renderer leak
-    # ``N left`` into shop prompts when both families are registered.
-    if isinstance(quantity, int) and "price" not in facts:
-        out.append(f"{quantity} left")
-    danger = facts.get("foe_can_ko_after_heal")
-    if danger in (True, False, "yes", "no"):
-        answer = "yes" if danger is True or danger == "yes" else "no"
-        out.append(f"foe can still knock it out after the heal: {answer}")
-    if facts.get("uses_turn") is True:
-        out.append("uses your turn")
+            out.append("revives a fainted Pokemon")
+        if facts.get("wakes"):
+            out.append(f"wakes up {' and '.join(map(str, facts['wakes']))}")
+        if facts.get("restores_pp") is not None:
+            amount = "all" if facts["restores_pp"] == "full" else facts["restores_pp"]
+            scope = "every move" if facts.get("restores_pp_scope") == "all_moves" else "one move"
+            out.append(f"restores {amount} PP of {scope}")
+        out += [f"{STAT_NAMES.get(change['stat'], change['stat'])} {change['stages']:+d}"
+                for change in facts.get("stat_changes") or () if "chance_pct" not in change]
+        if facts.get("raises_crit_stage"):
+            out.append(f"critical-hit stage +{facts['raises_crit_stage']}")
+        if facts.get("protects_stats_turns"):
+            out.append(f"no stat can be lowered for {facts['protects_stats_turns']} turns")
+        if facts.get("kind") == "escape" and facts.get("would_have_effect") is True:
+            out.append("escapes from the wild battle for sure")
+    # Shop options also carry a quantity; the shop family renders those itself.
+    if isinstance(facts.get("quantity"), int) and "price" not in facts:
+        out.append(f"{facts['quantity']} left")
     return out
 
 

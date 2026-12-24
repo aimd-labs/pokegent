@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import struct
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from pokegent.actions.battle import state as S
@@ -36,11 +37,18 @@ from pokegent.games.gen3.firered.reader.memory_port import (
     MemoryPort,
     MemoryReadError,
 )
+from pokegent.games.gen3.firered.reader.mon import MonDecodeError, decode_party_mon
 from pokegent.games.gen3.firered.reader.reader import PartySource
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.games.gen3.firered.reader.ui_schemas import UiEvidence
-from pokegent.games.gen3.firered.rom.rom_data import RomProfile
-from pokegent.games.gen3.firered.rom.text import EOS, NEWLINE, WESTERN_CHARMAP
+from pokegent.games.gen3.firered.rom.dialog_text import text_buffer_address
+from pokegent.games.gen3.firered.rom.rom_data import ProfileError, RomProfile
+from pokegent.games.gen3.firered.rom.text import (
+    EOS,
+    NEWLINE,
+    WESTERN_CHARMAP,
+    decode_gen3_text,
+)
 from pokegent.games.gen3.firered.rom.trainer import (
     TRAINER_COUNT,
     TRAINER_ENTRY_SIZE,
@@ -50,10 +58,13 @@ from pokegent.games.gen3.firered.rom.trainer import (
 from pokegent.state.evidence import UiEvidenceReader
 
 _ROM_END = 0x0A00_0000
+_MESSAGE_SIZE = 300  # gDisplayedStringBattle
+_STRING_VAR4_SIZE = 1000  # evolution and item messages
 
 # Text control codes (include/characters / charmap.txt): argument byte counts after 0xFC.
 _FC_ARGS = {0x01: 1, 0x02: 1, 0x03: 1, 0x04: 3, 0x05: 1, 0x06: 1, 0x07: 0, 0x08: 1, 0x09: 0,
-            0x0A: 1, 0x0B: 2, 0x0C: 1, 0x0D: 1, 0x0E: 1, 0x0F: 0, 0x10: 2}  # fmt: skip
+            0x0A: 0, 0x0B: 2, 0x0C: 1, 0x0D: 1, 0x0E: 1, 0x0F: 0, 0x10: 2, 0x11: 1, 0x12: 1,
+            0x13: 1, 0x14: 1, 0x15: 0, 0x16: 0, 0x17: 0, 0x18: 0}  # fmt: skip
 
 
 def decode_battle_string(raw: bytes) -> str:
@@ -87,6 +98,52 @@ def decode_battle_string(raw: bytes) -> str:
     return "".join(out).strip()
 
 
+def message_pages(raw: bytes) -> list[tuple[int, str]]:
+    """``(end offset, words)`` per part of a message; a part ends where the game waits for A."""
+    pages, start, i = [], 0, 0
+    while i < len(raw) and raw[i] != EOS:
+        code, i = raw[i], i + 1
+        if code == 0xFC and i < len(raw):
+            i += 1 + _FC_ARGS.get(raw[i], 0)
+        elif code == 0xFD:
+            i += 1
+        elif code in (0xFA, 0xFB):
+            pages.append((i, raw[start : i - 1]))
+            start = i
+    pages.append((i, raw[start:i]))
+    return [(end, " ".join(decode_battle_string(part).split())) for end, part in pages]
+
+
+@dataclass(frozen=True)
+class DrawnText:
+    """The message a printer is drawing, split into its pages, and how far it is."""
+
+    pages: tuple[str, ...]
+    index: int
+    offset: int
+
+
+def drawn_text(port: MemoryPort, profile: RomProfile, ui: Any) -> DrawnText | None:
+    """What a text printer draws out of one of the two battle text buffers."""
+    battle = profile.symbols.get("gDisplayedStringBattle")
+    buffers = ((battle.address if battle else None, _MESSAGE_SIZE),
+               (text_buffer_address(profile), _STRING_VAR4_SIZE))
+    for printer in ui.text.printers if ui is not None and ui.valid else ():
+        for address, size in buffers:
+            if address is None or not address <= printer.current_char_ptr <= address + size:
+                continue
+            try:
+                pages = message_pages(port.read_range(address, size))
+            except MemoryReadError:
+                return None
+            offset = printer.current_char_ptr - address
+            # A printer that waits for A has already read past the end of its page.
+            done = offset - 1 if printer.waiting_for_button else offset
+            index = next((n for n, (end, _) in enumerate(pages) if done < end), len(pages) - 1)
+            return DrawnText(tuple(text for _, text in pages), index, offset)
+    return None
+
+
 class BattleReader:
     def __init__(self, port: MemoryPort, profile: RomProfile) -> None:
         self._port = port
@@ -106,6 +163,20 @@ class BattleReader:
         except (MemoryReadError, ValueError) as exc:
             errors.append(f"{what}: {exc}")
             return None
+
+    def _field_ordered_party(self, ui: UiEvidence, core: StateSnapshot | None) -> dict[int, int]:
+        """Personality by the party slot the battle engine uses. While the party screen is open the
+        game keeps the party itself sorted by who is in battle."""
+        if core is None or not core.usable:
+            return {}
+        slots = list(range(len(core.party)))
+        callback = ui.main.callback2.name if ui.main.callback2 is not None else None
+        if callback in ("CB2_InitPartyMenu", "CB2_UpdatePartyMenu"):
+            order = self._read([], "party order", self._addr("gBattlePartyCurrentOrder"), 3)
+            if order is None:
+                return {}
+            slots = [nibble for pair in order for nibble in (pair >> 4, pair & 0xF)]
+        return {slot: mon.personality for slot, mon in zip(slots, core.party, strict=False)}
 
     def _last_outcome(self) -> int:
         """``gBattleOutcome`` read out of battle: how the LAST battle ended (0 = unknown).
@@ -209,6 +280,7 @@ class BattleReader:
         safari_rock = safari_bait = safari_escape = safari_catch = 0
         run_tries = 0
         learn_move_party_id = 0
+        switch_slots = (6, 6, 6, 6)
         bs_ptr = struct.unpack_from("<I", tail, off("gBattleStruct", w0))[0]  # type: ignore[arg-type]
         if EWRAM_START <= bs_ptr and bs_ptr % 4 == 0 and bs_ptr + S.BS_READ_SIZE <= EWRAM_END:
             bs = self._read(errors, "gBattleStruct", bs_ptr, S.BS_READ_SIZE)
@@ -221,6 +293,8 @@ class BattleReader:
                 safari_catch = bs[S.BS_SAFARI_CATCH_FACTOR]
                 run_tries = bs[S.BS_RUN_TRIES]
                 learn_move_party_id = bs[S.BS_EXP_GETTER_MON_ID]
+                switch_slots = tuple(
+                    bs[S.BS_MON_TO_SWITCH_INTO : S.BS_MON_TO_SWITCH_INTO + S.MAX_BATTLERS])
 
         scripting = off("gBattleScripting", w0)  # type: ignore[arg-type]
         lvlup_state = tail[scripting + S.SCR_LVLUPBOX_STATE]
@@ -230,6 +304,7 @@ class BattleReader:
         move_to_learn = struct.unpack_from("<H", tail, off("gMoveToLearn", w0))[0]  # type: ignore[arg-type]
 
         absent_flags = absent[0]
+        party = self._field_ordered_party(ui, core)
         battlers: list[S.Battler] = []
         for b in range(count):
             fields = S.decode_battle_mon(mons[b * S.BM_SIZE : (b + 1) * S.BM_SIZE])
@@ -244,6 +319,7 @@ class BattleReader:
                     chosen_move=chosen_moves[b],
                     chosen_action=chosen_actions[b],
                     choiced_move=choiced[b],
+                    switching_to=party.get(switch_slots[b]) if not b & 1 else None,
                     **fields,
                 )
             )
@@ -268,12 +344,20 @@ class BattleReader:
 
         enemy_party = self._enemy_party(errors) if kind in ("trainer", "wild") else None
         opponent_trainer = self._opponent_trainer(errors) if kind == "trainer" else None
+        next_opponent = (
+            self._next_opponent(switch_slots[1])
+            if kind == "trainer" and count == 2 and not battlers[1].hp
+            else None
+        )
         safari_balls = None
         if kind == "safari":
             safari_raw = self._read(errors, "gNumSafariBalls", self._addr("gNumSafariBalls"), 1)
             safari_balls = safari_raw[0] if safari_raw else None
         message = decode_battle_string(msg_raw) if msg_raw else ""
-        lookups = self._lookups(battlers, core)
+        drawn = drawn_text(self._port, self._profile, ui)
+        shown = (drawn.pages[drawn.index] if drawn is not None
+                 else message_pages(msg_raw)[-1][1] if msg_raw else "")
+        lookups = self._lookups(battlers, core, move_to_learn, next_opponent)
 
         return S.BattleBlock(
             active=True,
@@ -293,6 +377,7 @@ class BattleReader:
             positions=tuple(ev.battler_positions[:count]),
             enemy_party=enemy_party,
             opponent_trainer=opponent_trainer,
+            next_opponent=next_opponent,
             weather=S.weather_names(weather),
             sides=sides,
             outcome=outcome,
@@ -309,6 +394,7 @@ class BattleReader:
             learn_move_party_id=learn_move_party_id,
             number_of_moves=n_moves[0] if n_moves else 0,
             message=message,
+            shown=shown,
             lookups=lookups,
             last_used_item=last_used_item,
             safari_rock_turns=safari_rock,
@@ -347,9 +433,18 @@ class BattleReader:
         except (MemoryReadError, ValueError):
             return None
 
-    def _lookups(self, battlers: list[S.Battler], core: StateSnapshot | None) -> S.BattleLookups:
+    def _lookups(
+        self,
+        battlers: list[S.Battler],
+        core: StateSnapshot | None,
+        move_to_learn: int,
+        next_opponent: S.NextOpponent | None,
+    ) -> S.BattleLookups:
         species = {b.species for b in battlers}
-        moves = {m.move_id for b in battlers if b.side == "player" for m in b.moves}
+        moves = {move_to_learn, *(m.move_id for b in battlers for m in b.moves)}
+        if next_opponent is not None:
+            species.add(next_opponent.species)
+            moves.update(next_opponent.moves)
         abilities = {b.ability for b in battlers if b.side == "player"}
         items = {b.item for b in battlers if b.side == "player"}
         if core is not None and core.usable:
@@ -367,6 +462,22 @@ class BattleReader:
             items=items,
         )
 
+    def _next_opponent(self, slot: int) -> S.NextOpponent | None:
+        address = self._addr("gEnemyParty")
+        if address is None or not 0 <= slot < 6:
+            return None
+        try:
+            mon = decode_party_mon(self._port.read_range(address + slot * 100, 100), slot)
+        except (MemoryReadError, MonDecodeError, ValueError):
+            return None
+        if not mon.hp:
+            return None
+        return S.NextOpponent(
+            species=mon.species, level=mon.level, hp=mon.hp, max_hp=mon.max_hp,
+            status1=mon.status, item=mon.held_item,
+            moves=tuple(m.move_id for m in mon.moves if m.move_id),
+        )
+
     def _enemy_party(self, errors: list[str]) -> S.EnemyPartyInfo | None:
         raw = self._read(errors, "gEnemyParty", self._addr("gEnemyParty"), 600)
         if raw is None:
@@ -381,6 +492,16 @@ class BattleReader:
             if struct.unpack_from("<H", mon, 0x56)[0] > 0:
                 alive += 1
         return S.EnemyPartyInfo(size=size, alive=alive)
+
+    def _rival_name(self) -> str:
+        """The name the player gave the rival (SaveBlock1)."""
+        try:
+            field = self._profile.field("SaveBlock1", "rivalName")
+            save = self._port.read_range(self._profile.symbol("gSaveBlock1Ptr").address, 4)
+            start = int.from_bytes(save, "little") + field.offset
+            return decode_gen3_text(self._port.read_range(start, field.size))
+        except (MemoryReadError, ProfileError, ValueError):
+            return ""
 
     def _opponent_trainer(self, errors: list[str]) -> S.OpponentTrainer:
         raw_id = self._read(
@@ -407,7 +528,8 @@ class BattleReader:
                 trainer_id, row, class_rows
             )
             return S.OpponentTrainer(
-                trainer_id=decoded_id, class_name=class_name, name=name or "unknown"
+                trainer_id=decoded_id, class_name=class_name,
+                name=name or self._rival_name() or "unknown",
             )
         except (MemoryReadError, TrainerRomError, ValueError):
             return S.OpponentTrainer(trainer_id=trainer_id)

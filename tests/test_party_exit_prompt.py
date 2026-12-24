@@ -38,7 +38,8 @@ def test_party_exit_is_ready_modal_and_builds_both_answers_without_text():
     verdict = E.classify(snap)
     assert verdict.scene_id == E.YES_NO and not verdict.busy
     assert StartPartyDetector().detect(snap) is None
-    ctx = NS(snapshot=snap, scene=NS(scene_id=E.YES_NO), goal_id=None, objective_kind=None)
+    ctx = NS(snapshot=snap, scene=NS(scene_id=E.YES_NO), goal_id=None,
+             objective_kind=None, open=False)
     draft = DialogBuilder().build(ctx)
     assert [o.id for o in draft.options] == ["yes", "no"]
     assert all(o.legality.chooseable and o.source_task == E.PARTY_EXIT_TASK
@@ -121,7 +122,7 @@ def test_resumed_party_learning_prompt_exposes_only_safe_escape(task, safe_answe
     verdict = E.classify(snap)
     assert verdict is not None and verdict.scene_id == E.YES_NO and not verdict.busy
     assert StartPartyDetector().detect(snap) is None
-    draft = DialogBuilder().build(NS(snapshot=snap, scene=NS(scene_id=E.YES_NO),
+    draft = DialogBuilder().build(NS(open=False, snapshot=snap, scene=NS(scene_id=E.YES_NO),
                                     goal_id=None, objective_kind=None))
     assert [o.id for o in draft.options if o.legality.chooseable] == [safe_answer]
     assert all(o.source_task == task for o in draft.options)
@@ -174,7 +175,7 @@ def test_consecutive_learning_prompts_have_distinct_fingerprints_and_verify_owne
     after = snapshot()
     after.ui.tasks.active[0].func.name = "Task_HandleStopLearningMoveYesNoInput"
     def build(snap):
-        return DialogBuilder().build(NS(snapshot=snap, scene=NS(scene_id=E.YES_NO),
+        return DialogBuilder().build(NS(open=False, snapshot=snap, scene=NS(scene_id=E.YES_NO),
                                         goal_id=None, objective_kind=None))
     first, second = build(before), build(after)
     assert first.state_fingerprint != second.state_fingerprint
@@ -226,7 +227,7 @@ def test_party_learning_recovery_reaches_owned_final_acknowledgement():
         verdict = E.classify(snap)
         scene = SceneResult(scene_id=verdict.scene_id, confidence=verdict.confidence,
                             evidence=verdict.evidence)
-        drafts.append(DialogBuilder().build(NS(snapshot=snap, scene=scene,
+        drafts.append(DialogBuilder().build(NS(open=False, snapshot=snap, scene=scene,
                                                goal_id=None, objective_kind=None)))
     snap = party_close_message()
     verdict = E.classify(snap)
@@ -234,7 +235,7 @@ def test_party_learning_recovery_reaches_owned_final_acknowledgement():
     assert StartPartyDetector().detect(snap) is None
     scene = SceneResult(scene_id=verdict.scene_id, confidence=verdict.confidence,
                         evidence=verdict.evidence)
-    drafts.append(DialogBuilder().build(NS(snapshot=snap, scene=scene)))
+    drafts.append(DialogBuilder().build(NS(open=False, snapshot=snap, scene=scene)))
     assert [[o.id for o in draft.options if o.legality.chooseable] for draft in drafts] == [
         ["no"], ["yes"], ["advance_text"],
     ]

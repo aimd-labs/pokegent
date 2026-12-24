@@ -8,7 +8,7 @@ from pokegent.options.models import Legality
 class FakeWorld:
     def __init__(self, inventory):
         self.inventory = inventory
-        self.tables = SimpleNamespace(item=self.item)
+        self.tables = SimpleNamespace(item=self.item, item_text=lambda _: "")
 
     @staticmethod
     def item(item_id):

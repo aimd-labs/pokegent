@@ -29,7 +29,7 @@ _CONSUMED_KEYS = {
                           "force_agent_after_repeats", "agent_handoff_timeout_s",
                           "shadow", "visual_diagnosis"}),
     "battle": frozenset({"opponent_knowledge"}),
-    "field": frozenset({"menus", "planner"}),
+    "field": frozenset({"menus", "planner", "open"}),
     "output": frozenset({"run_dir"}),
 }
 
@@ -308,6 +308,11 @@ def load_user_config(
         raise ValueError("field.planner must be a boolean")
     if planner is False and result["decider"] not in {"agent", "external"}:
         raise ValueError("field.planner: false (core controls only) requires decider agent")
+    open_field = result.get("field", {}).get("open", False)
+    if not isinstance(open_field, bool):
+        raise ValueError("field.open must be a boolean")
+    if open_field and result["decider"] not in {"agent", "external"}:
+        raise ValueError("field.open: true requires decider agent")
     return result
 
 
@@ -342,6 +347,8 @@ def to_legacy_config(config: Mapping[str, Any]) -> dict[str, Any]:
         out["external"] = {"walk_step_limit": int(config["external"].get("walk_step_limit", 8))}
         if config["external"].get("free_actions") is True:
             out["external"]["free_actions"] = True
-    if isinstance(config.get("field"), Mapping) and "planner" in config["field"]:
-        out["field"] = {"planner": config["field"]["planner"]}
+    if isinstance(config.get("field"), Mapping):
+        field = {key: config["field"][key] for key in ("planner", "open") if key in config["field"]}
+        if field:
+            out["field"] = field
     return out

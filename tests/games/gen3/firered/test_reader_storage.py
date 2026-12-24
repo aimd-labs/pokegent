@@ -114,10 +114,9 @@ def test_storage_party_tail_and_deposit_gap(ram, encode_mon, mode):
     active = FireRedReader(port, profile, storage_cache=cache).read_snapshot()
     assert active.usable, active.health.read_errors
     assert [(m.slot, m.species) for m in active.party] == [(0, 17), (1, 29), (3, 43)]
-    if mode == 1:
-        port.poke(party + 100, bytes(100))  # Deposit leaves an empty slot inside count.
-        gap = FireRedReader(port, profile, storage_cache=cache).read_snapshot()
-        assert gap.usable and [(m.slot, m.species) for m in gap.party] == [(0, 17), (3, 43)]
+    port.poke(party + 100, bytes(100))  # Taking a member out leaves a gap inside count.
+    gap = FireRedReader(port, profile, storage_cache=cache).read_snapshot()
+    assert gap.usable and [(m.slot, m.species) for m in gap.party] == [(0, 17), (3, 43)]
     corrupt = bytearray(encode_mon(species=43))
     corrupt[32] ^= 1
     port.poke(party + 300, corrupt)

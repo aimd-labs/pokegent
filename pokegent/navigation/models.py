@@ -26,7 +26,7 @@ EdgeKind = Literal[
 ]
 
 
-@dataclass(frozen=True, order=True)
+@dataclass(frozen=True, order=True, slots=True)
 class NavigationNode:
     map_group: int
     map_number: int
@@ -45,7 +45,7 @@ class NavigationNode:
 CHOICE_REQUIREMENTS = frozenset({"fossil"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NavigationRequirement:
     """One edge prerequisite, evaluated from the current RAM snapshot."""
 
@@ -55,7 +55,7 @@ class NavigationRequirement:
     source: Literal["party", "badge", "bag", "flag", "var", "state", "rom"]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class NavigationEdge:
     stable_key: str
     source: NavigationNode
@@ -136,6 +136,10 @@ class CapabilityState:
     strength_active: bool = False
     live_objects: tuple[object, ...] = field(default=(), compare=False)
 
+    def var(self, ident: int) -> int:
+        """The value of one script variable; an unset variable reads as 0, as in the game."""
+        return dict(self.vars).get(ident, 0)
+
     def has(self, key: str) -> bool:
         if "&" in key:
             return all(self.has(part) for part in key.split("&"))
@@ -147,7 +151,7 @@ class CapabilityState:
             if not self.vars_known:
                 return False
             parts = key.split(":")
-            actual = dict(self.vars).get(int(parts[1], 0), 0)
+            actual = self.var(int(parts[1], 0))
             if len(parts) == 3:
                 return actual == int(parts[2], 0)
             if len(parts) == 4:

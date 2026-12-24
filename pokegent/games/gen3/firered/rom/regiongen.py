@@ -292,6 +292,8 @@ def generate(rom: bytes, *, puzzles_path: str | os.PathLike[str] | None = None) 
         }
         if gates:
             maps[key]["gates"] = gates
+        for done in (state, graph_state):  # every map stays loaded: drop its described tiles
+            done.__dict__.pop("_tiles", None)
     for key in sorted(states):
         state, info = states[key], maps[key]
         labels = {tuple(map(int, xy.split(","))): r for xy, r in info["_labels"].items()}

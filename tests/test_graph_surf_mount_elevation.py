@@ -141,3 +141,13 @@ def test_elevation_3_land_still_gets_the_surf_mount_edge():
         "and the graph must keep emitting it"
     )
     assert [e.kind for e in edges] == ["surf"]
+
+
+def test_water_without_surf_stays_a_way_that_names_what_is_missing():
+    """Dropping the edge sent "reach Cinnabar Island" to another island's warehouse."""
+    graph = NavigationGraph({KEY: _state(stand_block=_E3)}, provider=_Provider())
+    node = graph.node(KEY, *STAND)
+    assert not [e for e in graph.edges_from(node, CapabilityState()) if e.kind == "surf"]
+    (edge,) = [e for e in graph.edges_from(node, CapabilityState(), include_unmet=True)
+               if e.kind == "surf"]
+    assert [(need.key, need.met) for need in edge.requirements] == [("surf", False)]

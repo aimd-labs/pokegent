@@ -38,7 +38,7 @@ import os
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pokegent.games.gen3 import mechanics_constants as K
 from pokegent.games.gen3.firered.rom import constants as C
@@ -94,6 +94,26 @@ class TablesError(Exception):
     """A table could not be read or failed a structural check."""
 
 
+#: Parsed profile files by stat identity, so a changed file is read again; read-only.
+_DOCUMENTS: dict[tuple[str, int, int, int, int, int], object] = {}
+
+
+def _read_document(path: Path) -> object:
+    from pokegent.games.gen3.firered.rom.rom_data import _file_identity, _read_yaml
+
+    identity = _file_identity(path)
+    if identity is not None and identity in _DOCUMENTS:
+        return _DOCUMENTS[identity]
+    with open(path, encoding="utf-8") as handle:
+        document = _read_yaml(handle)
+    # Do not remember a result for a file which changed while it was being read.
+    if identity is not None and _file_identity(path) == identity:
+        if len(_DOCUMENTS) >= 8:
+            _DOCUMENTS.clear()
+        _DOCUMENTS[identity] = document
+    return document
+
+
 def rom_table_addresses(
     profile: RomProfile,
     path: str | os.PathLike[str] | None = None,
@@ -112,8 +132,7 @@ def rom_table_addresses(
     missing = [name for name in names if not profile.has_symbol(name)]
     if missing:
         try:
-            with open(path or default_profiles_path(), encoding="utf-8") as handle:
-                doc = yaml.safe_load(handle)
+            doc = _read_document(Path(path or default_profiles_path()))
             from_file = (doc.get("profiles", {}).get(profile.profile_id, {}) or {}).get(
                 "rom_tables"
             ) or {}
@@ -501,6 +520,7 @@ class GameTables:
         self._tmhm_moves = tmhm_moves
         self._evolutions = evolutions
         self._species_dex = species_dex
+        self._item_texts: tuple[str, ...] = ()
 
     def national_dex(self, species: int) -> int | None:
         from pokegent.games.gen3.firered.rom.species_dex import national_dex
@@ -650,6 +670,7 @@ class GameTables:
                 with Path(path or os.environ[ROM_PATH_ENV]).expanduser().open("rb") as source:
                     source.seek(entry.address - 0x08000000)
                     tables._species_dex = decode_species_dex(source.read(entry.size))
+                    tables._item_texts = _read_item_texts(source, profile)
         except (OSError, ValueError, KeyError, ProfileError):
             pass
         return tables
@@ -837,6 +858,20 @@ class GameTables:
     def item_name(self, item_id: int) -> str:
         return self.item(item_id).name
 
+    def item_text(self, item_id: int) -> str:
+        """What the item does: the move a TM teaches, else the game's own description."""
+        if (move := self.tmhm_move(item_id)) is not None:
+            return f"Teaches {self.move_text(move)}."
+        return self._item_texts[item_id] if 0 <= item_id < len(self._item_texts) else ""
+
+    def move_text(self, move_id: int) -> str:
+        move = self.move(move_id)
+        power = {0: "no damage", 1: "power varies"}.get(move.power, f"power {move.power}")
+        accuracy = f"accuracy {move.accuracy}" if move.accuracy else "accuracy does not matter"
+        return (
+            f"{move.name.title()} ({self.type_name(move.type)}, {power}, {accuracy}, {move.pp} PP)"
+        )
+
     def can_learn_tmhm(self, species: int, item_id_or_move_id: int) -> bool | None:
         """Return the ROM's TM/HM compatibility bit, or ``None`` when it is unknown."""
         if not 0 <= species < len(self._tmhm_learnsets):
@@ -968,6 +1003,23 @@ def _decode_species(species_id: int, name: str, raw: bytes) -> SpeciesData:
         egg_groups=(raw[0x14], raw[0x15]),
         abilities=(raw[0x16], raw[0x17]),
         safari_flee_rate=raw[0x18],
+    )
+
+
+def _read_item_texts(rom: Any, profile: RomProfile) -> tuple[str, ...]:
+    """Every description from ``gItems`` (struct Item: pointer @20), as one line each."""
+
+    def read(address: int, size: int) -> bytes:
+        rom.seek(address - 0x08000000)
+        return rom.read(size)
+
+    raw = read(rom_table_addresses(profile)["gItems"], C.ITEMS_COUNT * ITEM_ENTRY_SIZE)
+    if len(raw) < C.ITEMS_COUNT * ITEM_ENTRY_SIZE:
+        return ()
+    pointers = (struct.unpack_from("<I", raw, i * ITEM_ENTRY_SIZE + 20)[0]
+                for i in range(C.ITEMS_COUNT))
+    return tuple(
+        " ".join(_text(read(p, 160)).split()) if p >= 0x08000000 else "" for p in pointers
     )
 
 

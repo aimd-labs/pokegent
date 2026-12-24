@@ -27,6 +27,7 @@ UNAVAILABLE
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from pokegent.actions.menu.system_flow import build_endgame, build_evolution, build_pc
@@ -109,10 +110,4 @@ class SystemFlowBuilder:
         clear = E.game_clear(snapshot)
         if clear is None:
             return draft
-        return FrameDraft(
-            options=draft.options,
-            state_fingerprint=draft.state_fingerprint,
-            context={**draft.context, "game_clear": clear},
-            deadline_ms=draft.deadline_ms,
-            all_options=draft.all_options,
-        )
+        return replace(draft, context={**draft.context, "game_clear": clear})

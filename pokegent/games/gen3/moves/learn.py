@@ -13,14 +13,14 @@ from typing import Any
 
 from pokegent.actions._exec.menu_executor import select_menu_entry
 from pokegent.actions._exec.models import Advance, Tap, WaitUntil
-from pokegent.actions.menu.system_flow.moves import HM_MOVE_IDS
+from pokegent.games.gen3.firered.rom.move_mappings import HM_MOVE_IDS
 
 SUMMARY_READY_FRAMES = 240
-SUMMARY_SETTLE_FRAMES = 600
-SUMMARY_INPUT_WAIT = 30
-SUMMARY_MOVE_ROWS = 4
+SUMMARY_INPUT_WAIT = 12
+SUMMARY_LEAVE_FRAMES = 60  # the fade after an accepted A
+SUMMARY_MAX_INPUTS = 40  # most of them while the screen still opens and ignores buttons
+SUMMARY_MAX_FRAMES = SUMMARY_READY_FRAMES + SUMMARY_MAX_INPUTS * 16 + 1500
 HOLD = 4
-RELEASE = 4
 
 
 @dataclass(frozen=True)
@@ -134,22 +134,32 @@ def replace_move(ctx: Any) -> Generator:
         )
     ctx.args["expected_moves"] = expected
 
-    yield WaitUntil(
-        lambda current: bool(
-            current.snapshot.ui
-            and current.snapshot.ui.main
-            and current.snapshot.ui.main.callback2
-            and current.snapshot.ui.main.callback2.name == "obs_cb2_pokemon_summary_screen"
-        ),
-        max_frames=SUMMARY_READY_FRAMES,
-    )
-    yield Advance(SUMMARY_SETTLE_FRAMES)
-    for _ in range(slot):
-        yield Tap("down", hold_frames=HOLD, wait_frames=SUMMARY_INPUT_WAIT)
-    yield Tap("a", hold_frames=HOLD, wait_frames=RELEASE)
-    for _ in range(SUMMARY_MOVE_ROWS - slot):
-        yield Tap("down", hold_frames=HOLD, wait_frames=SUMMARY_INPUT_WAIT)
-    yield Tap("a", hold_frames=HOLD, wait_frames=RELEASE)
+    def in_summary(current: Any) -> bool:
+        main = current.snapshot.ui.main if current.snapshot.ui else None
+        callback = main.callback2 if main else None
+        return bool(callback and callback.name == "obs_cb2_pokemon_summary_screen")
+
+    obs = yield WaitUntil(in_summary, max_frames=SUMMARY_READY_FRAMES)
+    def open_list(current: Any) -> bool:
+        done = expected and move_list_matches(current.snapshot, party_id, expected)
+        return in_summary(current) and not done
+
+    # The screen ignores buttons while it opens: the cursor it reports says which one it took.
+    for _ in range(SUMMARY_MAX_INPUTS):
+        if not open_list(obs):
+            break
+        cursor = obs.snapshot.ui.menu.summary_cursor
+        if cursor is None:
+            raise RuntimeError("the cursor on the move list is not readable; A not pressed")
+        if cursor != slot:
+            button = "down" if cursor < slot else "up"
+            obs = yield Tap(button, hold_frames=HOLD, wait_frames=SUMMARY_INPUT_WAIT)
+            continue
+        obs = yield Tap("a", hold_frames=HOLD, wait_frames=HOLD)
+        for _ in range(SUMMARY_LEAVE_FRAMES // HOLD):
+            if not open_list(obs):
+                break
+            obs = yield Advance(HOLD)
 
     def committed(current: Any) -> bool:
         snapshot = current.snapshot

@@ -9,7 +9,9 @@ repeats.
 from __future__ import annotations
 
 from pokegent.actions._exec.registry import VerifierSpec, VerifyContext
+from pokegent.actions.menu import amount
 from pokegent.actions.menu.dialog import evidence as dialog_evidence
+from pokegent.actions.menu.system_flow import box, forget, item_pc
 from pokegent.actions.menu.system_flow import evidence as E
 from pokegent.actions.menu.system_flow import layouts as L
 from pokegent.actions.menu.system_flow import refs as R
@@ -364,11 +366,17 @@ def _pc_previous_menu(v: VerifyContext) -> bool:
 def verifier_specs(foreign: frozenset[str] = frozenset()) -> tuple[VerifierSpec, ...]:
     return (
         VerifierSpec(R.POST_MOVED_ON, _moved_on_for(foreign), max_frames=240, max_wall_s=15.0),
+        amount.VERIFIER,
+        forget.VERIFIER,
+        *box.VERIFIERS,
+        item_pc.VERIFIER,
         VerifierSpec(
             R.POST_FOREIGN_SCREEN_LEFT, _foreign_screen_left, max_frames=240, max_wall_s=15.0
         ),
         VerifierSpec(
-            R.POST_MENU_CONFIRMED, _moved_on_for(foreign), max_frames=1200, max_wall_s=60.0
+            R.POST_MENU_CONFIRMED,
+            lambda v: v.args.get("_done") is True or _moved_on_for(foreign)(v),
+            max_frames=1200, max_wall_s=60.0,
         ),
         VerifierSpec(R.POST_INPUT_PROCESSED, _input_processed, max_frames=240, max_wall_s=15.0),
         VerifierSpec(R.POST_NAME_ACCEPTED, _moved_on_for(foreign), max_frames=900, max_wall_s=45.0),

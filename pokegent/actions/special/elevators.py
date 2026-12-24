@@ -140,22 +140,26 @@ class ElevatorBuilder:
         options: list[Option] = []
         for entry, floor in enumerate(data["floors"]):
             destination = floor["map"]
+            closes = floor["code"] == "exit"  # the EXIT row rides nowhere
             facts: dict[str, object] = {
                 "floor": floor["label"],
-                "destination": floor["place"],
-                "destination_map": destination,
                 "current_floor": name,
                 "needs_key": not locked,
                 "required_flag": LIFT_KEY_FLAG if data.get("requires") == "lift_key" else None,
-                "target": {"kind": "elevator", "dest": destination},
             }
+            if not closes:
+                facts |= {
+                    "destination": floor["place"],
+                    "destination_map": destination,
+                    "target": {"kind": "elevator", "dest": destination},
+                }
             # Silph's script keeps the elevator map loaded and commits the selected
             # destination through VAR_ELEVATOR_FLOOR before exposing the dynamic warp.
             # Keep this RAM postcondition available even when the navigation graph is
             # not wired into a small/specialized rig.
-            if name == "silph" and floor["code"] != "exit":
+            if name == "silph" and not closes:
                 facts.update({"floor_var": 0x403A, "floor_value": 14 - entry})
-            if self.navigation is not None:
+            if self.navigation is not None and not closes:
                 graph = getattr(self.navigation, "graph", None)
                 key = _map_key(ctx.snapshot)
                 if graph is not None and key is not None:
@@ -181,20 +185,24 @@ class ElevatorBuilder:
                 Option(
                     id=f"floor:{floor['code']}",
                     label=floor["label"],
-                    description=f"Go to {floor['label']}: {floor['place']}{reason}.",
+                    description="Close the floor list; the elevator stays where it is."
+                    if closes
+                    else f"Go to {floor['label']}: {floor['place']}{reason}.",
                     legality=legality,
                     executor_ref=SELECT_FLOOR if not locked else None,
                     executor_args={
                         "entry": entry,
                         "dest_group": destination[0],
                         "dest_number": destination[1],
-                        "is_exit": floor["code"] == "exit",
+                        "is_exit": closes,
                     },
                     postcondition_ref=ARRIVED if not locked else None,
                     risk=Risk.NORMAL,
                     verb="SELECT_FLOOR",
                     facts=facts,
-                    expected_postcondition=(
+                    expected_postcondition="The elevator menu closes."
+                    if closes
+                    else (
                         "The elevator ride sets the selected floor and exposes its dynamic warp."
                     ),
                     action_contract=ActionContract(
@@ -204,7 +212,9 @@ class ElevatorBuilder:
                             else f"elevator:{name}:{floor['code']}"
                         ),
                         expected=(
-                            ExpectedState(
+                            ExpectedState(kind="menu_closed", surface=ctx.scene.scene_id)
+                            if closes
+                            else ExpectedState(
                                 kind="map_changed",
                                 map_group=destination[0],
                                 map_number=destination[1],

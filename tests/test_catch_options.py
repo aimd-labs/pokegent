@@ -32,7 +32,7 @@ def _view(kind, is_trainer, species, owned, seen):
         bag={**BALLS, 20: 3},  # 20 = potion, not a ball
         bag_pocket={9: "poke_balls", 4: "poke_balls", 20: "potions"},
         opponent=NS(name="Synthetic", species=species, level=5, hp_percent=50, status=()),
-        block=NS(active=True, lookups=NS(items={})),
+        block=NS(active=True, lookups=NS(items={}), type_flags=0),
         party=(),
         tables=_tables(species),
     )

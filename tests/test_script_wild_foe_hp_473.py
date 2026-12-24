@@ -80,19 +80,14 @@ def _emit(perception):
 def test_script_battle_frame_shows_real_foe_hp_not_stale_100(flags):
     """A foe at 3/152 HP reads as 1% in the frame, for wild AND script-started battles."""
     p = _perception(flags, 3)
-    assert p.frame.context["foe_hp_percent"] == 1
-    # the ball option's model-facing description carries the same real percentage
-    ball = next(o for o in p.frame.options if o.id.startswith("ball:"))
-    assert "HP 1%" in ball.description
-    # and it is not the stale full-HP value the report described
-    assert p.frame.context["foe_hp_percent"] != 100
+    assert p.frame.context["opposing_pokemon"].endswith("HP 1%")
 
 
 @pytest.mark.parametrize("flags", [0, 0x1000], ids=["wild", "scripted-legendary"])
 def test_script_battle_full_hp_reads_100(flags):
     """Control: a full-HP foe reads 100% (the bar never reads empty above 0 HP)."""
     p = _perception(flags, 152)
-    assert p.frame.context["foe_hp_percent"] == 100
+    assert p.frame.context["opposing_pokemon"].endswith("HP 100%")
 
 
 @pytest.mark.parametrize("flags", [0, 0x1000], ids=["wild", "scripted-legendary"])

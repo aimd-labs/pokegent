@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pokegent.actions.menu.system_flow import evidence as E
 from pokegent.actions.menu.system_flow import refs as R
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
-from pokegent.state.scenes import PriorityClass, SceneResult
+from pokegent.state.scenes import OncePerSnapshot, PriorityClass, SceneResult
 
 
 @dataclass(frozen=True)
@@ -61,11 +61,21 @@ CLAIMS: tuple[ClaimSpec, ...] = (
 CLAIMED_SCENES = frozenset(c.scene_id for c in CLAIMS)
 
 
+def _classifier() -> OncePerSnapshot:
+    return OncePerSnapshot(lambda snapshot, foreign: E.classify(snapshot, foreign))
+
+
 class SystemFlowDetector:
     """Claims ``scene_id`` iff the family classifier says so. Satisfies ``SceneDetector``."""
 
-    def __init__(self, spec: ClaimSpec, foreign: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        spec: ClaimSpec,
+        foreign: frozenset[str] = frozenset(),
+        classify: OncePerSnapshot | None = None,
+    ) -> None:
         self._foreign = foreign
+        self._classify = classify or _classifier()
         self.name = f"system-flow:{spec.scene_id}"
         self.priority = spec.priority
         self.specificity = spec.specificity
@@ -75,7 +85,7 @@ class SystemFlowDetector:
         self.claimed_scenes = frozenset({spec.scene_id})
 
     def detect(self, snapshot: StateSnapshot) -> SceneResult | None:
-        verdict = E.classify(snapshot, self._foreign)
+        verdict = self._classify(snapshot, self._foreign)
         if verdict is None or verdict.scene_id != self.scene_id:
             return None
         return SceneResult(
@@ -89,4 +99,5 @@ class SystemFlowDetector:
 def build_detectors(foreign: frozenset[str] = frozenset()) -> tuple[SystemFlowDetector, ...]:
     """One detector per claimed scene id, plus one per switched-on foreign menu scene."""
     extra = tuple(ClaimSpec(s, PriorityClass.MENU, 10) for s in sorted(foreign))
-    return tuple(SystemFlowDetector(spec, foreign) for spec in (*CLAIMS, *extra))
+    classify = _classifier()
+    return tuple(SystemFlowDetector(spec, foreign, classify) for spec in (*CLAIMS, *extra))

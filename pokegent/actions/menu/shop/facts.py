@@ -31,10 +31,7 @@ def _render(facts: Mapping[str, Any]) -> list[str]:
     if isinstance(facts.get("total_cost"), int):
         out.append(f"total cost {facts['total_cost']}")
     if isinstance(facts.get("money_after"), int):
-        out.append(f"money after purchase {facts['money_after']}")
-    effect = facts.get("battle_effect")
-    if isinstance(effect, str) and effect:
-        out.append(f"battle effect: {effect}")
+        out.append(f"money afterwards {facts['money_after']}")
     if isinstance(facts.get("unavailable_reason"), str):
         out.append(f"unavailable: {facts['unavailable_reason']}")
     if facts.get("shop_serves_goal") is True:

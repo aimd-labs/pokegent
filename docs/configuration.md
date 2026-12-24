@@ -146,6 +146,27 @@ field:
   planner: false
 ```
 
+## Open field
+
+`field.open` (boolean, default `false`; requires `decider: agent`) gives the agent what a
+person with the pad has. `pokegent play` writes `open: true` into `~/.pokegent/pokegent.yaml`
+when that file is missing.
+
+- Overworld: every target of the map is offered, `tile:x:y` walks to any reachable tile, and
+  the objective and route only mark options.
+- Other settled screens: `key:*` buttons next to the typed options. A is withheld while an
+  irreversible confirmation may be open.
+- Prompts: unknown yes/no and menu entries are offered, and YES to a destructive prompt is a
+  typed option marked `irreversible`.
+
+```yaml
+decider: agent
+field:
+  open: true
+```
+
+See [play.md](play.md#open-mode).
+
 ## Realtime decision idle
 
 ```yaml

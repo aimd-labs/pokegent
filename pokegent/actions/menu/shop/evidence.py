@@ -222,6 +222,7 @@ def classify(snapshot: StateSnapshot) -> SceneResult | None:
             confidence=0.95,
             evidence=ev,
             detector="shop.evidence",
+            busy=ui.text.printing,  # the quote; the box of the last sale is still allocated
         )
     if sell_flow_task is not None and (sell_flow_task.func.ptr & ~1) == S.SELL_DONE_TASK_PTR:
         ev["phase"] = "sale_done"
@@ -360,6 +361,11 @@ def classify(snapshot: StateSnapshot) -> SceneResult | None:
     if _task(ui, S.SHOP_TASK) is not None and menu is not None and menu.window_in_use:
         ev["phase"] = "main"
         return SceneResult(scene_id=R.MAIN, confidence=0.9, evidence=ev, detector="shop.evidence")
+    if selling and sell_callback:  # turning to another pocket: the bag is still the shop's
+        ev["phase"] = "sell_list"
+        return SceneResult(
+            scene_id=R.SELL_LIST, confidence=0.8, evidence=ev, detector="shop.evidence", busy=True
+        )
     return None
 
 

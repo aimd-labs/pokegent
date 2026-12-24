@@ -38,6 +38,7 @@ def _tables():
     return SimpleNamespace(
         items=items,
         item=lambda item_id: items[item_id],
+        item_text=lambda item_id: "",
         species_name=lambda species: str(species),
     )
 

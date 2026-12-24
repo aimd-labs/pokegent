@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import hashlib
 import json
 import math
@@ -19,6 +18,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+from pokegent.fsutil import lock_file
 from pokegent.live import payload, read_json
 
 VERDICTS = {"none", "other", "clear", "whiteout", "objective_done", "interrupted", "owner_review"}
@@ -182,7 +182,7 @@ class Queue:
         """Success means an acknowledged delivery or no pending work, never busy/timeout."""
         with (self.directory / "delivery.lock").open("a") as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock_file(lock, blocking=False)
             except BlockingIOError:
                 return False
             rows = self.db.execute(

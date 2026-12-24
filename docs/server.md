@@ -86,7 +86,7 @@ authority; the default response and the option set are unchanged.
 `all_options` becomes `{"id", "label", "cost_steps", "flags"}` instead of `{"id", "criterion"}`,
 and the response adds `detail: "compact"` plus `legend`, one entry per flag that frame actually
 uses (`objective`, `route`, `wild`, `trainer`, `blocked`, `irreversible`, `no_effect`, `visited`,
-`uncertain`, `ko`, `no_damage`). `cost_steps` is the travel/action cost the criterion would print,
+`uncertain`, `ko`). `cost_steps` is the travel/action cost the criterion would print,
 or `null` when the option has none. Option ids are copied verbatim, so `POST /choose` accepts
 exactly the same ids; `filtered_reason` survives on `all_options` rows. Measured through the live
 server on a 41-option field frame, the whole response drops from 10,404 to 5,051 bytes: option rows
@@ -102,6 +102,46 @@ from `step` retain their existing fields and add `waiting_for_objective: true` p
 The endpoint is unauthenticated and intentionally loopback-only. Do not expose
 it directly to a network; use a controlled local agent or an authenticated
 tunnel if needed.
+
+## `/act`: one call per decision
+
+`POST /act` chooses and returns the next decision in the same response. The body is a `/choose`
+body with `Content-Type: application/json`, plus optional fields:
+
+```json
+{"frame_id": "external-42", "option_id": "tile:12:0", "wait": 25, "detail": "agent", "all": false}
+```
+
+`wait` is 0 through 30 seconds (default 30). `detail` defaults to `full`. `all: true` adds the
+extended option list. An optional `model_id` string is accepted as in `/choose`.
+
+An accepted choice returns HTTP 200 with the `/choose` acknowledgement (`accepted`, `frame_id`,
+`option_id`, `status: "queued"`) and `next`. `next` is what `GET /frame` would return: the next
+frame, whose `feedback` holds the verified result, or a status object if no decision opened
+within `wait`. A refused choice returns HTTP 400 or 409 with `accepted: false`, `error` and
+`next`, the frame that is open now. An invalid `wait` or `detail` returns 400 without `next` and
+without choosing.
+
+A frame whose choice is queued is no longer served by `GET /frame`; the call waits for the next
+one.
+
+## `detail=agent`
+
+`detail=agent` is the compact projection (below) for scenes whose name starts with `field.`.
+On every other scene each row also keeps `criterion`. The response has `detail: "agent"` and
+`legend`. The bundled clients (`pokegent mcp`, `pokegent agent`, the built-in player) use it.
+
+## Ids that are not listed
+
+With `field.open: true` ([configuration](configuration.md#open-field)), a frame's state can have
+`also_accepted`: a map from a pattern to what it does and allows. `/choose` and `/act` take an id
+with its blanks filled in, listed or not: `tile:12:7`, `name:ASH`, `quantity:7`. A value the game
+does not allow is refused with the reason, and nothing is pressed.
+
+`tile:x:y` goes to any tile of the current map. `x` and `y` are the map coordinates shown by
+`map_view`, written without leading zeros (0 through 1023). The walk is checked against fresh
+RAM and verified like any option; an unreachable tile shows up as a failed action in the next
+`feedback`. On other frames an unlisted tile id is refused like any unknown id.
 
 ## Planning loop
 

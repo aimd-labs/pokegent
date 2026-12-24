@@ -25,6 +25,8 @@ from pydantic import ValidationError
 
 from pokegent.games.gen3.firered.maps import map_names
 from pokegent.games.gen3.firered.rom import constants as C
+from pokegent.games.gen3.firered.rom.rom_cache import RomDataError
+from pokegent.goals import names
 from pokegent.goals.models import (
     AnyOfProbe,
     BadgeProbe,
@@ -46,6 +48,7 @@ from pokegent.goals.models import (
     Target,
     TrainerDefeated,
     VarProbe,
+    readable_map,
 )
 from pokegent.goals.shop_admission import ShopObservation, absent_from_possible_stock
 
@@ -100,6 +103,9 @@ class MapDirectory(Protocol):
 
     def resolve_event(self, event: str) -> tuple[EventProof, ...] | None: ...
 
+    # Optional, read with ``getattr``: item_names, species_names, resolve_species, people and
+    # find_person (see ``RomMapDirectory``). Without them only ids and exact names are known.
+
 
 @dataclass(frozen=True)
 class ResolvedTarget:
@@ -112,8 +118,12 @@ class ResolvedTarget:
     npc: int | None = None
     item: int | None = None
     quantity: int | None = None
+    until: int | None = None
     species: int | None = None
     count: int | None = None
+    level: int | None = None
+    #: the person, species or item as a player calls it
+    what: str | None = None
 
     @property
     def map_key(self) -> tuple[int, int] | None:
@@ -157,6 +167,7 @@ class ResolvedProbe:
     min_count: int | None = None
     x: int | None = None
     y: int | None = None
+    npc: int | None = None
     children: tuple[ResolvedProbe, ...] = ()
     derived: bool = False  # added from the target, not written by agent
     #: event id when this probe is a typed event predicate
@@ -170,6 +181,10 @@ class ResolvedProbe:
             return "any of (" + "; ".join(child.label() for child in self.children) + ")"
         if self.kind == "at_tile":
             return f"standing on ({self.x}, {self.y}) of map {self.map_key}"
+        if self.kind == "talked":
+            return f"talked to person {self.npc} of map {self.map_key}"
+        if self.kind == "fought":
+            return f"won against person {self.npc} of map {self.map_key}"
         if self.kind == "map_arrival":
             return f"arrived in map {self.map_key}"
         if self.flag is not None:
@@ -219,14 +234,8 @@ class Validation:
 
 # -- map names -----------------------------------------------------------------------------------
 
-_NORM = re.compile(r"[^a-z0-9]")
-
-
 def normalize_map_name(name: str) -> str:
-    text = name.strip().lower()
-    if text.startswith("map_"):
-        text = text[4:]
-    return _NORM.sub("", text)
+    return names.fold(re.sub(r"^\s*map_", "", name, flags=re.IGNORECASE))
 
 
 @lru_cache(maxsize=1)
@@ -241,12 +250,31 @@ def _name_index() -> dict[str, tuple[int, int]]:
 
 
 def resolve_map(name: str) -> tuple[int, int] | None:
-    """``(group, number)`` of a pret map name; case, ``MAP_`` prefix and separators are ignored."""
-    return _name_index().get(normalize_map_name(name))
+    """``(group, number)`` of a map name; case, accents, ``MAP_`` and separators are ignored.
+
+    ``3:2`` names a map by group and number, and a building without its floor is its ground floor.
+    """
+    pair = re.fullmatch(r"\s*(\d+)\s*[:.]\s*(\d+)\s*", name)
+    if pair:
+        key = int(pair[1]), int(pair[2])
+        return key if map_names.map_name(*key) else None
+    index, text = _name_index(), normalize_map_name(name)
+    return (index.get(text) or index.get(f"{text}1f")
+            or (names.by_words(re.sub(r"^\s*map_", "", name, flags=re.IGNORECASE), _labels())
+                if text else None))  # fmt: skip
 
 
-def normalize_item_name(name: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", name.casefold())
+@lru_cache(maxsize=1)
+def _labels() -> dict[str, tuple[int, int]]:
+    """The maps by the name the state shows for them."""
+    try:
+        return {readable_map(map_names.map_name(*key) or ""): key for key in _name_index().values()}
+    except RomDataError:  # no local map index
+        return {}
+
+
+def _no_map(name: str) -> str:
+    return names.no_such("map", name, names.closest(name, _labels(), "map"))
 
 
 # -- validation ------------------------------------------------------------------------------------
@@ -256,13 +284,49 @@ _ALLOWED_TARGET_FIELDS: dict[str, frozenset[str]] = {
     "talk": frozenset({"map", "npc"}),
     "fight": frozenset({"map", "npc"}),
     "collect": frozenset({"map", "item", "quantity", "species"}),
-    "shop": frozenset({"map", "item", "quantity"}),
+    "shop": frozenset({"map", "item", "quantity", "until"}),
     "heal": frozenset({"map"}),
     "dex": frozenset({"map", "species", "count", "encounter_method", "x", "y"}),
-    "train": frozenset({"map"}),
+    "train": frozenset({"map", "level"}),
     "hold": frozenset(),
     "team-prep": frozenset(),
 }
+#: What a target without a key means: ``name`` or a bare text is this field.
+_MAIN_FIELD = {"reach": "map", "talk": "npc", "fight": "npc", "collect": "item", "shop": "item",
+               "heal": "map", "train": "map", "dex": "species"}  # fmt: skip
+
+
+#: Everyday words for the kinds, as a player says them.
+_SAME_KIND = {"beat": "fight", "battle": "fight", "defeat": "fight", "go": "reach",
+              "goto": "reach", "travel": "reach", "visit": "reach", "speak": "talk",
+              "catch": "collect", "get": "collect", "buy": "shop", "level": "train"}  # fmt: skip
+
+
+def _named(kind: object, target: object, directory: Any) -> object:
+    """``target`` with its bare text under the key it stands for."""
+    if isinstance(target, str):
+        target = {"name": target}
+    main = _MAIN_FIELD.get(kind) if isinstance(kind, str) else None
+    if (main == "npc" and isinstance(target, Mapping) and isinstance(target.get("map"), str)
+            and target.get("npc") is None and resolve_map(target["map"]) is None):
+        target = {"name": target["map"]}  # "talk to Professor Oak" is a person, not a place
+    if not isinstance(target, Mapping) or main is None or "name" not in target or main in target:
+        return target
+    row = dict(target)
+    text = row.pop("name")
+    if kind == "collect" and isinstance(text, str) and directory is not None:
+        try:
+            if directory.resolve_item(text) is None and directory.resolve_species(text):
+                main = "species"
+        except Exception:  # without its tables the item check says what is missing
+            pass
+    return {main: text, **row}
+
+
+def _keys(kind: object) -> str:
+    fields = _ALLOWED_TARGET_FIELDS.get(kind, frozenset()) if isinstance(kind, str) else ()
+    keys = [name for name in Target.model_fields if name in fields]
+    return f"{kind} takes {', '.join(f'{key}=' for key in keys) or 'no target'}"
 
 
 def parse(data: Mapping[str, Any] | Objective) -> tuple[Objective | None, tuple[Reason, ...]]:
@@ -276,11 +340,96 @@ def parse(data: Mapping[str, Any] | Objective) -> tuple[Objective | None, tuple[
             Reason(
                 "schema_invalid",
                 ".".join(str(p) for p in err["loc"]),
-                f"{err['type']}: {err['msg']}"[:300],
+                (f"unknown key; {_keys(data.get('kind'))}"
+                 if err["type"] == "extra_forbidden" and err["loc"][:1] == ("target",)
+                 else f"{err['type']}: {err['msg']}")[:300],
             )
             for err in exc.errors()
         )
         return None, reasons
+
+
+def _spelled(row: Mapping[str, Any], directory: Any, out: list[Reason], at: str) -> dict[str, Any]:
+    """``row`` with the names of maps, items, species and people as the schema holds them.
+
+    What is not found stays as it was written; only a name in a field of numbers is refused here,
+    because the schema could not say more than "not a number".
+    """
+    row = dict(row)
+    key = resolve_map(row["map"]) if at == "target" and isinstance(row.get("map"), str) else None
+    if key is not None:
+        row["map"] = map_names.map_name(*key) or row["map"]
+    for field, prefix in (("species", "species"), ("item", "item"), ("npc", "")):
+        if (value := names.number(row.get(field))) is not None:
+            row[field] = value
+        elif isinstance(row.get(field), str) and field != "item":
+            row[field] = _number_of(field, row, directory, out, f"{at}.{field}")
+    if isinstance(row.get("item"), int) and not isinstance(row["item"], bool) and at == "target":
+        row["item"] = getattr(directory, "item_names", {}).get(row["item"], row["item"])
+    if isinstance(row.get("item"), str) and directory is not None:
+        try:
+            found = directory.resolve_item(row["item"])
+        except Exception:  # reported with its own code where the target is checked
+            found = None
+        if found is not None:
+            row["item"] = (found if at != "target"
+                           else getattr(directory, "item_names", {}).get(found, row["item"]))
+    if isinstance(row.get("proof"), Mapping):
+        row["proof"] = _spelled(row["proof"], directory, out, f"{at}.proof")
+    if isinstance(row.get("children"), (list, tuple)):
+        row["children"] = [_spelled(child, directory, out, f"{at}[{index}]")
+                           if isinstance(child, Mapping) else child
+                           for index, child in enumerate(row["children"])]  # fmt: skip
+    return row
+
+
+def _number_of(
+    field: str, row: dict[str, Any], directory: Any, out: list[Reason], where: str
+) -> int | None:
+    name = row[field]
+    if field == "species":
+        resolve = getattr(directory, "resolve_species", None)
+        found = resolve(name) if callable(resolve) else None
+        if found is None:
+            known = getattr(directory, "species_names", {}).values()
+            near = names.closest(name, known, "species")
+            out.append(Reason("unknown_species", where, names.no_such("Pokémon", name, near)))
+        return found
+    key = resolve_map(row["map"]) if isinstance(row.get("map"), str) else None
+    if key is None and row.get("map") is not None:
+        return None  # the map itself is refused, with its own reason
+    people = getattr(directory, "people", None)
+    here = people(*key) if key is not None and callable(people) else {}
+    found = [(key, who) for who in names.matching(name, here)]
+    everywhere = getattr(directory, "find_person", None)
+    if not found and callable(called := getattr(directory, "called", None)):
+        name = called(name)
+        found = [(key, who) for who in names.matching(name, here)]
+        if not found and names.fold(name) in ("rival", "yourrival"):
+            out.append(Reason("unknown_npc", where, "Nobody can look for the rival: you meet on "
+                              "the way. Set where you want to go instead, with reach."))
+            return None
+    if not found and callable(everywhere):
+        found = everywhere(name, near=key)  # inside the houses of that place, else elsewhere
+    maps = {at: readable_map(map_names.map_name(*at) or "") for at, _ in found}
+    if len(maps) == 1:
+        at = found[0][0]
+        row["map"] = map_names.map_name(*at)
+        if len(found) == 1:
+            return found[0][1]
+        listed = ", ".join(f"npc={who} is {people(*at)[who].look}" for _, who in found)
+        detail = f"Several in {maps[at]} are called \"{name}\"; give one number: {listed}."
+    elif maps:
+        detail = (f"\"{name}\" is on several maps, so add map=: "
+                  + "; ".join([*maps.values()][:8]) + ".")  # fmt: skip
+    elif callable(everywhere):
+        known = getattr(directory, "person_names", ())
+        detail = names.no_such("person", name, names.closest(name, known))
+    else:
+        detail = f"Say who \"{name}\" is by number, like npc=1, with map=."
+    out.append(Reason("unknown_npc" if key is not None or not maps else "missing_target",
+                      where, detail))  # fmt: skip
+    return None
 
 
 def validate(
@@ -291,6 +440,21 @@ def validate(
     observation: Callable[[], ShopObservation | None] | None = None,
 ) -> Validation:
     """Schema, names, target shape, probes, events and (optionally) deep map facts."""
+    if isinstance(data, Mapping):
+        unknown: list[Reason] = []
+        data = dict(data)
+        if isinstance(data.get("kind"), str):
+            data["kind"] = _SAME_KIND.get(names.fold(data["kind"]), data["kind"])
+        if "target" in data:
+            data["target"] = _named(data.get("kind"), data["target"], directory)
+        if isinstance(data.get("target"), Mapping):
+            data["target"] = _spelled(data["target"], directory, unknown, "target")
+        if isinstance(data.get("success_probes"), (list, tuple)):
+            probes = {"children": data["success_probes"]}
+            data["success_probes"] = _spelled(
+                probes, directory, unknown, "success_probes")["children"]
+        if unknown:
+            return Validation(False, tuple(unknown))
     objective, reasons = parse(data)
     if objective is None:
         return Validation(False, reasons)
@@ -350,11 +514,11 @@ def _shop_admission_reason(
         current = observation()
     except Exception:  # optional admission fact: never suppress ordinary validation
         return None
-    if (
-        current is None
-        or not current.usable
-        or current.quantity(target.item) >= (target.quantity or 1)
-    ):
+    if current is None or not current.usable:
+        return None
+    held = current.quantity(target.item)
+    wanted = target.until or held + (target.quantity or 1)
+    if held >= wanted:
         return None
     try:
         facts = stock(*target.map_key)
@@ -363,7 +527,7 @@ def _shop_admission_reason(
     detail = absent_from_possible_stock(
         map_key=target.map_key,
         item_id=target.item,
-        quantity=target.quantity or 1,
+        quantity=wanted,
         observation=current,
         facts=facts,
     )
@@ -377,8 +541,8 @@ def _check_target(
     kind = objective.kind
     present = {
         name
-        for name in ("map", "warp", "x", "y", "npc", "item", "quantity", "species", "count",
-                     "encounter_method")
+        for name in ("map", "warp", "x", "y", "npc", "item", "quantity", "until", "species",
+                     "count", "encounter_method")
         if getattr(t, name) is not None
     }
     extra = present - _ALLOWED_TARGET_FIELDS[kind]
@@ -401,7 +565,7 @@ def _check_target(
         if t.map is None:
             out.append(Reason("missing_target", "target.map", f"{kind} needs a map"))
         if t.npc is None:
-            out.append(Reason("missing_target", "target.npc", f"{kind} needs an npc local id"))
+            out.append(Reason("missing_target", "target.npc", f"{kind} needs an npc"))
     elif kind in ("collect", "shop"):
         if kind == "collect" and (t.item is None) == (t.species is None):
             out.append(
@@ -432,7 +596,7 @@ def _check_target(
     if t.map is not None:
         key = resolve_map(t.map)
         if key is None:
-            out.append(Reason("unknown_map", "target.map", f"no map named {t.map!r}"))
+            out.append(Reason("unknown_map", "target.map", _no_map(t.map)))
     facts = directory.describe(*key) if (directory is not None and key is not None) else None
     if key is not None and directory is not None and facts is None:
         out.append(Reason("unknown_map", "target.map", f"map {t.map!r} is not readable"))
@@ -449,7 +613,10 @@ def _check_target(
             if not any(
                 r.code == "rom_tables_unavailable" and r.field == "target.item" for r in out
             ):
-                out.append(Reason("unknown_item", "target.item", f"no ROM item named {t.item!r}"))
+                known = getattr(directory, "item_names", {}).values()
+                near = names.closest(t.item, known, "item")
+                out.append(Reason("unknown_item", "target.item",
+                                  names.no_such("item", t.item, near)))  # fmt: skip
     if facts is not None:
         if t.warp is not None and t.warp >= facts.warp_count:
             out.append(Reason("unknown_warp", "target.warp", f"map has {facts.warp_count} warps"))
@@ -463,7 +630,8 @@ def _check_target(
                     )
                 )
         if t.npc is not None and t.npc not in facts.npc_ids:
-            out.append(Reason("unknown_npc", "target.npc", f"no person {t.npc} on that map"))
+            out.append(Reason("unknown_npc", "target.npc", f"There is no person {t.npc} on that "
+                              f"map, only {', '.join(map(str, sorted(facts.npc_ids)))}."))
     name = map_names.map_name(*key) if key is not None else None
     return ResolvedTarget(
         group=key[0] if key else None,
@@ -475,9 +643,22 @@ def _check_target(
         npc=t.npc,
         item=item if isinstance(item, int) else None,
         quantity=t.quantity,
+        until=t.until,
+        level=t.level,
         species=t.species,
         count=t.count,
+        what=_what(t, key, directory),
     )
+
+
+def _what(t: Target, key: tuple[int, int] | None, directory: Any) -> str | None:
+    if t.species is not None:
+        return getattr(directory, "species_names", {}).get(t.species)
+    people = getattr(directory, "people", None)
+    if t.npc is not None and key is not None and callable(people):
+        person = people(*key).get(t.npc)
+        return person.look if person is not None else None
+    return None
 
 
 def _check_probes(
@@ -538,7 +719,7 @@ def _check_probes(
         elif isinstance(probe, MapArrival):
             key = resolve_map(probe.map)
             if key is None:
-                out.append(Reason("unknown_map", where, f"no map named {probe.map!r}"))
+                out.append(Reason("unknown_map", where, _no_map(probe.map)))
                 continue
             probes.append(ResolvedProbe("map_arrival", map_key=key))
         elif isinstance(probe, FlagProbe):
@@ -603,7 +784,7 @@ def _check_probes(
                 ResolvedProbe(
                     "item",
                     item=target.item,
-                    min_quantity=target.quantity or 1,
+                    min_quantity=target.until or target.quantity or 1,
                     derived=True,
                 )
             )
@@ -613,12 +794,16 @@ def _check_probes(
             probes.append(ResolvedProbe("dex_owned", species=target.species, derived=True))
         elif kind == "dex" and target.count is not None:
             probes.append(ResolvedProbe("dex_count", min_count=target.count, derived=True))
+        elif kind == "train" and target.level is not None:
+            probes.append(
+                ResolvedProbe("mon_level", slot=0, min_level=target.level, derived=True))
         elif kind == "train":
             out.append(
                 Reason(
                     "bad_probe",
                     "success_probes",
-                    "train needs a party_level or party_healthy success probe",
+                    "train needs a level, the one your first Pokemon is to reach (or a "
+                    "party_level or party_healthy success probe)",
                 )
             )
         elif kind == "team-prep":
@@ -631,14 +816,27 @@ def _check_probes(
                     )
                 )
         elif kind in ("talk", "fight"):
-            out.append(
-                Reason(
-                    "bad_probe",
-                    "success_probes",
-                    f"{kind} needs a flag, var or trainer probe so completion can be verified",
-                )
-            )
+            if target.map_key is not None and target.npc is not None:
+                probes.append(_met(kind, target, directory))
     return tuple(probes)
+
+
+def _met(kind: str, target: ResolvedTarget, directory: Any) -> ResolvedProbe:
+    """``talk``: a dialog with that person was held. ``fight``: the game marked the trainer as
+    beaten, or, for a person whose script names no trainer, a battle after meeting them did."""
+    people = getattr(directory, "people", None)
+    person = people(*target.map_key).get(target.npc) if callable(people) else None
+    if kind == "fight" and person is not None and person.trainer_ids:
+        flags = tuple(ResolvedProbe("flag", flag=TRAINER_FLAGS_START + trainer, derived=True)
+                      for trainer in person.trainer_ids)  # fmt: skip
+        return flags[0] if len(flags) == 1 else ResolvedProbe("any_of", children=flags,
+                                                              derived=True)  # fmt: skip
+    if kind == "fight" and person is not None and person.gone_flag:
+        met = ResolvedProbe("fought", map_key=target.map_key, npc=target.npc, derived=True)
+        gone = ResolvedProbe("gone", flag=person.gone_flag, derived=True)
+        return ResolvedProbe("any_of", children=(met, gone), derived=True)
+    return ResolvedProbe("talked" if kind == "talk" else "fought", map_key=target.map_key,
+                         npc=target.npc, derived=True)  # fmt: skip
 
 
 def _check_event_claims(objective: Objective, probes: tuple[ResolvedProbe, ...]) -> list[Reason]:

@@ -32,6 +32,9 @@ class Tables:
     def move(self, move_id):
         return self.moves[move_id]
 
+    def move_text(self, move_id):
+        return self.moves[move_id].name.title()
+
 
 def snapshot(item_id=289, moves=(13, 0, 0, 0), quantity=2):
     return NS(

@@ -6,7 +6,9 @@ from pokegent.actions._exec.menu_executor import select_menu_entry
 from pokegent.actions._exec.models import ExecutionKind, Interrupt, Tap, WaitUntil
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext
 from pokegent.actions.field.macros import _field_free_after_bag_failure
+from pokegent.actions.menu.dialog.macros import CursorMismatch, _navigate, menu_cursor
 from pokegent.actions.menu.start_party import refs as R
+from pokegent.actions.menu.start_party.detect import asked, item_animation
 from pokegent.games.gen3.firered.reader.menu_decoders import (
     decode_party_action,
     decode_party_menu,
@@ -151,6 +153,11 @@ def _party_prompt_candidate(snapshot) -> bool:
     )
 
 
+def _waits_for_a(current) -> bool:
+    ui = current.snapshot.ui
+    return ui is not None and any(p.waiting_for_button for p in ui.text.printers)
+
+
 def _party_input_ready(current) -> bool:
     """A settled party menu is the verifier's turn, not a reason to send more input."""
     ui = current.snapshot.ui
@@ -197,7 +204,7 @@ def select(ctx: StepContext):
             ),
             max_frames=90,
         )
-    if scene == R.PARTY_LIST and stable_key == "party:cancel":
+    if stable_key == "party:cancel":
         # The ROM's choose-mon list has no physical BACK row; B is its verified close input.
         # Keep BACK in the model so agent always has a way out, but never walk into a synthetic
         # cursor row that the game does not own.
@@ -333,6 +340,13 @@ def select(ctx: StepContext):
         for _ in range(3):  # the "already holding" text pauses at \p: A advances it, never YES
             if give_applied(observation) or not swap_message(observation):
                 break
+            if acknowledged:  # A is lost on a page that is still printing
+                observation = yield WaitUntil(
+                    lambda current: settled(current) or _waits_for_a(current), max_frames=600,
+                    failure_reason="swap message did not reach the yes/no prompt",
+                )
+                if not _waits_for_a(observation):
+                    break
             observation = yield Tap("a", hold_frames=4, wait_frames=60)
             acknowledged = True
         if acknowledged:
@@ -351,8 +365,8 @@ def select(ctx: StepContext):
             # No proven swap binding: zero confirmation.  Every identity premise (callback, slot,
             # PID, old/current item, bag count, YES/NO window) must hold before the single YES.
             yield Interrupt(
-                "party give reached an unverified swap prompt; refusing YES without a proven "
-                "prompt/member/item binding"
+                "party give reached an unverified swap prompt: the game asks whether to swap the "
+                "held items, which is not answered here"
             )
         return observation
     if scene != R.PARTY_LIST or stable_key == "party:cancel":
@@ -384,19 +398,38 @@ def select(ctx: StepContext):
             and any(task.func.name == "Task_HandleChooseMonInput" for task in ui.tasks.active)
         )
 
+    def accepted(current) -> bool:
+        """The choice opened its menu, or it asks further, answers, or shows the item's effect."""
+        if action_menu_ready(current):
+            return True
+        ui = current.snapshot.ui
+        if ui is None or not ui.valid:
+            return False
+        choosing = any(task.func.name == "Task_HandleChooseMonInput" for task in ui.tasks.active)
+        return not choosing and bool(asked(ui) or item_animation(ui))
+
     for _ in range(2):
-        if action_menu_ready(observation):
+        if accepted(observation):
             return observation
         observation = yield WaitUntil(
-            lambda current: action_menu_ready(current) or confirmation_retryable(current),
+            lambda current: accepted(current) or confirmation_retryable(current),
             max_frames=90,
         )
-        if action_menu_ready(observation):
+        if accepted(observation):
             return observation
         if not confirmation_retryable(observation):
             return observation
         observation = yield Tap("a", hold_frames=4, wait_frames=12)
     return observation
+
+
+def _answer(ctx: StepContext):
+    entry = int(ctx.args["entry"])
+    if entry < 0:
+        return (yield Tap("b", hold_frames=4, wait_frames=12))
+    if not (yield from _navigate(menu_cursor(ctx.snapshot), entry, menu_cursor, limit=4)):
+        raise CursorMismatch(f"the cursor did not reach entry {entry}; A not pressed")
+    return (yield Tap("a", hold_frames=4, wait_frames=12))
 
 
 def executor_specs() -> tuple[ExecutorSpec, ...]:
@@ -429,7 +462,7 @@ def executor_specs() -> tuple[ExecutorSpec, ...]:
         ),
         ExecutorSpec(
             R.REF_SELECT,
-            ExecutionKind.DETERMINISTIC,
+            ExecutionKind.MACRO,
             select,
             args={"item_id": Arg(int, required=False, min=1, max=65535)},
             # GIVE is the only selection that opens the bag and its item context menu on the way
@@ -452,4 +485,8 @@ def executor_specs() -> tuple[ExecutorSpec, ...]:
             settle_wall_s=90.0,
             failure_cleanup=_field_free_after_bag_failure,
         ),
+        ExecutorSpec(
+            R.REF_ANSWER, ExecutionKind.MACRO, _answer, args={"entry": Arg(int, min=-1, max=3)},
+            max_inputs=6, max_frames=240, settle_frames=600, settle_wall_s=40.0,
+        ),  # fmt: skip
     )

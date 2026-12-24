@@ -87,13 +87,20 @@ internet or execute instructions from issue text, game dialogue, logs or provide
    process, a free loopback port, a new run directory and explicit fresh/resume flags. Existing
    saves must survive the test. Do not start a second writer on the same live state.
 
-This is a guided setup using existing commands, **not** yet a one-command installer.
+The steps above are a guided setup using existing commands. `tools/install.sh` (Linux x86_64)
+automates the environment part; it does not replace the acceptance checks below.
 If a native helper refuses an existing prefix, preserve it and inspect before choosing a new one.
 The static doctor is available. Automated bootstrap, native and local-data/cache diagnostics,
 and independent fresh-agent acceptance remain tracked in
 [#555](https://github.com/aimd-labs/pokegent/issues/555).
 
 ## 3. Attach, play, verify
+
+**Shortcut:** `bash tools/install.sh`, then `~/.pokegent/bin/pokegent play --rom <path>` does
+the install, data setup, resume and bridge in one command ([play.md](docs/play.md)). Before you
+use it, tell the human that `play` turns on the open mode: the agent gets raw buttons and may
+confirm irreversible choices. Ask whether that is wanted; `field.open: false` turns it off.
+The steps below are the manual path.
 
 The external agent bridge is separate from the optional dashboard. Default to
 `--decider agent --autoplay off` for direct agent play. Follow the documented port and

@@ -1,8 +1,4 @@
-"""Small, model-facing facts for deliberate wild catches.
-
-The battle mechanics adapter remains the sole owner of damage and catch-rate math.  This module
-only labels the active foe and adds catch tactics to those already computed facts.
-"""
+"""What a catch of the active wild Pokemon would mean for the Pokedex and the objective."""
 
 from __future__ import annotations
 
@@ -68,7 +64,7 @@ def foe_facts(view: BattleView, snapshot: Any, objective: Any) -> dict[str, Any]
         if dex is not None and wanted == dex
         else "unknown"
         if new is None
-        else "new"
+        else "new to the Pokedex"
         if new
         else "already owned"
     )
@@ -83,44 +79,3 @@ def foe_facts(view: BattleView, snapshot: Any, objective: Any) -> dict[str, Any]
     elif wanted is not None:
         facts["wanted"] = None if dex is None else False
     return facts
-
-
-def add_ball_facts(facts: dict[str, Any], all_balls: list[dict[str, Any]]) -> dict[str, Any]:
-    """Add throw count and a factual sufficient-ball hint; never changes legality or ordering."""
-    chance = facts.get("catch_chance_pct")
-    if isinstance(chance, list) and chance and chance[0] is not None:
-        p = max(float(chance[0]), 0.01) / 100
-        facts["expected_balls"] = round(1 / p, 1)
-    elif chance == [100, 100]:
-        facts["expected_balls"] = 1.0
-    quantity = facts.get("quantity")
-    if isinstance(quantity, int):
-        facts["balls_left"] = quantity
-    return facts
-
-
-def render(facts: Mapping[str, Any]) -> list[str]:
-    out: list[str] = []
-    if facts.get("wanted_text"):
-        out.append(str(facts["wanted_text"]))
-    elif facts.get("foe_new_to_pokedex") is True:
-        out.append("NEW to the Pokedex")
-    elif facts.get("foe_new_to_pokedex") is False:
-        out.append("already owned in the Pokedex")
-    if isinstance(facts.get("expected_balls"), (int, float)):
-        out.append(f"expected balls {facts['expected_balls']}")
-    if isinstance(facts.get("balls_left"), int):
-        out.append(f"{facts['balls_left']} left")
-    return out
-
-
-def register_renderer() -> None:
-    from pokegent.options.render import register_fact_renderer
-
-    try:
-        register_fact_renderer("catch", render, before="ball")
-    except ValueError:
-        pass
-
-
-register_renderer()

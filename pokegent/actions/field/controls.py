@@ -13,6 +13,7 @@ and prompt policies.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from pokegent.actions._exec.models import Advance, ExecutionKind, Tap, WaitUntil
@@ -40,7 +41,9 @@ WALK_STEPS = (1, 4)
 MAX_WALK_STEPS = max(WALK_STEPS)
 #: frames a press may take to settle (a step is 16 frames, a turn 8; busy-but-owned frames wait)
 STEP_SETTLE = 80
-BUTTONS = ("A", "B", "START")
+#: a step onto a spinner, ice or a current ends where the ride ends
+RIDE_SETTLE = 1500
+BUTTONS = ("A", "B", "SELECT", "START")
 PRESS_HOLD, PRESS_WAIT = 2, 1
 #: Field moves usable from the party menu on the faced tile: key -> (name, move id).
 FIELD_MOVES = {
@@ -176,9 +179,10 @@ def control_options(snapshot: Any, scene: Any, *, start: bool = True) -> list[Op
     what_for = {
         "A": "talk, read or interact with what is in front",
         "B": "cancel",
+        "SELECT": "use the registered key item",
         "START": "open the start menu",
     }
-    for button in BUTTONS if start else BUTTONS[:2]:
+    for button in BUTTONS if start else BUTTONS[:-1]:
         what = what_for[button]
         options.append(Option(
             id=f"{PREFIX}:press:{button.lower()}",
@@ -274,13 +278,7 @@ def with_controls(draft: FrameDraft, ctx: BuildContext, *, start: bool = True) -
     controls = control_options(ctx.snapshot, ctx.scene, start=start)
     if not controls:
         reason = withheld_reason(ctx.snapshot, ctx.scene) or "no control applies"
-        return FrameDraft(
-            options=draft.options,
-            state_fingerprint=draft.state_fingerprint,
-            context={**draft.context, "controls": {"withheld": reason}},
-            deadline_ms=draft.deadline_ms,
-            all_options=draft.all_options,
-        )
+        return replace(draft, context={**draft.context, "controls": {"withheld": reason}})
     taken = {option.id for option in draft.options}
     context = dict(draft.context)
     try:
@@ -288,13 +286,13 @@ def with_controls(draft: FrameDraft, ctx: BuildContext, *, start: bool = True) -
     except Exception:
         facts = None
     if facts is not None:
+        if "map_view" in context:  # it draws both lists, and the options name their tiles
+            facts = {k: v for k, v in facts.items() if k not in ("warps", "objects", "map")}
         context["controls"] = facts
-    return FrameDraft(
+    return replace(
+        draft,
         options=(*draft.options, *(option for option in controls if option.id not in taken)),
-        state_fingerprint=draft.state_fingerprint,
         context=context,
-        deadline_ms=draft.deadline_ms,
-        all_options=draft.all_options,
     )
 
 
@@ -339,7 +337,7 @@ def walk(ctx: StepContext):
     for a still, ready avatar and ends as soon as fresh RAM no longer shows the d-pad as the
     player's, instead of waiting for the game to hand it back and pressing on (#683).
     """
-    from pokegent.actions.field.macros import BUTTON, STEP_HOLD, STEP_WAIT, TURN_HOLD, TURN_WAIT
+    from pokegent.actions.field.macros import BUTTON, STEP_HOLD, STEP_WAIT, face_after_rest
     from pokegent.pipeline import Observation
 
     direction = ctx.args["direction"]
@@ -347,14 +345,17 @@ def walk(ctx: StepContext):
     obs = Observation(ctx.snapshot, ctx.scene)
     player = ctx.snapshot.map.player
     if player.facing != direction:
-        obs = yield Tap(BUTTON[direction], hold_frames=TURN_HOLD, wait_frames=TURN_WAIT)
-        obs = yield WaitUntil(_boundary, max_frames=STEP_SETTLE)
+        before = _where(obs)
+        obs = yield from face_after_rest(obs, direction)
+        obs = yield WaitUntil(_boundary, max_frames=RIDE_SETTLE)
         if obs.scene.scene_id not in _MOVEMENT_SCENES or not _owns_input(obs):
             return obs
+        if _where(obs) != before:
+            return obs  # the press stepped instead of turning: look again before walking on
     for _ in range(steps):
         before = _where(obs)
         obs = yield Tap(BUTTON[direction], hold_frames=STEP_HOLD, wait_frames=STEP_WAIT)
-        obs = yield WaitUntil(_boundary, max_frames=STEP_SETTLE)
+        obs = yield WaitUntil(_boundary, max_frames=RIDE_SETTLE)
         if obs.scene.scene_id not in _MOVEMENT_SCENES:
             return obs  # the game took over; its own family owns the next decision
         if not _owns_input(obs):
@@ -362,6 +363,8 @@ def walk(ctx: StepContext):
         after = _where(obs)
         if after is None or after == before or after[:2] != before[:2]:
             return obs  # blocked, unreadable or a new map: stop here
+        if before is None or abs(after[2] - before[2]) + abs(after[3] - before[3]) > 1:
+            return obs  # the tile carried the avatar on: the way ahead is a different one
     return obs
 
 
@@ -413,7 +416,8 @@ def executor_specs(macros: Any) -> list[ExecutorSpec]:
                   # within the same bound (#690).
                   "steps": Arg(int, min=1, max=MAX_WALK_STEPS)},
             allowed_scenes=walk_allowed,
-            max_inputs=MAX_WALK_STEPS + 1, max_frames=(MAX_WALK_STEPS + 1) * (STEP_SETTLE + 10),
+            max_inputs=MAX_WALK_STEPS + 1,
+            max_frames=(MAX_WALK_STEPS + 1) * (STEP_SETTLE + 10) + RIDE_SETTLE,
             settle_frames=300, settle_wall_s=20.0, macro_manages_busy=True,
         ),  # fmt: skip
         ExecutorSpec(

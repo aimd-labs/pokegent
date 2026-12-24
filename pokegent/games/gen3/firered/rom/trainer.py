@@ -13,6 +13,9 @@ TRAINER_ENTRY_SIZE = 40
 TRAINER_COUNT = 743
 TRAINER_CLASS_ENTRY_SIZE = 13
 TRAINER_CLASS_COUNT = 100
+#: RIVAL (early, late) and CHAMPION: the game shows the name the player gave the rival, not the
+#: one in the ROM row (src/battle_message.c B_TXT_TRAINER1_NAME)
+RIVAL_CLASSES = frozenset({81, 89, 90})
 
 
 class TrainerRomError(ValueError):
@@ -103,7 +106,10 @@ class TrainerTable:
     def metadata_from_record(
         trainer_id: int, record: bytes, class_table: bytes
     ) -> tuple[int | None, str, str]:
-        """Decode metadata when the caller has already read the 40-byte ROM row."""
+        """Decode metadata when the caller has already read the 40-byte ROM row.
+
+        The name is empty for the rival: only the save knows it.
+        """
         if not 0 < trainer_id < TRAINER_COUNT:
             return None, "unknown", "unknown"
         if len(record) != TRAINER_ENTRY_SIZE:
@@ -116,7 +122,8 @@ class TrainerTable:
         else:
             start = trainer_class * TRAINER_CLASS_ENTRY_SIZE
             class_name = decode_gen3_text(class_table[start : start + TRAINER_CLASS_ENTRY_SIZE])
-        return trainer_id, class_name, decode_gen3_text(record[4:16])
+        name = "" if trainer_class in RIVAL_CLASSES else decode_gen3_text(record[4:16])
+        return trainer_id, class_name, name
 
     def _slice(self, address: int, size: int) -> bytes:
         offset = address - ROM_BASE

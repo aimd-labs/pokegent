@@ -8,6 +8,19 @@ The optional System One provider supports `agent`, `hybrid` (default), and `syst
 
 ## Start playing with your own agent
 
+Quick start on Linux x86_64 or WSL, with your own FireRed (USA, Rev 0) ROM:
+
+```sh
+git clone https://github.com/aimd-labs/pokegent.git
+cd pokegent
+bash tools/install.sh
+~/.pokegent/bin/pokegent play --rom /path/to/your/firered.gba
+```
+
+Then connect an agent, or add `--model` and `--base-url` to let a model play.
+[Play with your agent](docs/play.md) covers endpoints, MCP, shell and HTTP, saves and the open
+mode, which lets the agent make irreversible choices.
+
 **New user or agent? Start with [SETUP.md](SETUP.md).** It explains the initial conversation,
 supported ROMs, fresh/resume choice, local setup, external-agent mode and optional upstream
 contributions. The technical quick start below is for ROM-free development checks, not a

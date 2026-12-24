@@ -392,9 +392,19 @@ class MapState(_Frozen):
 
     def model_copy(self, *, update=None, deep=False):
         copied = super().model_copy(update=update, deep=deep)
-        if update and ("grid" in update or "layout" in update):
-            copied.__dict__.pop("_tile_cache", None)
+        if update:
+            # Cached properties travel in ``__dict__``: a changed state must not keep facts (above
+            # all ``digest``, the content identity) computed for the state it was copied from.
+            for name in ("digest", "connection_flags", "_tiles"):
+                copied.__dict__.pop(name, None)
+            if "grid" in update or "layout" in update:
+                copied.__dict__.pop("_tile_cache", None)
         return copied
+
+    @cached_property
+    def _tiles(self) -> dict[tuple[int, int], Tile]:
+        """Tiles already described under this state's own view (see :meth:`tile`)."""
+        return {}
 
     def raw_block(self, x: int, y: int) -> int:
         """``GetMapGridBlockAt``: the grid block, or the border block (collision forced) outside."""
@@ -493,6 +503,14 @@ class MapState(_Frozen):
     def tile(self, x: int, y: int, policy: DiscoveryPolicy | None = None) -> Tile:
         """The :class:`Tile` at map coordinates ``(x, y)`` (any coordinate; outside the grid it is
         the border). ``knowledge`` follows ``policy`` (default: the state's view window)."""
+        if policy is not None:
+            return self._describe_tile(x, y, policy)
+        tile = self._tiles.get((x, y))
+        if tile is None:
+            tile = self._tiles[(x, y)] = self._describe_tile(x, y, DiscoveryPolicy(view=self.view))
+        return tile
+
+    def _describe_tile(self, x: int, y: int, view_policy: DiscoveryPolicy) -> Tile:
         block = self.raw_block(x, y)
         undefined = block == K.MAPGRID_UNDEFINED
         behavior = self.behavior(x, y)
@@ -504,7 +522,6 @@ class MapState(_Frozen):
             (attrs & K.ATTR_ENCOUNTER_MASK) >> K.ATTR_ENCOUNTER_SHIFT, "?"
         )
         warp_index = next((w.index for w in self.warps if (w.x, w.y) == (x, y)), None)
-        view_policy = policy or DiscoveryPolicy(view=self.view)
         known = (x, y) in view_policy.seen or (
             self.player is not None
             and view_policy.view.contains(self.player.x, self.player.y, x, y)

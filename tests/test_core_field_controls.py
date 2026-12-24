@@ -449,7 +449,7 @@ def test_control_args_are_bounded():
     assert walk.check_args({"direction": "NE", "steps": 1}) is not None
     assert walk.max_inputs == controls.MAX_WALK_STEPS + 1
     press = specs[controls.PRESS]
-    assert press.check_args({"button": "SELECT"}) is not None
+    assert press.check_args({"button": "L"}) is not None
     move = specs[controls.FIELD_MOVE]
     assert move.check_args({"party_slot": 0, "move_id": I.MOVE_FLY}) is not None
 

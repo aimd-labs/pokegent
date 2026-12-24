@@ -17,7 +17,8 @@ provenance:
 
 # target: party_member = one option per party member (the party screen picks it); active = no target
 # (the item acts on the Pokemon on the field); field = no target, acts on both sides.
-# rule: hurt | has_status | fainted | boost_possible | wild_only | someone_asleep | unsupported
+# rule: hurt | has_status | fainted | boost_possible | wild_only | someone_asleep |
+#   pp_missing | unsupported
 classes:
   hp:
     label: restore HP
@@ -47,17 +48,10 @@ classes:
   pp:
     label: restore PP
     handler: pp_restore
-    target: active
-    rule: unsupported
-    unsupported: "extra menu steps (which move)"
+    target: party_member
+    rule: pp_missing
+    no_effect: {full_pp: "every move of the Pokemon has full PP"}
     consequence: "restores PP"
-  sacred_ash:
-    label: revive the whole party
-    handler: sacred_ash
-    target: active
-    rule: unsupported
-    unsupported: "extra menu steps"
-    consequence: "revives every fainted Pokemon"
   boost:
     label: raise a stat, critical-hit rate or protect the stats
     handler: stat_booster
@@ -77,18 +71,14 @@ classes:
     handler: poke_flute
     target: field
     rule: someone_asleep
-    # Rollout decision (2026-10-08): key items are not offered, like in the pre-fork constructor
-    # (b35a-items). The rule, the facts and the tests stay; `offer: true` offers the flute while
-    # someone sleeps (and keeps it a diagnostic, `nobody_asleep`, otherwise).
-    offer: false
-    no_effect: {nobody_asleep: "nobody in the battle is asleep"}
     consequence: "wakes up your X and the foe's Y; or: nobody is asleep, no effect (the turn is still spent)"
   berry_pouch:
     label: berry pouch
     handler: berry_pouch
     target: active
+    offer: false  # it only opens the list of berries; each berry is an item option
     rule: unsupported
-    unsupported: "extra menu steps"
+    unsupported: "each berry is an item option"
     consequence: "none (not offered)"
   ball:
     label: throw a ball

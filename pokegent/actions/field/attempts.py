@@ -20,6 +20,7 @@ import hashlib
 from collections import Counter, deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from pokegent.errors import ErrorCode
 from pokegent.games.gen3.firered.maps.obstacles import ROLES
@@ -203,6 +204,11 @@ class InterruptedApproach:
     player: tuple[int, int]
 
 
+def passing_flags(flags: Any) -> frozenset[int]:
+    """The flags a map forgets when it is left: how far a puzzle on it is solved."""
+    return frozenset(flag for flag in getattr(flags, "set_ids", ()) if flag < 0x20)
+
+
 @dataclass
 class AttemptLedger:
     limit: int = 3
@@ -210,6 +216,9 @@ class AttemptLedger:
     entries: dict[LedgerKey, Attempt] = field(default_factory=dict)
     #: Successfully read signs, scoped to the objective and map.
     sign_reads: set[SignReadKey] = field(default_factory=set)
+    #: (option, map group, map number) of what was looked at -> when, counted up
+    #: when a sign or thing was last looked at, counted up, and the map's passing flags then
+    looked_at: dict[tuple[str, int, int], tuple[int, frozenset[int]]] = field(default_factory=dict)
     #: Field moves declined at a prompt, scoped to the objective and map.
     field_move_declines: set[FieldMoveDeclineKey] = field(default_factory=set)
     #: Scripted blockers whose battle has started but whose durable field state must be checked
@@ -354,9 +363,12 @@ class AttemptLedger:
         return next((code for code, count in counts.items() if count >= TYPED_FAILURE_LIMIT), None)
 
     def record_sign_read(
-        self, option_id: str, map_key: tuple[int, int], goal_id: str | None
+        self, option_id: str, map_key: tuple[int, int], goal_id: str | None,
+        flags: Any = None,
     ) -> None:
         self.sign_reads.add((option_id, map_key[0], map_key[1], goal_id))
+        last = max((when for when, _ in self.looked_at.values()), default=0)
+        self.looked_at[(option_id, *map_key)] = last + 1, passing_flags(flags)
 
     def sign_was_read(self, option_id: str, map_key: tuple[int, int], goal_id: str | None) -> bool:
         return (option_id, map_key[0], map_key[1], goal_id) in self.sign_reads

@@ -68,7 +68,7 @@ def test_valid_tap_and_whitelisted_chord_reach_backend_and_release_keys(actor, f
     assert after.ram_digest != before.ram_digest
     assert after.keys_held == fake.pressed_keys() == frozenset()
     assert fake.button_down.call_args_list == [call(("a",)), call(("b", "right"))]
-    assert fake.tick.call_count == 7
+    assert fake.tick.call_args_list == [call(3), call(2), call(2)]  # whole runs, not frames
 
 
 @pytest.mark.parametrize("chord,reason", [

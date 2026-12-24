@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from pokegent.actions._exec.contracts import ActionContract, ExpectedState
+from pokegent.actions.menu.amount import amount_form
 from pokegent.actions.menu.shop import data as D
 from pokegent.actions.menu.shop import evidence as E
 from pokegent.actions.menu.shop import refs as R
@@ -122,6 +123,7 @@ class ShopBuilder:
                 ctx.snapshot,
                 objective_item=ctx.objective_item,
                 objective_quantity=ctx.objective_quantity,
+                any_amount=ctx.open,
             )
         if scene == R.BUY_CONFIRM:
             return self.buy_confirm(
@@ -138,7 +140,7 @@ class ShopBuilder:
         if scene == R.SELL_LIST:
             return self.sell_list(ctx.snapshot)
         if scene == R.SELL_QUANTITY:
-            return self.sell_quantity(ctx.snapshot)
+            return self.sell_quantity(ctx.snapshot, any_amount=ctx.open)
         if scene == R.SELL_CONFIRM:
             return self.sell_confirm(ctx.snapshot)
         if scene == R.SELL_DONE:
@@ -221,7 +223,6 @@ class ShopBuilder:
                 "owned": entry.quantity,
                 "price": price,
                 "sell_price": price,
-                "you_keep": entry.quantity - 1,
                 "protected_reason": reason,
             }
             facts.update(_sell_item_facts(self.tables, entry.item_id))
@@ -229,7 +230,8 @@ class ShopBuilder:
                 _option(
                     f"sell:{entry.item_id}:1",
                     f"Sell {name}",
-                    f"Sell one {name}; sells for {price} each."
+                    f"Sells for {price} each."
+                    + (" The clerk then asks how many." if entry.quantity > 1 else "")
                     if not reason
                     else f"Cannot sell {name}: {reason}.",
                     legal,
@@ -271,7 +273,7 @@ class ShopBuilder:
             },
         )
 
-    def sell_quantity(self, snapshot: StateSnapshot) -> FrameDraft:
+    def sell_quantity(self, snapshot: StateSnapshot, *, any_amount: bool = False) -> FrameDraft:
         item_id, current = E.selected_item(snapshot), E.quantity(snapshot)
         if self.tables is None:
             return _missing(R.SELL_QUANTITY, "ROM item data is unavailable")
@@ -281,29 +283,31 @@ class ShopBuilder:
         if item_id is None or current is None:
             return _missing(R.SELL_QUANTITY, "selected sell item or quantity is not readable")
         owned = _owned(snapshot, item_id)
-        maximum = owned
-        options = [
-            _option(
-                f"sell:{item_id}:{value}",
+        maximum = 0 if protected else min(99, owned)  # Task_InitSaleQuantitySelectInput
+        facts = _sell_item_facts(self.tables, item_id)
+
+        def sell(value: int) -> Option:
+            return _option(
+                f"quantity:{value}" if any_amount else f"sell:{item_id}:{value}",
                 f"Sell {value} {name}",
                 f"Sell {value}; sells for {price} each ({price * value} total).",
                 Legality.LEGAL,
                 facts={
                     "item_id": item_id,
-                    "quantity": value,
+                    "amount": value,
                     "sell_price": price,
                     "total": price * value,
                     "you_keep": owned - value,
-                    **_sell_item_facts(self.tables, item_id),
+                    **facts,
                 },
                 executor_ref=R.REF_SELL_QUANTITY,
                 executor_args={"target_quantity": value, "item_ref": item_id, "unit_price": price},
                 postcondition_ref=R.POST_MOVED_ON,
                 verb="SET_QUANTITY",
             )
-            for value in sorted({1, 2, 3, 5, maximum})
-            if 1 <= value <= maximum and not protected
-        ]
+
+        listed = {1, maximum} if any_amount else {1, 2, 3, 5, maximum}
+        options = [sell(value) for value in sorted(listed) if 1 <= value <= maximum]
         options.append(
             _option(
                 "back",
@@ -322,6 +326,7 @@ class ShopBuilder:
                 R.SELL_QUANTITY, item=item_id, current=current, money=_money(snapshot)
             ),
             context={"summary": f"Choose how many {name} to sell.", "item": name},
+            forms=(amount_form(maximum, sell),) if any_amount and maximum else (),
         )
 
     def sell_confirm(self, snapshot: StateSnapshot) -> FrameDraft:
@@ -344,7 +349,7 @@ class ShopBuilder:
         total = price * qty
         facts = {
             "item_id": item_id,
-            "quantity": qty,
+            "amount": qty,
             "sell_price": price,
             "total": total,
             "money": _money(snapshot),
@@ -378,7 +383,7 @@ class ShopBuilder:
                     "NO",
                     "Reject the sell quote and return to the item list.",
                     Legality.LEGAL,
-                    facts=facts,
+                    facts={"you_keep": owned},
                     executor_ref=R.REF_SELL_CONFIRM_NO,
                     executor_args={"target": 1},
                     postcondition_ref=R.POST_MOVED_ON,
@@ -413,7 +418,7 @@ class ShopBuilder:
                 _option(
                     "quit",
                     "QUIT",
-                    "Leave after the verified sale.",
+                    "Stop selling: back to the clerk's BUY, SELL, SEE YA.",
                     Legality.LEGAL,
                     executor_ref=R.REF_SELL_DONE_QUIT,
                     postcondition_ref=R.POST_MOVED_ON,
@@ -423,7 +428,7 @@ class ShopBuilder:
             state_fingerprint=fingerprint(
                 R.SELL_DONE, money=_money(snapshot), bag=_bag_fingerprint(snapshot)
             ),
-            context={"summary": "The sale result is verified. Continue or leave."},
+            context={"summary": "The sale is done."},
         )
 
     def buy_list(self, snapshot: StateSnapshot, *, objective_item: int | None = None) -> FrameDraft:
@@ -482,8 +487,7 @@ class ShopBuilder:
                         f"need {item.price}"
                     )
             legal = Legality.LEGAL if facts["money_sufficient"] else Legality.UNAVAILABLE
-            effect = facts["battle_effect"] or "has no supported battle-use effect"
-            description = f"Buy one {item.name}; {effect}."
+            description = self.tables.item_text(item.item_id)
             if unavailable_reason is not None:
                 description = f"Cannot buy {item.name}: {unavailable_reason}."
             options.append(
@@ -558,6 +562,7 @@ class ShopBuilder:
         *,
         objective_item: int | None = None,
         objective_quantity: int | None = None,
+        any_amount: bool = False,
     ) -> FrameDraft:
         item_id, current = E.selected_item(snapshot), E.quantity(snapshot)
         item = self._item(item_id)
@@ -569,7 +574,7 @@ class ShopBuilder:
         # quantity one) and was not a ROM fact.
         spendable = max(0, money)
         maximum = min(99, spendable // item.price)
-        values = sorted({1, 2, 3, 5, maximum})
+        values = sorted({1, maximum} if any_amount else {1, 2, 3, 5, maximum})
         objective_remaining: int | None = None
         objective_serving_quantity: int | None = None
         objective_affordable_max: int | None = None
@@ -580,10 +585,8 @@ class ShopBuilder:
                 objective_affordable_max = maximum if maximum < objective_remaining else None
                 if objective_serving_quantity > 0:
                     values = sorted({*values, objective_serving_quantity})
-        options = []
-        for value in values:
-            if value < 1:
-                continue
+
+        def buy(value: int) -> Option:
             total = value * item.price
             legal = Legality.LEGAL if total <= spendable else Legality.UNAVAILABLE
             facts = {
@@ -611,23 +614,23 @@ class ShopBuilder:
                         facts["objective_limit_reason"] = (
                             f"affordable max {objective_affordable_max}"
                         )
-            options.append(
-                _option(
-                    f"quantity:{value}",
-                    f"Buy {value} {item.name}",
-                    f"Set the quantity to {value}.",
-                    legal,
-                    facts=facts,
-                    executor_ref=R.REF_QUANTITY if legal.chooseable else None,
-                    executor_args={
-                        "target_quantity": value,
-                        "item_ref": item.item_id,
-                        "unit_cost": item.price,
-                    },
-                    postcondition_ref=R.POST_MOVED_ON if legal.chooseable else None,
-                    verb="SET_QUANTITY",
-                )
+            return _option(
+                f"quantity:{value}",
+                f"Buy {value} {item.name}",
+                f"Set the quantity to {value}.",
+                legal,
+                facts=facts,
+                executor_ref=R.REF_QUANTITY if legal.chooseable else None,
+                executor_args={
+                    "target_quantity": value,
+                    "item_ref": item.item_id,
+                    "unit_cost": item.price,
+                },
+                postcondition_ref=R.POST_MOVED_ON if legal.chooseable else None,
+                verb="SET_QUANTITY",
             )
+
+        options = [buy(value) for value in values if value > 0]
         options.append(
             _option(
                 "back",
@@ -651,6 +654,7 @@ class ShopBuilder:
                 "current_quantity": current,
                 "money": money,
             },
+            forms=(amount_form(maximum, buy),) if any_amount and maximum else (),
         )
 
     def buy_confirm(
@@ -714,9 +718,9 @@ class ShopBuilder:
                 _option(
                     "no",
                     "NO",
-                    "Cancel this purchase and return to the buy list.",
+                    "Buy nothing and return to the buy list.",
                     Legality.LEGAL,
-                    facts=facts,
+                    facts={"money": _money(snapshot)},
                     executor_ref=R.REF_CONFIRM_NO,
                     postcondition_ref=R.POST_MOVED_ON,
                     executor_args={"target": 1},
@@ -739,7 +743,7 @@ class ShopBuilder:
         objective_quantity: int | None = None,
     ) -> FrameDraft:
         context: dict[str, Any] = {
-            "summary": "The purchase result is on screen. Choose whether to continue or leave."
+            "summary": "The clerk asks if there is anything else you want. Continue or leave."
         }
         continue_facts: dict[str, Any] = {}
         quit_facts: dict[str, Any] = {}
@@ -755,9 +759,9 @@ class ShopBuilder:
             )
             progress = f"({owned}/{objective_quantity})"
             context["summary"] = (
-                f"The purchase result is on screen; goal met {progress}. Leave the shop."
+                f"Anything else? The goal is met {progress}. Leave the shop."
                 if met
-                else f"The purchase result is on screen; {remaining} more needed {progress}."
+                else f"Anything else? {remaining} more needed {progress}."
             )
             (quit_facts if met else continue_facts)["shop_serves_goal"] = True
         return FrameDraft(
@@ -775,7 +779,7 @@ class ShopBuilder:
                 _option(
                     "quit",
                     "QUIT",
-                    "Leave the shop after the verified purchase.",
+                    "Leave the shop.",
                     Legality.LEGAL,
                     executor_ref=R.REF_DONE_QUIT,
                     postcondition_ref=R.POST_MOVED_ON,

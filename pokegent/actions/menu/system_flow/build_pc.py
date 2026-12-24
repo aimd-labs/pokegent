@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 from pokegent.actions._exec.contracts import ActionContract
+from pokegent.actions.menu.amount import (
+    REF_SAVE,
+    amount_form,
+    amount_option,
+    confirm_options,
+    open_confirm,
+    open_dial,
+)
+from pokegent.actions.menu.system_flow import box as screen
 from pokegent.actions.menu.system_flow import foreign as F
+from pokegent.actions.menu.system_flow import forget, item_pc, tm_case
 from pokegent.actions.menu.system_flow import refs as R
 from pokegent.actions.menu.system_flow.evidence import Verdict
 from pokegent.actions.menu.system_flow.policy import SystemFlowOptions
@@ -16,6 +27,7 @@ from pokegent.options.models import Legality, Option, Risk, fingerprint
 from pokegent.options.registry import BuildContext, FrameDraft
 
 PARTY_SIZE = 6
+SHOWN = {"bag": "The bag is open.", "start_menu_subprompt": "Save the game?"}
 MAX_ROSTER = 150
 
 
@@ -32,11 +44,16 @@ def _mon_facts(mon: Any, tables: Any, *, summary: str | None = None) -> dict[str
     species = int(mon.species)
     name = None
     types: list[str] = []
+    level = _level(mon, tables)
+    hp = getattr(mon, "hp", None)
     if tables is not None:
         try:
             species_data = tables.species(species)
             name = species_data.name
-            types = [tables.type_name(t) for t in species_data.types]
+            types = [tables.type_name(t) for t in dict.fromkeys(species_data.types)]
+            if hp is None and level is not None:  # stored without HP; it comes out healed
+                bonus = 2 * species_data.base_hp + mon.ivs.hp + mon.evs.hp // 4
+                hp = bonus * level // 100 + level + 10
         except (AttributeError, KeyError, TypeError, ValueError):
             pass
     moves = []
@@ -55,7 +72,8 @@ def _mon_facts(mon: Any, tables: Any, *, summary: str | None = None) -> dict[str
         "personality": int(mon.personality),
         "species": species,
         "species_name": name,
-        "level": _level(mon, tables),
+        "level": level,
+        "hp": hp,
         "types": types,
         "key_moves": moves,
         "nickname": str(getattr(mon, "nickname", "")),
@@ -67,6 +85,21 @@ def _mon_label(facts: dict[str, Any]) -> str:
     name = facts["species_name"] or f"species {facts['species']}"
     level = f"Lv. {facts['level']}" if facts["level"] is not None else "level unknown"
     return f"{facts['nickname'] or name} ({name}, {level})"
+
+
+def _mon_details(facts: dict[str, Any]) -> str:
+    """What tells two of a kind apart: the box, HP, moves."""
+    moves = ", ".join(str(m["name"] or f"move {m['id']}") for m in facts["key_moves"])
+    return " ".join(
+        f"{part}."
+        for part in (
+            "box" in facts and f"In box {facts['box'] + 1}, place {facts['slot'] + 1}",
+            facts["hp"] is not None and f"HP {facts['hp']}",
+            "/".join(facts["types"]),
+            moves,
+        )
+        if part
+    )
 
 
 def _item_name(item_id: int, tables: Any) -> str:
@@ -94,11 +127,7 @@ def _action_option(
     return Option(
         id=f"{operation}:{pid}",
         label=f"{operation.title()} {_mon_label(facts)}",
-        description=(
-            f"{reason}."
-            if reason
-            else f"{operation.title()} this Pokemon selected by personality value {pid}."
-        ),
+        description=" ".join(filter(None, (reason and f"{reason}.", _mon_details(facts)))),
         legality=legal,
         facts=facts,
         executor_ref=R.REF_PC_STORAGE if legal.chooseable else None,
@@ -325,7 +354,12 @@ def _storage_main(
             selected=verdict.evidence.get("selected"),
             storage=getattr(storage, "occupied", None),
         ),
-        context={"summary": "Choose a Pokémon-storage operation.", "repetition_scope": "pc"},
+        context={
+            "summary": "Choose a Pokémon-storage operation."
+            + (" WITHDRAW is not possible: the party is full. Deposit one first, or swap with MOVE."
+               if party_count >= PARTY_SIZE else ""),
+            "repetition_scope": "pc",
+        },  # fmt: skip
         deadline_ms=10000,
     )
 
@@ -592,10 +626,135 @@ def _player_pc(snapshot: Any, phase: str, options: SystemFlowOptions) -> FrameDr
     )
 
 
+def _place_in_box(snapshot: Any, tables: Any, box: int, slot: int) -> Option:
+    storage = snapshot.storage
+    mon = storage.boxes[box][slot]
+    return Option(
+        id=f"move:place:box:{box}:{slot}",
+        label=f"Place in box {box + 1}, slot {slot + 1}",
+        description="Place into an empty slot or swap with the Pokémon shown there.",
+        legality=Legality.LEGAL,
+        executor_ref=R.REF_PC_MOVE_PLACE,
+        executor_args={
+            "pid": int(storage.held_mon.personality),
+            "target_kind": "box",
+            "target_box": box,
+            "target_slot": slot,
+        },
+        postcondition_ref=R.POST_PC_MOVE_PLACED,
+        risk=Risk.NORMAL,
+        facts={
+            "operation": "move",
+            "move_phase": "place",
+            "box": box,
+            "slot": slot,
+            "destination": "empty" if mon is None else "swap",
+            "occupant": _mon_facts(mon, tables) if mon is not None else None,
+        },
+    )
+
+
+def _place_in_party(snapshot: Any, tables: Any, slot: int) -> Option:
+    # Only a held egg is proven unable to battle here. The reader decodes
+    # gStorage.movingMon with decode_party_mon (HP consistency only, no held-specific
+    # read confidence), so non-egg held HP is not admitted as positive proof.
+    held = snapshot.storage.held_mon
+    member = next((mon for mon in snapshot.party if int(mon.slot) == slot), None)
+    others = [_battle_capable(mon) for mon in snapshot.party if mon is not None and mon != member]
+    capable = _battle_capable(member)  # False for a free place: nobody leaves the party
+    legal, reason = Legality.LEGAL, None
+    if not _party_readable(snapshot):
+        legal = Legality.UNKNOWN
+        reason = "party read is not proven: cannot verify battle-capable members"
+    elif capable is False or True in others:
+        pass
+    elif capable is True and getattr(held, "is_egg", None) is True and None not in others:
+        legal = Legality.UNAVAILABLE
+        reason = "cannot replace the last battle-capable party Pokemon with an egg"
+    else:
+        legal = Legality.UNKNOWN
+        reason = "party or held HP is unreadable: cannot prove one remains"
+    return Option(
+        id=f"move:place:party:{slot}",
+        label=f"Place in party slot {slot + 1}",
+        description="Place into or swap with the Pokémon shown in this party slot.",
+        legality=legal,
+        executor_ref=R.REF_PC_MOVE_PLACE if legal.chooseable else None,
+        executor_args=(
+            {"pid": int(held.personality), "target_kind": "party", "target_slot": slot}
+            if legal.chooseable
+            else {}
+        ),
+        postcondition_ref=R.POST_PC_MOVE_PLACED if legal.chooseable else None,
+        risk=Risk.NORMAL,
+        facts={
+            "operation": "move",
+            "move_phase": "place",
+            "party_slot": slot,
+            "destination": "swap" if member is not None else "empty",
+            "occupant": _mon_facts(member, tables) if member is not None else None,
+            **({"reason": reason} if reason else {}),
+        },
+    )
+
+
+def _over_the_boxes(ctx: BuildContext, draft: FrameDraft, snapshot: Any, tables: Any) -> FrameDraft:
+    """Open mode: the summary and the ways that go beyond the listed options."""
+    storage = snapshot.storage
+    mode = storage.box_option
+    full = _party_count(snapshot) >= PARTY_SIZE
+    box_no = int(storage.current_box) + 1
+
+    def place(kind: str, box_index: int, slot: int) -> Option | str:
+        if kind == "party" and slot > _party_count(snapshot):
+            return f"the next free place of the party is {_party_count(snapshot) + 1}"
+        option = (_place_in_party(snapshot, tables, slot) if kind == "party"
+                  else _place_in_box(snapshot, tables, box_index, slot))  # fmt: skip
+        return option if option.legality.chooseable else str(option.facts["reason"])
+
+    if storage.is_holding_mon:
+        name = _mon_label(_mon_facts(storage.held_mon, tables)) if storage.held_mon else "a Pokemon"
+        text = f"You carry {name}. Box {box_no} is shown. It has to be put down before you leave."
+        return replace(
+            draft, options=draft.options[1:-1],
+            forms=(screen.place_form(snapshot, place),),
+            context={**draft.context, "summary": text},
+        )  # fmt: skip
+    mine = {0: "WITHDRAW POKEMON", 1: "DEPOSIT POKEMON", 2: "MOVE POKEMON", 3: "MOVE ITEMS"}
+    text = f"{mine.get(mode, 'Pokemon storage')}. Box {box_no} is shown."
+    if mode == screen.WITHDRAW and full:
+        text += (" The party is full, so nothing can be withdrawn: deposit one first, or use MOVE"
+                 " POKEMON to swap two.")  # fmt: skip
+    if mode in (screen.WITHDRAW, screen.ITEMS) and (full or mode == screen.ITEMS):
+        text += f" In it by place: {screen.contents(storage, tables) or 'nothing'}."
+    return replace(
+        draft,
+        options=(*draft.options, screen.BOX_MENU) if mode != screen.DEPOSIT else draft.options,
+        forms=screen.forms(snapshot, mode),
+        context={**draft.context, "summary": text},
+    )
+
+
 def pc_main(
     ctx: BuildContext, snapshot, verdict: Verdict, options: SystemFlowOptions
 ) -> FrameDraft:
+    storage, evidence = snapshot.storage, verdict.evidence
+    if evidence.get("menu") == "pc_storage" and storage is not None:
+        if ctx.open and evidence["phase"] != "storage":
+            return screen.question(snapshot, verdict)
+        if evidence["phase"] == "storage_menu":  # without the open mode B is the only answer
+            phase = "storage_error" if int(storage.ui_state) == 2 else "storage_other"
+            verdict = replace(verdict, evidence={**evidence, "phase": phase})
+    if ctx.open and evidence.get("menu") in {"player_pc", "player_pc_items"}:
+        if (asks := _amount_frame(snapshot, verdict.scene_id)) is not None:
+            return asks
+        tables = options.game_tables()
+        return item_pc.frame(snapshot, evidence["phase"], lambda item: _item_name(item, tables))
     draft = _pc_main(ctx, snapshot, verdict, options)
+    if ctx.open:
+        if evidence.get("menu") == "pc_storage" and storage is not None:
+            return _over_the_boxes(ctx, draft, snapshot, options.game_tables())
+        return draft
     if verdict.evidence.get("menu") in {"pc_menu", "pc_storage"}:
         draft = replace(draft, context={**draft.context, "team_review":
                         team_review(replace(ctx, snapshot=snapshot), options.game_tables())})
@@ -784,7 +943,7 @@ def _pc_main(
                 option = Option(
                     id=f"move:{int(mon.personality)}",
                     label=f"Pick up {_mon_label(facts)}",
-                    description="Pick up this Pokémon; the next RAM-backed move screen chooses its destination.",  # noqa: E501
+                    description=_mon_details(facts),
                     legality=Legality.LEGAL,
                     executor_ref=R.REF_PC_MOVE,
                     executor_args={"pid": int(mon.personality), "box": box, "slot": slot},
@@ -795,91 +954,17 @@ def _pc_main(
                 )
                 actions.append(option)
         elif holding is True and storage.held_mon is not None:
-            destination_options: list[Option] = []
             current_box = int(storage.current_box)
-            destination_slots = sorted(
-                enumerate(storage.boxes[current_box]), key=lambda row: row[1] is not None
-            )
-            for slot, mon in destination_slots:
-                destination_options.append(
-                    Option(
-                        id=f"move:place:box:{current_box}:{slot}",
-                        label=f"Place in box {current_box + 1}, slot {slot + 1}",
-                        description="Place into an empty slot or swap with the Pokémon shown there.",  # noqa: E501
-                        legality=Legality.LEGAL,
-                        executor_ref=R.REF_PC_MOVE_PLACE,
-                        executor_args={
-                            "pid": int(storage.held_mon.personality),
-                            "target_kind": "box",
-                            "target_box": current_box,
-                            "target_slot": slot,
-                        },
-                        postcondition_ref=R.POST_PC_MOVE_PLACED,
-                        risk=Risk.NORMAL,
-                        facts={
-                            "operation": "move",
-                            "move_phase": "place",
-                            "box": current_box,
-                            "slot": slot,
-                            "destination": "empty" if mon is None else "swap",
-                            "occupant": _mon_facts(mon, tables) if mon is not None else None,
-                        },
-                    )
-                )
-            # Only a held egg is proven unable to battle here. The reader decodes
-            # gStorage.movingMon with decode_party_mon (HP consistency only, no held-specific
-            # read confidence), so non-egg held HP is not admitted as positive proof.
-            held_egg = getattr(storage.held_mon, "is_egg", None) is True
-            party_readable = _party_readable(snapshot)
-            for member in snapshot.party:
-                target_capable = _battle_capable(member)
-                others = [
-                    other
-                    for other in snapshot.party
-                    if other is not None and other is not member
-                ]
-                another_capable = any(_battle_capable(other) is True for other in others)
-                another_unknown = any(_battle_capable(other) is None for other in others)
-                if not party_readable:
-                    legal = Legality.UNKNOWN
-                    reason = "party read is not proven: cannot verify battle-capable members"
-                elif target_capable is False or another_capable:
-                    legal = Legality.LEGAL
-                    reason = None
-                elif target_capable is True and held_egg and not another_unknown:
-                    legal = Legality.UNAVAILABLE
-                    reason = "cannot replace the last battle-capable party Pokemon with an egg"
-                else:
-                    legal = Legality.UNKNOWN
-                    reason = "party or held HP is unreadable: cannot prove one remains"
-                destination_options.append(
-                    Option(
-                        id=f"move:place:party:{int(member.slot)}",
-                        label=f"Place in party slot {int(member.slot) + 1}",
-                        description="Place into or swap with the Pokémon shown in this party slot.",
-                        legality=legal,
-                        executor_ref=R.REF_PC_MOVE_PLACE if legal.chooseable else None,
-                        executor_args=(
-                            {
-                                "pid": int(storage.held_mon.personality),
-                                "target_kind": "party",
-                                "target_slot": int(member.slot),
-                            }
-                            if legal.chooseable
-                            else {}
-                        ),
-                        postcondition_ref=R.POST_PC_MOVE_PLACED if legal.chooseable else None,
-                        risk=Risk.NORMAL,
-                        facts={
-                            "operation": "move",
-                            "move_phase": "place",
-                            "party_slot": int(member.slot),
-                            "destination": "swap",
-                            "occupant": _mon_facts(member, tables),
-                            **({"reason": reason} if reason else {}),
-                        },
-                    )
-                )
+            free_first = sorted(enumerate(storage.boxes[current_box]), key=lambda row: bool(row[1]))
+            destination_options = [
+                *(_place_in_box(snapshot, tables, current_box, slot) for slot, _ in free_first),
+                *(_place_in_party(snapshot, tables, int(mon.slot)) for mon in snapshot.party),
+            ]
+            if ctx.open:
+                destination_options = [
+                    option for option in destination_options[:1]
+                    if option.facts["destination"] == "empty"
+                ]  # fmt: skip
             actions.extend(destination_options)
         if holding is False:
             actions.append(
@@ -910,6 +995,29 @@ def _pc_main(
             "repetition_scope": "pc_choice",
         },
         deadline_ms=10000,
+    )
+
+
+def _amount_frame(snapshot: Any, scene_id: str) -> FrameDraft | None:
+    if (question := open_dial(snapshot.ui)) is None:
+        return None
+    verb, _, most = question
+    cancel = Option(
+        id="cancel",
+        label="Back",
+        description="Press B: no amount is chosen.",
+        legality=Legality.LEGAL,
+        executor_ref=R.REF_PRESS_B,
+        postcondition_ref=R.POST_MOVED_ON,
+        risk=Risk.LOW,
+        verb="CANCEL",
+        facts={"escape": True},
+    )
+    return FrameDraft(
+        options=(*(amount_option(verb, n) for n in sorted({1, most})), cancel),
+        state_fingerprint=fingerprint(scene_id, amount=most),
+        context={"summary": f"The game asks how many to {verb}: 1 to {most}."},
+        forms=(amount_form(most, partial(amount_option, verb)),),
     )
 
 
@@ -965,8 +1073,29 @@ def foreign_menu(
         },
     )
     built = (confirm, cancel) if menu_type == "start_menu_subprompt" else (cancel,)
+    if ctx.open and len(built) == 2:
+        built = tuple(
+            option.model_copy(update={"label": label, "description": effect, **how})
+            for option, label, effect, how in zip(built, ("YES", "NO"), (
+                "Save the game. The question on the screen says which earlier save it replaces.",
+                "Do not save.",
+            ), ({"executor_ref": REF_SAVE, "executor_args": {"entry": 0}}, {}))
+        )  # fmt: skip
+    if ctx.open and forget.is_open(snapshot.ui):
+        return forget.frame(snapshot, cancel, options.game_tables())
+    if ctx.open and (asks := _amount_frame(snapshot, verdict.scene_id)) is not None:
+        return asks
+    if ctx.open and verdict.evidence.get("menu") == "tm_case" and not open_confirm(snapshot.ui):
+        return tm_case.frame(snapshot, verdict, options.game_tables())
+    if ctx.open and open_confirm(snapshot.ui):
+        return FrameDraft(
+            options=confirm_options(),
+            state_fingerprint=fingerprint(verdict.scene_id, menu=entry.menu, asks="confirm"),
+            context={"summary": "The game asks if you really want to do this with the item."},
+        )
     return FrameDraft(
         options=built,
         state_fingerprint=fingerprint(verdict.scene_id, menu=entry.menu),
-        context={"summary": f"The {entry.menu.replace('_', ' ')} is open and no plan owns it."},
+        context={"summary": SHOWN[menu_type] if ctx.open and menu_type in SHOWN
+                 else f"The {entry.menu.replace('_', ' ')} is open."},
     )

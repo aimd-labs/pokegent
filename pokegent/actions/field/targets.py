@@ -22,35 +22,23 @@ position of something that moves.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from typing import Any
 
 from pokegent.actions.field import nav as N
 from pokegent.games.gen3.firered.maps import map_constants as K
 from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info
+from pokegent.games.gen3.firered.maps.map_names import map_label, map_name
 from pokegent.games.gen3.firered.maps.map_schema import Facing, MapObject, MapState, WarpInfo
 from pokegent.games.gen3.firered.maps.obstacles import ROLES, from_object
 
 # -- naming ---------------------------------------------------------------------------------------
 
-_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z0-9])")
-_FLOOR = re.compile(r"B?\d+F|\d+")
-
-
 def pretty_map_name(name: str | tuple[int, int] | None) -> str:
     """``PewterCity_PokemonCenter_1F`` -> ``Pewter City, Pokemon Center 1F``."""
     if isinstance(name, tuple):
-        from pokegent.games.gen3.firered.maps.map_names import map_name
-
         name = map_name(*name)
-    if not name:
-        return "an unknown place"
-    parts = [_CAMEL.sub(" ", part) for part in name.split("_") if part]
-    if len(parts) > 1 and _FLOOR.fullmatch(parts[-1]):
-        last = parts.pop()
-        parts[-1] += f" {last}"
-    return ", ".join(parts)
+    return map_label(name) if name else "an unknown place"
 
 
 # -- model ----------------------------------------------------------------------------------------
@@ -885,6 +873,8 @@ def plan_target(nav: N.Navigator, search: N.Search, target: Target) -> Plan | No
             return pinned[1]
         return best[1] if best else None
 
+    if target.info.get("ride"):
+        return _ride_plan(nav, search, target)
     facing_now = nav.state.player.facing if nav.state.player else None
     for approach in target.approaches:
         node = search.best_at(*approach.stand)
@@ -914,6 +904,27 @@ def plan_target(nav: N.Navigator, search: N.Search, target: Target) -> Plan | No
         if best is None or key < (best[0], best[1].length):
             best = (cost, plan)
     return best[1] if best else None
+
+
+def ride_target(x: int, y: int) -> Target:
+    """Step onto a tile that carries the player along (spinner, ice, current) and ride it out."""
+    return Target(f"tile:{x}:{y}", "tile", "none", f"Step onto {x},{y}", (), at=(x, y),
+                  info={"x": x, "y": y, "ride": True})  # fmt: skip
+
+
+def _ride_plan(nav: N.Navigator, search: N.Search, target: Target) -> Plan | None:
+    best: Plan | None = None
+    x, y = target.at
+    for direction, (vx, vy) in K.VECTOR.items():
+        node = search.best_at(x - vx, y - vy)
+        step = nav.step(node, direction) if node is not None else None
+        if step is None or step[1].forced_tiles[:1] != (target.at,) or node in search.terminal:
+            continue
+        cost = search.cost[node] + step[1].cost
+        if best is None or cost < best.cost:
+            best = Plan(target, (*search.path_to(node), step[1]),
+                        Approach(step[1].dst, None), cost, None)  # fmt: skip
+    return best
 
 
 def _step_off_and_back(nav: N.Navigator, start: N.Node) -> tuple[N.Move, ...] | None:

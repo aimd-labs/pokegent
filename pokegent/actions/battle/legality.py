@@ -25,7 +25,7 @@ from typing import Any
 
 from pokegent.actions.battle import item_classes as IC
 from pokegent.actions.battle import state as S
-from pokegent.actions.battle.view import BattleView, MonView, sleepers_on_the_field
+from pokegent.actions.battle.view import BattleView, MonView
 from pokegent.options.models import Legality
 
 MOVE_STRUGGLE = 165
@@ -212,6 +212,11 @@ def switch_verdict(view: BattleView, slot: int, *, forced: bool) -> Verdict:
         # The game refuses every currently deployed player mon, even during a
         # forced replacement.  In doubles this also excludes the partner.
         return unavailable("already_in_battle")
+    if any(
+        partner.switching_to == mon.personality and partner.battler != view.player.battler
+        for partner in view.block.player_battlers
+    ):
+        return unavailable("already_chosen_for_your_other_battler")
     if mon.is_egg:
         return unavailable("egg")
     if not forced:
@@ -235,7 +240,7 @@ def escape_verdict(view: BattleView) -> Verdict:
         return unknown("player_battler_unreadable")
     info = view.block.lookups.items.get(me.item)
     if (info and info.hold_effect == HOLD_EFFECT_CAN_ALWAYS_RUN) or me.ability == ABILITY_RUN_AWAY:
-        return Verdict(Legality.LEGAL, None, {"guaranteed": True})
+        return Verdict(Legality.LEGAL, None, {"guaranteed": True, "escape_chance_pct": [100, 100]})
     cause = trap_cause(view)
     if cause == "unknown":
         return unknown("trap_state_unreadable")
@@ -266,6 +271,11 @@ def item_role(view: BattleView, item_id: int) -> str | None:
     return info.role if info else None
 
 
+def berry_pouch(view: BattleView) -> int | None:
+    """The key item whose list holds the berries, if the player has it."""
+    return next((i for i in view.bag if item_role(view, i) == "berry_pouch"), None)
+
+
 def item_classes(view: BattleView, item_id: int) -> tuple[IC.ItemClass, ...]:
     """The offered item-use classes of a bag item (empty: it has none)."""
     classes = IC.load().classes_of(view.block.lookups.items.get(item_id))
@@ -284,6 +294,8 @@ def _member_code(
 ) -> str | None:
     """Why a party-target class cannot change ``mon`` (``None``: it can), per
     ``PokemonUseItemEffects``."""
+    if cls.rule == "pp_missing":  # a fainted Pokemon gets its PP back as well
+        return None if mon.pp_missing else "full_pp"
     if cls.rule == "fainted":  # the Revive family only works on a fainted Pokemon
         return None if mon.fainted else "not_fainted"
     if mon.fainted:
@@ -340,8 +352,8 @@ def item_target_verdicts(view: BattleView, item_id: int) -> list[tuple[int, Verd
     role = info.role if info else None
     if role == "ball" or pocket == "poke_balls":
         return []
-    if pocket not in MENU_POCKET:
-        return []  # TM/HM case and berry pouch contents are not battle bag entries
+    if pocket not in MENU_POCKET and not (pocket == "berries" and berry_pouch(view)):
+        return []  # the TM CASE does not open in battle
     if role == "none":
         return []  # no battle use: it does not appear in the battle options at all
     if role is None:
@@ -373,7 +385,7 @@ def item_target_verdicts(view: BattleView, item_id: int) -> list[tuple[int, Verd
 
 def _active_verdict(view: BattleView, cls: IC.ItemClass, info: S.ItemInfo | None) -> Verdict:
     if cls.rule == "someone_asleep":
-        return _item_verdict(cls, None if sleepers_on_the_field(view) else "nobody_asleep")
+        return _item_verdict(cls, None)  # it plays in any case; the facts say whom it wakes
     if cls.rule == "wild_only":
         return _item_verdict(cls, "trainer_battle" if view.is_trainer else None)
     if cls.rule == "boost_possible":
@@ -389,4 +401,6 @@ def ball_verdict(view: BattleView, ball_id: int) -> Verdict:
         return unavailable("trainer_battle")
     if view.kind != "wild":
         return unsupported(f"{view.kind}_battle")
+    if view.block.type_flags & S.BATTLE_TYPE_GHOST:  # also when the Silph Scope shows what it is
+        return unavailable("the_ghost_dodges_every_ball")
     return Verdict(Legality.CONDITIONAL, None, {"catch_uncertain": True})

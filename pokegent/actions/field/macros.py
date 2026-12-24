@@ -43,6 +43,7 @@ from pokegent.actions._exec.models import (
     WaitUntil,
 )
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext
+from pokegent.actions.battle.detect import CB2_BERRY_POUCH, POUCH_PHASES, WHICH_MOVE_TASK
 from pokegent.actions.field import builder as B
 from pokegent.actions.field import cut_door, fieldmenu, fishing, fly, thin_ice
 from pokegent.actions.field import evidence as E
@@ -59,10 +60,6 @@ from pokegent.games.gen3.firered.maps import map_constants as K
 from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info
 from pokegent.games.gen3.firered.maps.map_motion import predict_step, traverse_forced
 from pokegent.games.gen3.firered.maps.map_schema import MapState
-from pokegent.games.gen3.firered.reader.ui_schemas import (
-    stale_generic_window,
-    stale_yes_no_window,
-)
 from pokegent.games.gen3.moves.learn import confirm_learning
 from pokegent.games.gen3.moves.learn import replace_move as forget_move_macro
 from pokegent.pipeline import Observation
@@ -72,8 +69,9 @@ _MOVEMENT_SCENES = frozenset({E.FREE, E.DARKNESS})
 
 TURN_HOLD, TURN_WAIT = 4, 1  # < 8: the game only turns
 # The press has to survive the tail of the previous step: the avatar finishes walking before the
-# game looks at a turn, so hold until the target facing is read, at most this many frames.
-TURN_HOLD_MAX = 16
+# game looks at a turn, so hold until the target facing is read, at most this many frames. After a
+# bump into a wall the avatar walks on the spot for 32 frames first.
+TURN_HOLD_MAX = 40
 STEP_HOLD, STEP_WAIT = 6, 1  # 1..16: exactly one tile
 # A mounted edge transition needs a little more input time than a mounted tile step: the
 # connection seam is reached after the avatar's final bike movement has settled.
@@ -85,9 +83,10 @@ DOOR_HOLD = 6  # facing north in front of a warp door: the press starts the door
 ARROW_HOLD = 4
 ARROW_MAX_HOLD = 70  # bounded fallback for directional warps that do not start immediately
 
-MAX_REPLANS = 5
+MAX_REPLANS = 12
 NPC_WAITS = 4  # bounded waits for a walking NPC to leave the way
 NPC_WAIT_FRAMES = 12
+FOLLOW_REPLANS = 24  # a walking person is followed for this many new plans
 MAP_RETRIES = 3  # an unreadable map block around a transition: re-read this often
 UNKNOWN = "scene.unknown"
 UNKNOWN_WAITS = 40  # a transition frame no detector names (an unnamed callback): wait, never press
@@ -110,6 +109,35 @@ TM_CASE_ITEM, TM_CASE_POCKET = I.ITEM_TM_CASE, 1
 KEY_ITEMS_POCKET = 1
 # TM/HM teaching uses the verified TM Case path above.
 TMHM_POCKET = 3
+
+
+def turn(direction: str, start: MapState) -> Tap:
+    """Face ``direction`` without stepping: the button is up again as soon as the turn is read, or
+    the press did something else and left the spot of ``start``."""
+    spot = start.player.avatar_x, start.player.avatar_y
+
+    def turned(obs) -> bool:
+        state = obs.snapshot.map
+        # No map, no turn: a battle began, and holding on would press into it.
+        return (state is None or state.player is None or state.player.facing == direction
+                or _map_key(state) != _map_key(start) or not _at(state, spot))  # fmt: skip
+
+    return Tap(BUTTON[direction], hold_frames=TURN_HOLD, wait_frames=TURN_WAIT,
+               until=turned, until_hint=("player_facing", direction),
+               max_hold_frames=TURN_HOLD_MAX)  # fmt: skip
+
+
+def face_after_rest(
+    obs: Observation, direction: str
+) -> Generator[Step, Observation, Observation]:
+    """Turn once the avatar stands: right after a bump the game still counts it as walking, and a
+    press in another direction would step there without turning."""
+    for _ in range(TURN_HOLD_MAX // 2):
+        player = obs.snapshot.map.player if obs.snapshot.map is not None else None
+        if player is None or player.running_state == 0:
+            break
+        obs = yield Advance(2)
+    return (yield turn(direction, obs.snapshot.map))
 
 
 def party_item_use_verified(
@@ -151,6 +179,19 @@ def _begin_teach_input_budget(ctx: StepContext) -> int:
         + max(0, len(key_items) - 1)
         + max(0, len(machines) - 1)
     )
+
+
+BERRY_POUCH_ITEM = 365
+
+
+def _pouch_phase(observation) -> str | None:
+    """What the open BERRY POUCH waits for: ``pouch_list`` or ``pouch_context``."""
+    ui = observation.snapshot.ui
+    if (ui is None or not ui.valid or ui.main.callback2 is None or ui.field.fade_active is not False
+            or ui.main.callback2.ptr & ~1 != CB2_BERRY_POUCH):
+        return None
+    return next((POUCH_PHASES[task.func.ptr & ~1] for task in ui.tasks.active
+                 if task.func.ptr & ~1 in POUCH_PHASES), None)  # fmt: skip
 
 
 _BAG_POCKET = {
@@ -386,11 +427,17 @@ def _task_active(ui, name: str) -> bool:
 
 
 def _free_field_observation(obs) -> bool:
+    """The avatar takes input: overworld running, no script, controls not locked, no forced move.
+
+    Every script and every menu the overworld opens, START included, locks the field controls
+    (``sLockFieldControls``) until it is done. Window, list, bag and party structures are not
+    asked: they stay behind in RAM after a screen closed and say nothing about the present.
+    """
     snapshot = obs.snapshot
     ui = snapshot.ui
     if ui is None or not ui.valid or ui.main.callback2 is None or ui.menu is None:
         return False
-    menu = ui.menu
+    start = ui.menu.start_menu
     return bool(
         obs.scene.scene_id in _MOVEMENT_SCENES
         and not obs.scene.busy
@@ -400,22 +447,7 @@ def _free_field_observation(obs) -> bool:
         and ui.field.forced_movement is False
         # positively observed ready input: preventStep False, no pending forced move (#683)
         and E.input_withheld(snapshot, map_required=False) is None
-        and not any(
-            (
-                menu.start_menu is not None and menu.start_menu.task_active,
-                menu.bag is not None and menu.bag.active_hint is True,
-                menu.party is not None and menu.party.active_hint is True,
-                menu.list_menu is not None and menu.list_menu.window_in_use,
-                menu.menu is not None
-                and menu.menu.window_in_use
-                and not stale_yes_no_window(ui)
-                and not stale_generic_window(ui),
-                menu.yes_no is not None
-                and menu.yes_no.window_in_use
-                and not stale_yes_no_window(ui),
-                menu.summary_screen_open,
-            )
-        )
+        and not (start is not None and start.task_active)
     )
 
 
@@ -517,6 +549,20 @@ def _field_free_after_bag_failure(actor, perceiver, _ctx) -> None:
             actor.tap(button, MENU_HOLD, MENU_WAIT)
         obs = perceiver.observe()
     raise RuntimeError("bag failure cleanup did not restore field control")
+
+
+def _stands_at_the_other_end(state: MapState, target: T.Target) -> bool:
+    """A pad which leads to another place on the same map: the player is suddenly elsewhere.
+
+    Nobody walks onto the pad at the far end without being sent on by it.
+    """
+    index = target.info.get("dest_warp", -1)
+    if target.kind != "warp" or not 0 <= index < len(state.warps) or state.player is None:
+        return False
+    if tuple(target.info.get("dest") or ()) != _map_key(state):
+        return False
+    pad = state.warps[index]
+    return (state.player.avatar_x, state.player.avatar_y) == (pad.x, pad.y)
 
 
 @dataclass
@@ -762,7 +808,7 @@ class FieldMacros:
             ),  # fmt: skip
             ExecutorSpec(
                 B.FACE,
-                ExecutionKind.ATOMIC,
+                ExecutionKind.MACRO,
                 self.face,
                 args={"turn_to": Arg(str, choices=("N", "S", "W", "E"))},
                 allowed_scenes=allowed,
@@ -1251,7 +1297,7 @@ class FieldMacros:
     # -- the simple ones ---------------------------------------------------------------------------
 
     @staticmethod
-    def face(ctx: StepContext) -> Step:
+    def face(ctx: StepContext) -> Generator[Step, Observation, Observation]:
         """Turn in place, keeping the direction pressed until the game actually reads it.
 
         Gen3 starts a turn only when the avatar is idle.  A tap that lands in the tail of the step
@@ -1261,19 +1307,8 @@ class FieldMacros:
         presses (contracts section 16): the press has to stay down until the game reads it, and
         ``until`` releases it on the first frame the avatar reports the target facing.
         """
-        turn_to = ctx.args["turn_to"]
-
-        def turned(obs) -> bool:
-            state = obs.snapshot.map
-            return state is not None and state.player is not None and state.player.facing == turn_to
-
-        return Tap(
-            BUTTON[turn_to],
-            hold_frames=TURN_HOLD,
-            wait_frames=TURN_WAIT,
-            until=turned,
-            max_hold_frames=TURN_HOLD_MAX,
-        )
+        return (yield from face_after_rest(
+            Observation(ctx.snapshot, ctx.scene), ctx.args["turn_to"]))  # fmt: skip
 
     @staticmethod
     def wait_script(ctx: StepContext) -> Step:
@@ -1945,7 +1980,35 @@ class FieldMacros:
         )
 
     @classmethod
+    def _select_berry(cls, ctx, obs, item_id: int):
+        """A berry lies one list deeper than the bag: BERRY POUCH, OPEN, the berry."""
+        obs = yield from cls._select_bag_item(
+            ctx, obs, BERRY_POUCH_ITEM, "key_items", KEY_ITEMS_POCKET)
+        yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
+        yield WaitUntil(lambda current: _pouch_phase(current) == "pouch_list", max_frames=300,
+                        failure_reason="the BERRY POUCH did not open")
+        obs = yield Advance(frames=12)  # the list restores its cursor when it opens
+        berries = [item.item_id for item in cls._bag_items(ctx.snapshot, "berries")]
+        if item_id not in berries:
+            raise RuntimeError(f"item {item_id} is not in the BERRY POUCH")
+        obs = yield from cls._move_cursor(
+            ctx, obs, berries.index(item_id), cls._list_row, limit=len(berries) + 4)
+        yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
+        return (yield WaitUntil(
+            lambda current: _pouch_phase(current) == "pouch_context", max_frames=120,
+            failure_reason="the menu of the berry did not open"))  # fmt: skip
+
+    @classmethod
+    def _list_row(cls, snapshot):
+        listing = cls._ui(snapshot).menu.list_menu
+        if listing is None or not listing.window_in_use:
+            raise RuntimeError("bag item list cursor is not corroborated")
+        return listing.scroll_offset + listing.cursor_row
+
+    @classmethod
     def _select_bag_item(cls, ctx, obs, item_id: int, pocket: str, pocket_index: int):
+        if pocket == "berries":
+            return (yield from cls._select_berry(ctx, obs, item_id))
         current = cls._bag(obs.snapshot).pocket
         for _ in range(6):
             if current == pocket_index:
@@ -1970,17 +2033,11 @@ class FieldMacros:
         if row is None:
             raise RuntimeError(f"item {item_id} is not in the verified bag pocket")
 
-        def list_row(snapshot):
-            listing = cls._ui(snapshot).menu.list_menu
-            if listing is None or not listing.window_in_use:
-                raise RuntimeError("bag item list cursor is not corroborated")
-            return listing.scroll_offset + listing.cursor_row
-
         obs = yield from cls._move_cursor(
             ctx,
             obs,
             row,
-            list_row,
+            cls._list_row,
             limit=len(items) + 4,
         )
         obs = yield Tap(
@@ -2241,6 +2298,22 @@ class FieldMacros:
             failure_reason="teach_hm did not return to field with the learned move in party RAM",
         )
 
+    @classmethod
+    def _select_move(cls, ctx, obs, move_slot: int):
+        """"Restore which move?": the item goes to one move of the chosen Pokémon."""
+        def asks(current) -> bool:
+            ui = current.snapshot.ui
+            return bool(
+                ui is not None and ui.valid and ui.field.fade_active is False
+                and ui.menu.menu is not None and ui.menu.menu.window_in_use
+                and any(task.func.ptr & ~1 == WHICH_MOVE_TASK for task in ui.tasks.active)
+            )  # fmt: skip
+
+        obs = yield WaitUntil(asks, max_frames=180, failure_reason="the list of moves did not open")
+        obs = yield from cls._move_cursor(
+            ctx, obs, move_slot, lambda snapshot: cls._s_menu(snapshot).cursor_pos, limit=4)
+        return (yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT))
+
     def _use_party_item(self, ctx, record=None):
         """Use a field item, checking every cursor boundary and the party RAM result."""
         item_id = int(ctx.args["item_id"])
@@ -2260,6 +2333,8 @@ class FieldMacros:
             raise RuntimeError("item USE cursor is not verified")
         obs = yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
         obs = yield from self._select_party_slot(ctx, obs, slot, generic=True)
+        if int(ctx.args.get("move_slot", -1)) >= 0:
+            obs = yield from self._select_move(ctx, obs, int(ctx.args["move_slot"]))
 
         kind = fieldmenu.ITEM_EFFECTS.get(item_id, ("", 0))[0]
 
@@ -2348,16 +2423,16 @@ class FieldMacros:
                 failure_reason="item-use animation callback did not return to the party flow",
             )
 
+        is_evolution = (
+            record is not None and EffectClass.EVOLVE in record.capability.effects
+        ) or kind == "evolution"
         obs = yield WaitUntil(
             changed,
-            max_frames=360,
+            max_frames=4800 if is_evolution else 360,  # the species changes after the whole scene
             failure_reason="party item effect did not commit in RAM",
         )
         effect_verified = True
 
-        is_evolution = (
-            record is not None and EffectClass.EVOLVE in record.capability.effects
-        ) or kind == "evolution"
         if is_evolution:
             # Item evolutions need no strategic choice: wait through pret's evolution task, then
             # acknowledge its terminal message before continuing through Bag/START teardown.
@@ -2467,12 +2542,22 @@ class FieldMacros:
             ui = current.snapshot.ui
             return ui is None or not ui.valid or ui.text is None or not ui.text.waiting_for_button
 
+        def asks_the_player(current) -> bool:
+            """A new level can bring a move with no room for it, or an evolution: the item is
+            used, and what happens now is the player's to decide."""
+            ui = current.snapshot.ui
+            return current.scene.scene_id in system_refs.EVOLUTION_SCENES or (
+                ui is not None and ui.valid and D.party_learning_yes_no_task(ui) is not None
+            )
+
         # A normal medicine has one party result page; Rare Candy has three. Re-read the owning
         # task after every press and stop only when the Bag's actual input task is restored.
         for _ in range(12):
             obs = yield WaitUntil(
                 lambda current: (
-                    bag_input_ready(current)
+                    asks_the_player(current)
+                    or bag_input_ready(current)
+                    or _pouch_phase(current) == "pouch_list"
                     or party_result_input_ready(current)
                     or result_text_input_ready(current)
                     or field_item_done(current)
@@ -2480,6 +2565,12 @@ class FieldMacros:
                 max_frames=360,
                 failure_reason="item-use result flow did not reach a RAM-confirmed input gate",
             )
+            if asks_the_player(obs):
+                return
+            if _pouch_phase(obs) == "pouch_list":  # a berry came from one list deeper
+                yield Tap("b", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
+                obs = yield WaitUntil(bag_input_ready, max_frames=300,
+                                      failure_reason="the BERRY POUCH did not close")
             if bag_input_ready(obs) or field_item_done(obs):
                 break
             if result_text_input_ready(obs):
@@ -3527,6 +3618,9 @@ class FieldMacros:
             return self._run(ctx, _resolve_step, expect_map=expected)
         if "dest_group" in ctx.args or "dest_number" in ctx.args:
             return (Interrupt("destination map requires a step warp"),)
+        info = behavior_info(ctx.snapshot.map.behavior(x, y))
+        if info.forced is not None or info.ice:
+            return self._run(ctx, lambda st, nav: T.ride_target(x, y), at_tile=(x, y))
         return self._run(ctx, lambda st, nav: T.tile_target(st, x, y), at_tile=(x, y))
 
     @staticmethod
@@ -3647,15 +3741,20 @@ class FieldMacros:
                 reason = bind_failure
                 yield Terminal(reason)
                 return
+            follows = press_a and target.info.get("mobile") is True
             while True:
                 state = walk.state
                 nav = N.Navigator(state)
+                if follows and walk.replans:  # the person has moved: go where they are now
+                    target = resolve(state, nav) or target
                 plan = T.plan_target(nav, nav.search(ordinary_land=ordinary_land), target)
-                if plan is None:
-                    # reachable once a walking person moves out of the way? then walk up to them
-                    # and wait (bounded) instead of giving up before the first step
-                    easy = N.Navigator(state, N.Constraints(wanderers=False))
-                    plan = T.plan_target(easy, easy.search(ordinary_land=ordinary_land), target)
+                # Somebody walks up and down in the way: go past them where they are not. If that
+                # is nowhere, walk up to them and wait (bounded) until they move on.
+                for patient in (N.Constraints(leaving=False), N.Constraints(wanderers=False)):
+                    if plan is None:
+                        easy = N.Navigator(state, patient)
+                        plan = T.plan_target(
+                            easy, easy.search(ordinary_land=ordinary_land), target)
                 if plan is None and not ordinary_land:
                     # Forced movement is a bounded macro transition. Keep static blockers and
                     # water conservative; only the wandering-NPC relaxation is executable here.
@@ -3676,9 +3775,23 @@ class FieldMacros:
                     crossing=expect_map is not None,
                     claimable_collect_npcs=claimable_collect_npcs,
                 )
+                if outcome == "arrived" and follows:
+                    walk.obs = yield Tap(
+                        "a", hold_frames=PRESS_A_HOLD, wait_frames=PRESS_A_WAIT,
+                        until=took_over, max_hold_frames=PRESS_A_MAX_HOLD,
+                    )  # fmt: skip
+                    yield from self._wait_out_unknown(walk)
+                    if took_over(walk.obs):
+                        interaction_started = True
+                    elif walk.obs.snapshot.map is not None:  # they walked off under the press
+                        walk.state = walk.obs.snapshot.map
+                        outcome = "replan"
+                if outcome == "replan" and _stands_at_the_other_end(walk.state, target):
+                    self.ledger.record_success(key)
+                    return
                 if outcome == "replan":
                     walk.replans += 1
-                    if walk.replans > MAX_REPLANS:
+                    if walk.replans > (FOLLOW_REPLANS if follows else MAX_REPLANS):
                         if expect_map is not None and _map_key(walk.state) == start_map:
                             # A map-crossing walk that never left the source map (fade came
                             # back, warp did not land) is not a blocked path but an
@@ -3768,9 +3881,7 @@ class FieldMacros:
                     # never fires and warp_done fails (frame_limit, map_unchanged).
                     facing = plan.approach.face
                     if walk.state.player.facing != facing:
-                        walk.obs = yield Tap(
-                            BUTTON[facing], hold_frames=TURN_HOLD, wait_frames=TURN_WAIT
-                        )
+                        walk.obs = yield turn(facing, walk.state)
                         outcome = yield from self._adopt(walk, walk.obs, start_map)
                         if outcome != "ok":
                             if outcome == "left_map":
@@ -3845,7 +3956,8 @@ class FieldMacros:
                         ),
                     )
                 if target.kind == "sign":
-                    self.ledger.record_sign_read(ctx.option.id, start_map, ctx.frame.goal_id)
+                    self.ledger.record_sign_read(
+                        ctx.option.id, start_map, ctx.frame.goal_id, ctx.snapshot.flags)
                 # A Cut interaction only opens the yes/no prompt here.  The tree is not gone until
                 # the dialog answers YES and the next field snapshot proves the object disappeared.
                 if not field_move_prompt:
@@ -3900,7 +4012,7 @@ class FieldMacros:
         )
         for index, step in enumerate(steps):
             if walk.state.player.facing != step:
-                obs = yield Tap(BUTTON[step], hold_frames=TURN_HOLD, wait_frames=TURN_WAIT)
+                obs = yield turn(step, walk.state)
                 outcome = yield from self._adopt(walk, obs, start_map)
                 if outcome != "ok":
                     return (
@@ -4026,24 +4138,36 @@ class FieldMacros:
         dropped = False
         try:
             endpoint = 0
-            while walk.steps < max_steps:
+            limit: int | None = None  # the bound is for the grass, not for the way to it
+            while limit is None or walk.steps < limit:
                 if walk.obs.scene.scene_id not in _MOVEMENT_SCENES:
                     return
                 plan_target = replace(target, approaches=(target.approaches[endpoint],))
-                plan = T.plan_target(
-                    N.Navigator(walk.state), N.Navigator(walk.state).search(), plan_target
-                )
+                nav = N.Navigator(walk.state)
+                plan = T.plan_target(nav, nav.search(), plan_target)
+                # past somebody who walks about, or up to them and wait, as _run
+                for patient in (N.Constraints(leaving=False), N.Constraints(wanderers=False)):
+                    if plan is None:
+                        nav = N.Navigator(walk.state, patient)
+                        plan = T.plan_target(nav, nav.search(), plan_target)
                 if plan is None:
                     reason = "unreachable:no_path"
-                    return
-                remaining = max_steps - walk.steps
-                if plan.length > remaining:
-                    plan = replace(plan, moves=plan.moves[:remaining])
-                outcome = yield from self._follow(walk, plan, plan_target, start_map)
-                if outcome != "arrived":
-                    reason = "grass_walk_" + outcome
                     progressed = walk.steps > 0
+                    yield Terminal(reason)
                     return
+                if limit is not None:
+                    plan = replace(plan, moves=plan.moves[:limit - walk.steps])
+                outcome = yield from self._follow(walk, plan, plan_target, start_map)
+                if outcome == "replan" and walk.replans < MAX_REPLANS:
+                    walk.replans += 1
+                    continue
+                if outcome != "arrived":
+                    reason = "blocked" if outcome == "replan" else "grass_walk_" + outcome
+                    progressed = walk.steps > 0
+                    yield Terminal(reason)
+                    return
+                walk.replans = 0
+                limit = limit or walk.steps + max_steps
                 progressed = progressed or walk.steps > 0
                 endpoint = 1 - endpoint
             return
@@ -4093,9 +4217,7 @@ class FieldMacros:
                     if current is None or not nav.ordinary_land_move(current[1]):
                         return "replan"
                 if player.facing != move.direction:
-                    obs = yield Tap(
-                        BUTTON[move.direction], hold_frames=TURN_HOLD, wait_frames=TURN_WAIT
-                    )
+                    obs = yield turn(move.direction, state)
                     ok = yield from self._adopt(walk, obs, start_map)
                     if ok != "ok":
                         return ok
@@ -4146,7 +4268,8 @@ class FieldMacros:
                     return ok
                 if move.kind == "forced" and not _at(walk.state, move.dst):
                     obs = yield WaitUntil(
-                        lambda candidate: _at_observation(candidate, move.dst), max_frames=240
+                        lambda candidate: _at_observation(candidate, move.dst),
+                        max_frames=max(240, 20 * len(move.forced_tiles)),
                     )
                     ok = yield from self._adopt(
                         walk, obs, start_map, final_step=len(moves) == 1, crossing=crossing
@@ -4192,10 +4315,13 @@ class FieldMacros:
                         or target.final == "hold"
                         or target.final == "cut_door"
                         or target.final == "break_ice"
+                        # Something to read on a tile one could walk on (a door that is open by
+                        # now): the short tap only turns, as at the start of every walk.
+                        or target.kind == "sign" and not player.biking
                     )
                     if not turn_only:
                         return "replan"  # pressing would walk or warp: the way in front changed
-                    obs = yield Tap(BUTTON[want], hold_frames=TURN_HOLD, wait_frames=TURN_WAIT)
+                    obs = yield turn(want, state)
                     ok = yield from self._adopt(
                         walk,
                         obs,

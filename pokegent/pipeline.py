@@ -21,13 +21,19 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any, Protocol
 
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.goals.source import GoalSource, GoalView
-from pokegent.options.models import DecisionFrame, Option, assert_payload_clean, freeze
+from pokegent.options.models import (
+    DecisionFrame,
+    FrozenDict,
+    Option,
+    assert_payload_clean,
+    freeze,
+)
 from pokegent.options.ranking import rank_field_options
 from pokegent.options.registry import BuildContext, BuilderRegistry
 from pokegent.state.catalog import PAUSE_SCENE_IDS, SceneCatalog
@@ -111,6 +117,18 @@ class PerceptionKind(str, Enum):
     READY = "ready"  # frame with at least one chooseable option
 
 
+#: Settled, readable screens on which the open mode offers the keys. An unreadable game and an
+#: unsupported ROM are not among them: those keep pausing.
+_KEYS_ALLOWED = frozenset({
+    PerceptionKind.READY,
+    PerceptionKind.UNKNOWN,
+    PerceptionKind.NO_BUILDER,
+    PerceptionKind.NO_OPTIONS,
+    PerceptionKind.UNSUPPORTED,
+    PerceptionKind.ESCALATE,
+})  # fmt: skip
+
+
 @dataclass(frozen=True)
 class Observation:
     snapshot: StateSnapshot
@@ -127,6 +145,21 @@ class Perception:
     #: option verbs the builder emitted that the scene's catalog vocabulary does not contain
     wrong_verbs: tuple[str, ...] = ()
     confirmed_over: tuple[str, ...] = ()
+    #: open mode: why this screen has no typed options although a builder exists
+    trouble: str | None = None
+
+
+def _member_line(mon: Any, tables: Any) -> str:
+    """``CHARMELEON Lv16 41/48 HP PSN``, with the species where the nickname hides it."""
+    if mon.is_egg:
+        return "Egg"
+    species = tables.species_name(int(mon.species)) if tables is not None else ""
+    named = mon.nickname if species.upper() in ("", mon.nickname.upper()) else (
+        f"{mon.nickname} ({species})")
+    ills = {0x07: "asleep", 0x08: "poisoned", 0x10: "burned", 0x20: "frozen", 0x40: "paralysed",
+            0x80: "badly poisoned"}
+    ill = next((f" {name}" for bits, name in ills.items() if mon.status & bits), "")
+    return f"{named} Lv{mon.level} {mon.hp}/{mon.max_hp} HP" + (ill if mon.hp else " fainted")
 
 
 def _option_sort_key(option: Any) -> tuple[int, int, str]:
@@ -160,6 +193,7 @@ class Perceiver:
         world: Any = None,
         pre_game_callbacks: Collection[str] | None = None,
         allow_unknown_scene: bool = False,
+        keys: Any = None,
     ) -> None:
         if transient_retries < 0:
             raise ValueError("transient_retries must be >= 0")
@@ -190,6 +224,8 @@ class Perceiver:
         self._pre_game_active = self._pre_game_mode
         self._pre_game_callbacks = frozenset(pre_game_callbacks or ())
         self.allow_unknown_scene = allow_unknown_scene
+        #: open mode: the buttons next to the typed options (actions/keys.py)
+        self.keys = keys
         #: diagnostics: one-frame settles spent on transient invalid reads, reads that recovered,
         #: and the longest run of consecutive transient invalid frames that recovered
         self.transient_settled = 0
@@ -304,6 +340,11 @@ class Perceiver:
         probe = getattr(self.source, "probe_hint_matches", None)
         return probe(hint) if callable(probe) else None
 
+    def wait_for_picture(self, frame: DecisionFrame) -> bool:
+        """See :meth:`Keys.wait_for_picture`; only the open mode shows the agent the screen."""
+        return (self.keys is not None and self.settle is not None
+                and self.keys.wait_for_picture(frame, self.settle))  # fmt: skip
+
     # -- perceive: the full router front half ----------------------------------------------
 
     def perceive(
@@ -313,8 +354,17 @@ class Perceiver:
         recent_failed: tuple[Mapping[str, Any], ...] = (),
         *,
         confirm: bool = True,
+        hand_over: str | None = None,
+        ask: bool = False,
     ) -> Perception:
-        perception = self._perceive(decision_id, previous, recent_failed, confirm=confirm)
+        """``hand_over`` (open mode): why the runner gave up on this screen. If it still has
+        nothing to choose, busy or not, the agent gets the buttons instead. ``ask``: also when
+        there is only one thing to do, because that did not help."""
+        perception = self._perceive(
+            decision_id, previous, recent_failed, confirm=confirm, hand_over=hand_over, ask=ask
+        )
+        if self.keys is not None and perception.frame is not None:
+            perception = replace(perception, frame=self._with_party(perception))
         for observer in self.observers:
             try:
                 observer(perception)
@@ -323,6 +373,40 @@ class Perceiver:
         return perception
 
     def _perceive(
+        self, decision_id: str, *args: Any, hand_over: str | None = None, ask: bool = False,
+        **kwargs: Any,
+    ) -> Perception:  # fmt: skip
+        found = self._perceive_typed(decision_id, *args, **kwargs)
+        busy = found.kind is PerceptionKind.BUSY
+        given_up = hand_over is not None and (
+            busy or found.kind in _KEYS_ALLOWED and found.scene.busy)  # fmt: skip
+        if (
+            self.keys is None
+            or not (given_up or found.kind in _KEYS_ALLOWED and not found.scene.busy)
+            # The free field has the same buttons as ctl:*, unless its evidence withheld them.
+            or found.frame is not None
+            and any(option.id.startswith("ctl:") for option in found.frame.options)
+        ):
+            return found
+        goal = self.goal_view(found.snapshot)
+        ctx = BuildContext(
+            snapshot=found.snapshot,
+            scene=found.scene,
+            run_id=self.run_id,
+            goal_id=goal.goal_id if goal else None,
+            goal_revision=goal.revision if goal else None,
+            objective=(goal.summary or None) if goal else None,
+        )
+        frame = self.keys.frame(self.builders, ctx, found.frame, decision_id, ask=ask)
+        trouble = found.trouble or (hand_over if found.frame is None else None)
+        if frame is not None and trouble:
+            frame = frame.model_copy(
+                update={"context": FrozenDict({**frame.context, "trouble": trouble})}
+            )
+        kind = PerceptionKind.READY if given_up and busy else found.kind
+        return replace(found, kind=kind, frame=frame)
+
+    def _perceive_typed(
         self,
         decision_id: str,
         previous: SceneResult | None,
@@ -399,7 +483,15 @@ class Perceiver:
             objective_levels=goal.level_goals if goal else (),
             forbid=goal.forbid if goal else (),
         )
-        frame = self.builders.build(ctx, decision_id)
+        trouble = None
+        try:
+            frame = self.builders.build(ctx, decision_id)
+        except Exception as exc:
+            if self.keys is None:
+                raise
+            # A defect in one builder costs its typed options, not the game.
+            logging.getLogger(__name__).exception("no options for %s", scene.scene_id)
+            frame, trouble = None, f"The typed options failed: {type(exc).__name__}: {exc}"
         if frame is None:
             return Perception(
                 PerceptionKind.NO_BUILDER,
@@ -407,6 +499,7 @@ class Perceiver:
                 scene,
                 detection=detection,
                 confirmed_over=confirmed,
+                trouble=trouble,
             )
         frame = self._with_item_storage_fact(frame, snapshot)
         frame = self._with_story_facts(frame, snapshot)
@@ -423,6 +516,14 @@ class Perceiver:
             wrong_verbs=wrong,
             confirmed_over=confirmed,
         )
+
+    def _with_party(self, found: Perception) -> DecisionFrame:
+        """Outside battle: the team at a glance, which a person knows without opening a menu."""
+        frame, party = found.frame, found.snapshot.party
+        if not party or frame.scene_id.startswith("battle."):
+            return frame
+        lines = [_member_line(mon, self.tables) for mon in party]
+        return frame.model_copy(update={"context": FrozenDict({**frame.context, "party": lines})})
 
     def _with_story_facts(self, frame: DecisionFrame, snapshot: StateSnapshot) -> DecisionFrame:
         facts_for = getattr(self.goal_source, "story_facts", None)

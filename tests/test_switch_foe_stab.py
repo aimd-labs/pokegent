@@ -2,9 +2,9 @@
 
 from types import SimpleNamespace as NS
 
+from pokegent.actions.battle import lines
 from pokegent.games.gen3.mechanics import facts as F
 from pokegent.games.gen3.mechanics.views import BattlerView, FieldView
-from pokegent.options.render import render_facts
 
 _SCRIPT = {0: 1.0, 10: 2.0}  # foe move type (Normal, Fire) -> multiplier vs the candidate
 
@@ -40,5 +40,5 @@ def test_foe_stab_absent_when_unknown_or_ineligible():
 
 def test_render_foe_stab_phrase():
     fact = {"effectiveness": 2.0, "foe_type": "Fire"}
-    text = render_facts({"species": "S", "foe_stab_vs_candidate": fact})
-    assert "the foe's Fire type hits it x2" in text
+    text = lines.switch_line({"strikes": [], "foe_stab_vs_candidate": fact}, "PONYTA")
+    assert "PONYTA's Fire type hits it x2" in text

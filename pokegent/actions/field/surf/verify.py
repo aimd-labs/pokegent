@@ -1,12 +1,7 @@
 """Postconditions of the Surf options.
 
-``surf:<x>:<y>`` is verified by the existing ``field.interaction_started`` (the question is on
-the screen);
-the Surf itself is checked by :func:`surfing_on_water` on the frames after the dialog family's
-YES, which
-is the position/state check the live test and the objective tests use. ``dismount:<x>:<y>`` is
-verified
-here: same map, no longer surfing, standing on land at elevation 3.
+``surf:<x>:<y>``: :func:`surfing_on_water`. ``dismount:<x>:<y>``: same map, no longer surfing,
+standing on land at elevation 3.
 """
 
 from __future__ import annotations
@@ -46,4 +41,8 @@ def dismounted(ctx: VerifyContext) -> bool:
 
 
 def verifier_specs() -> list[VerifierSpec]:
-    return [VerifierSpec(O.PC_DISMOUNTED, dismounted, max_frames=60, max_wall_s=10.0)]
+    return [
+        VerifierSpec(O.PC_DISMOUNTED, dismounted, max_frames=60, max_wall_s=10.0),
+        VerifierSpec(O.PC_SURFING, lambda ctx: surfing_on_water(ctx.after.map),
+                     max_frames=120, max_wall_s=10.0),
+    ]  # fmt: skip

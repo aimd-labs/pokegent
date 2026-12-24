@@ -29,6 +29,12 @@ def _view(snapshot) -> dict[str, int]:
     return EV.evo_view(task)
 
 
+def _said(snapshot) -> str:
+    """The message on screen, when the scene sits behind a battle and prints in its window."""
+    block = M.battle_block(snapshot)
+    return " ".join(block.message.split()) if block is not None else ""
+
+
 def _names(snapshot, d, options: SystemFlowOptions) -> tuple[str, str]:
     tables, block = options.game_tables(), M.battle_block(snapshot)
     return (
@@ -69,30 +75,23 @@ def start(ctx: BuildContext, snapshot, verdict: Verdict, options: SystemFlowOpti
     allow = Option(
         id=R.OPT_ALLOW_EVOLUTION,
         label=f"Let {frm} evolve",
-        description=f"Do nothing: the evolution of {frm} into {to} goes ahead. No button is pressed.",  # noqa: E501
+        description=f"Press nothing: it becomes {to}.",
         legality=Legality.LEGAL,
         executor_ref=R.REF_WAIT,
         executor_args={"chunk": options.wait_chunk_frames},
         risk=Risk.LOW,
         verb="ALLOW_EVOLUTION",
-        semantic_prompt=f"{frm} is evolving. Allow it?",
-        effect_description=f"{frm} becomes {to}.",
         facts={"evolution": evo, "default": not default_cancel, "inputs": 0},
     )
     cancel = Option(
         id=R.OPT_CANCEL_EVOLUTION,
         label=f"Cancel the evolution of {frm}",
-        description=(
-            "Press B once while the cancel window is open. The Pokemon stays as it is; a level-up "
-            "evolution is offered again at a later level-up."
-        ),
+        description=f"Press B: it stays {frm} and tries again at its next level-up.",
         legality=Legality.LEGAL,
         executor_ref=R.REF_CANCEL_EVOLUTION,
         postcondition_ref=R.POST_EVO_CANCELLED,
         risk=Risk.NORMAL,
         verb="CANCEL_IF_POSSIBLE",
-        semantic_prompt=f"{frm} is evolving. Allow it?",
-        effect_description=f"{frm} stays {frm}.",
         facts={"evolution": evo, "default": default_cancel, "inputs": 1, "escape": True},
     )
     opts = (cancel, allow) if default_cancel else (allow, cancel)
@@ -100,8 +99,7 @@ def start(ctx: BuildContext, snapshot, verdict: Verdict, options: SystemFlowOpti
         options=opts,
         state_fingerprint=fingerprint(R.EVO_START, pre=d["pre"], post=d["post"], state=d["state"]),
         context={
-            "summary": f"{frm} is about to evolve into {to}; the evolution can still be cancelled.",
-            "evolution_default": options.evolution,
+            "summary": f"{frm} is evolving into {to}; it can still be cancelled.",
         },
         deadline_ms=10000,
     )
@@ -112,12 +110,11 @@ def animation(
 ) -> FrameDraft:
     d = _view(snapshot)
     frm, to = _names(snapshot, d, options)
-    phase = str(verdict.evidence.get("phase"))
     wait = _wait(options, f"{frm} is evolving into {to}.", {"evolution": {"from": frm, "to": to}})
     return FrameDraft(
         options=(wait,),
         state_fingerprint=fingerprint(R.EVO_ANIMATION, state=d["state"], post=d["post"]),
-        context={"summary": f"The evolution animation of {frm} is running ({phase})."},
+        context={"summary": f"{frm} is evolving into {to}."},
         deadline_ms=10000,
     )
 
@@ -130,7 +127,7 @@ def done(ctx: BuildContext, snapshot, verdict: Verdict, options: SystemFlowOptio
     ack = Option(
         id=R.OPT_ACK_EVOLUTION,
         label="Acknowledge the evolution message",
-        description=f"The message ({what}) waits for A. Press A once.",
+        description="Press A.",
         legality=Legality.LEGAL,
         executor_ref=R.REF_PRESS_A,
         postcondition_ref=R.POST_MOVED_ON,
@@ -141,7 +138,7 @@ def done(ctx: BuildContext, snapshot, verdict: Verdict, options: SystemFlowOptio
     return FrameDraft(
         options=(ack,),
         state_fingerprint=fingerprint(R.EVO_DONE, state=d["state"], stopped=stopped),
-        context={"summary": f"The evolution scene shows a message and waits for A ({what})."},
+        context={"summary": what},
     )
 
 
@@ -169,24 +166,17 @@ def move_learning(
     frm = _mon_name(snapshot, d, options)
     member, known, new_id, new = _move_context(snapshot, d, options)
     new_name = new.name if new is not None and new.name else "the new move"
-    new_fact = new.as_fact() if new is not None else None
-    known_facts = [m.as_fact() for m in known]
-    move_summary = (
-        f"New move: {M.describe_fact(new_fact)}. Known moves: "
-        + "; ".join(M.describe_fact(m) for m in known_facts)
-        if new_fact is not None
-        else "Move details are not readable in this snapshot."
-    )
-    base_facts: dict[str, Any] = {
-        "known_moves": known_facts,
-        "move_summary": move_summary,
-        **({"new_move": new_fact} if new_fact is not None else {"new_move_unknown": True}),
+    said = _said(snapshot)
+    moves = {
+        "learner": f"{frm} Lv{member.level}" if member is not None else frm,
+        "move_to_learn": M.describe(new) if new is not None else "not readable in this scene",
+        "known_moves": [M.describe(m) for m in known],
     }
     if phase == "message":
         adv = Option(
             id=R.OPT_ADVANCE_TEXT,
             label="Continue the message",
-            description=f"A message of {frm}'s move learning waits for A. Press A once.",
+            description="Press A.",
             legality=Legality.LEGAL,
             executor_ref=R.REF_PRESS_A,
             postcondition_ref=R.POST_MOVED_ON,
@@ -198,16 +188,19 @@ def move_learning(
             state_fingerprint=fingerprint(
                 R.EVO_MOVE, phase=phase, state=d["state"], ls=d["learn_state"]
             ),
-            context={"summary": f"A message of {frm}'s move learning waits for A."},
+            context={"summary": said or f"{frm} is learning a move; a message waits for A."},
         )
     if phase == "yes_no":
         question = str(verdict.evidence.get("question"))
         asked = 0
         if loops is not None:
             asked = loops.enter((d["party_id"], d["pre"], d["post"], new_id), question)
-        return _yes_no(ctx, verdict, d, frm, new_name, base_facts, asked, options.learn_loop_limit)
+        limit = 0 if ctx.open else options.learn_loop_limit
+        draft = _yes_no(verdict, d, new_name, said, asked, limit)
+        return replace(draft, context={**draft.context, **moves})
     if phase == "choose_slot":
-        return _choose_slot(snapshot, d, frm, member, known, new_id, new, base_facts, options)
+        draft = _choose_slot(snapshot, d, frm, member, known, new_id, new, options)
+        return replace(draft, context={**draft.context, "move_to_learn": moves["move_to_learn"]})
     # transitional phases (busy) never reach a builder; stay defensive
     wait = _wait(options, f"{frm} is learning a move.", {})
     return FrameDraft(
@@ -218,36 +211,28 @@ def move_learning(
 
 
 def _yes_no(
-    ctx: BuildContext,
-    verdict,
-    d,
-    frm: str,
-    new_name: str,
-    base_facts: dict[str, Any],
-    asked: int = 0,
-    limit: int = 0,
+    verdict, d, new_name: str, said: str, asked: int = 0, limit: int = 0
 ) -> FrameDraft:
     question = str(verdict.evidence.get("question"))
     hidden: tuple[Option, ...] = ()
     if question == "delete_a_move":
-        prompt = f"Delete a move to make room for {new_name}?"
+        prompt = said or f"Delete a move to make room for {new_name}?"
         keep = Option(
             id="keep_moves",
             label=f"Keep the known moves, skip {new_name}",
-            description="Answer NO: nothing is forgotten; the game then asks whether to stop learning.",  # noqa: E501
+            description="Answer NO: nothing is forgotten; the game asks once more.",
             legality=Legality.LEGAL,
             executor_ref=R.REF_EVO_ANSWER,
             executor_args={"entry": 1},
             postcondition_ref=R.POST_EVO_ANSWERED,
             risk=Risk.LOW,
             semantic_prompt=prompt,
-            effect_description=f"{new_name} is not learned unless asked again.",
-            facts={**base_facts, "inputs": 2},
+            facts={"inputs": 2},
         )
         forget = Option(
             id="forget_a_move",
             label=f"Forget a known move to learn {new_name}",
-            description="Answer YES: the summary screen opens, where the move to forget is chosen.",
+            description="Answer YES: choose the move to replace; none is lost before that.",
             legality=Legality.LEGAL,
             executor_ref=R.REF_EVO_ANSWER,
             executor_args={"entry": 0},
@@ -255,12 +240,11 @@ def _yes_no(
             risk=Risk.NORMAL,
             verb="REPLACE_MOVE",
             semantic_prompt=prompt,
-            effect_description="A known move will be lost once a slot is chosen.",
-            facts={**base_facts, "inputs": 2},
+            facts={"inputs": 2},
         )
         opts = (keep, forget)
     else:
-        prompt = f"Stop trying to teach {new_name}?"
+        prompt = said or f"Stop trying to teach {new_name}?"
         bound = bool(limit) and asked > limit
         why = (
             f"This question has been asked {asked} times in this scene. Answering NO (keep trying) "
@@ -274,7 +258,7 @@ def _yes_no(
             id="stop_learning",
             label=f"Stop learning {new_name}",
             description=(
-                f"Answer YES: stop_learning gives up {new_name}, keeps current moves. {why}"
+                f"Answer YES: {new_name} is not learned and all known moves stay. {why}"
             ).strip(),
             legality=Legality.LEGAL,
             executor_ref=R.REF_EVO_ANSWER,
@@ -282,13 +266,7 @@ def _yes_no(
             postcondition_ref=R.POST_EVO_ANSWERED,
             risk=Risk.LOW,
             semantic_prompt=prompt,
-            effect_description=f"stop_learning: gives up {new_name}, keeps current moves.",
-            facts={
-                **base_facts,
-                "inputs": 2,
-                "consequence": f"stop_learning: gives up {new_name}, keeps current moves",
-                **loop_facts,
-            },
+            facts={"inputs": 2, **loop_facts},
         )
         resume = Option(
             id="keep_trying",
@@ -296,7 +274,7 @@ def _yes_no(
             description=(
                 f"Not offered any more. {why}"
                 if bound
-                else "Answer NO: continue_learning asks again whether to replace a move."
+                else "Answer NO: the game asks again whether to replace a move."
             ),
             legality=Legality.UNAVAILABLE if bound else Legality.LEGAL,
             executor_ref=None if bound else R.REF_EVO_ANSWER,
@@ -304,13 +282,7 @@ def _yes_no(
             postcondition_ref=None if bound else R.POST_EVO_ANSWERED,
             risk=Risk.LOW,
             semantic_prompt=prompt,
-            effect_description="continue_learning: asks again whether to replace a move.",
-            facts={
-                **base_facts,
-                "inputs": 2,
-                "consequence": "continue_learning: asks again whether to replace a move",
-                **loop_facts,
-            },
+            facts={"inputs": 2, **loop_facts},
         )
         opts = (stop, resume)
         hidden = ()
@@ -319,26 +291,24 @@ def _yes_no(
         state_fingerprint=fingerprint(
             R.EVO_MOVE, phase="yes_no", question=question, ls=d["learn_state"]
         ),
-        context={"summary": f"{frm} wants to learn {new_name}: {prompt}", "question": prompt},
+        context={"summary": prompt, "question": prompt},
         deadline_ms=10000,
         all_options=hidden,
     )
 
 
-def _choose_slot(snapshot, d, frm, member, known, new_id, new, base_facts, policy) -> FrameDraft:
+def _choose_slot(snapshot, d, frm, member, known, new_id, new, policy) -> FrameDraft:
     new_name = new.name if new is not None and new.name else "the new move"
     give_up = Option(
         id="give_up",
         label=f"Give up on {new_name}",
-        description="Press B in the summary screen: no move is chosen and the game asks whether to "
-        "stop learning the new move.",
+        description="Press B: no move is forgotten; the game asks whether to stop learning.",
         legality=Legality.LEGAL,
         executor_ref=R.REF_PRESS_B,
         postcondition_ref=R.POST_MOVED_ON,
         risk=Risk.LOW,
         semantic_prompt="Which move should be forgotten?",
-        effect_description="No move is forgotten; the game asks whether to stop learning.",
-        facts={**base_facts, "inputs": 1, "escape": True},
+        facts={"inputs": 1, "escape": True},
     )
     options: list[Option] = [give_up]
     slots = [
@@ -359,10 +329,7 @@ def _choose_slot(snapshot, d, frm, member, known, new_id, new, base_facts, polic
                 mf = replace(mf, name=rom_fact.name)
         name = mf.name if mf is not None and mf.name else f"move {mv.move_id}"
         is_hm = mv.move_id in M.HM_MOVE_IDS
-        # CONDITIONAL, not LEGAL: the summary cursor is not readable, so the walk to the slot is
-        # checked by its outcome only (the runtime contracts 7); the
-        # model sees 'outcome uncertain'
-        legal = Legality.UNAVAILABLE if is_hm else Legality.CONDITIONAL
+        legal = Legality.UNAVAILABLE if is_hm else Legality.LEGAL
         facts: dict[str, Any] = {
             "slot": slot,
             "forgets": mf.as_fact() if mf is not None else {"move_id": mv.move_id, "name": name},
@@ -374,8 +341,7 @@ def _choose_slot(snapshot, d, frm, member, known, new_id, new, base_facts, polic
             Option(
                 id=f"forget_move:{slot}",
                 label=f"Forget {name} (slot {slot + 1})",
-                description=f"Forget {M.describe(mf) if mf is not None else name} to learn "
-                f"{M.describe(new) if new is not None else new_name}."
+                description=f"loses {M.describe(mf) if mf is not None else name}"
                 if not is_hm
                 else f"{M.describe(mf) if mf is not None else name} is an HM move; the game refuses to forget it.",  # noqa: E501
                 legality=legal,
@@ -391,7 +357,7 @@ def _choose_slot(snapshot, d, frm, member, known, new_id, new, base_facts, polic
                 risk=Risk.HIGH,
                 verb="REPLACE_MOVE",
                 semantic_prompt="Which move should be forgotten?",
-                effect_description=f"{name} is lost for good and {new_name} takes its place.",
+                effect_description=f"{new_name} takes its place",
                 irreversible=not is_hm,
                 facts=facts,
             )

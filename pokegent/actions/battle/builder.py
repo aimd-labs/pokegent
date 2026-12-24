@@ -26,20 +26,18 @@ LEGAL.
 from __future__ import annotations
 
 import math
-import re
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
 from pokegent.actions.battle import legality as L
+from pokegent.actions.battle import lines
 from pokegent.actions.battle import refs as R
 from pokegent.actions.battle import state as S
-from pokegent.actions.battle.catch_facts import (
-    add_ball_facts,
-    foe_facts,
-)
+from pokegent.actions.battle.catch_facts import foe_facts
 from pokegent.actions.battle.item_domain import BattleItemDomain, RomBattleItemDomain
 from pokegent.actions.battle.reader import battle_of
+from pokegent.actions.battle.romtables import TYPE_NAMES
 from pokegent.actions.battle.view import (
     BasicFacts,
     BattleView,
@@ -48,8 +46,10 @@ from pokegent.actions.battle.view import (
 )
 from pokegent.actions.menu.start_party.builder import _training_targets
 from pokegent.actions.menu.system_flow.moves import HM_MOVE_IDS
+from pokegent.games.gen3.firered.rom.constants import PARTY_SIZE
+from pokegent.games.gen3.mechanics.duel import crit_would_ko, matchup
 from pokegent.games.gen3.mechanics_constants import is_physical_type
-from pokegent.options.models import Legality, Option, Risk, fingerprint
+from pokegent.options.models import Form, FrozenDict, Legality, Option, Risk, fingerprint
 from pokegent.options.registry import BuildContext, FrameDraft
 
 
@@ -64,6 +64,30 @@ def jsonify(value: Any) -> Any:
     if isinstance(value, float):
         return value if math.isfinite(value) else None
     return str(value)
+
+
+def _said(view: BattleView) -> str:
+    """The battle message on one line: whoever cuts it at a line break loses the question."""
+    return " ".join((view.block.message or "").split())
+
+
+def _move_cards(member: Any, new: dict[str, Any], known: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "learner": f"{member.nickname} Lv{member.level}" if member is not None else None,
+        "move_to_learn": lines.move_card(new),
+        "known_moves": [lines.move_card(move) for move in known],
+    }
+
+
+def _pp_form(options: dict[str, Option]) -> Form:
+    items = dict.fromkeys((o.executor_args["item_id"], o.facts.get("name")) for o in
+                          options.values())
+    named = ", ".join(f"{name} = {item_id}" for item_id, name in items)
+    return Form(
+        "item:<item>:<member>:<move>",
+        f"restore PP of a move that is not low yet ({named}; member and move count from 0)",
+        lambda text: options.get(f"item:{text}", "that move has full PP or there is no such item"),
+    )
 
 
 def _clip(text: str, n: int) -> str:
@@ -207,47 +231,85 @@ class BattleBuilder:
                 return jsonify(out)
         return {}
 
+    def _ask(self, name: str, *args: Any) -> Any:
+        """An optional answer of the facts provider; None when it has none."""
+        try:
+            return jsonify(getattr(self._facts, name)(*args))
+        except Exception:  # facts are advice; a broken provider must not take the frame down
+            return None
+
+    def _next_foe(self, view: BattleView) -> Any:
+        """The trainer's next Pokemon while the last one lies fainted, as the policy shows it."""
+        if view.block.next_opponent is None:
+            return None
+        try:
+            return self._facts.opponent_battler(view)
+        except Exception:
+            return None
+
+    def _foe_name(self, view: BattleView) -> str:
+        coming = self._next_foe(view)
+        return (coming.name if coming is not None else None) or view.opponent.name
+
     def _context(self, view: BattleView, extra: dict[str, Any] | None = None) -> dict[str, Any]:
         me, foe = view.player, view.opponent
-        theirs = f"{foe.name} Lv{foe.level} HP {foe.hp_percent}%"
-        if foe.status:
-            theirs += " (" + ", ".join(foe.status) + ")"
+
+        def state(mon: Any, hp: str) -> str:
+            types = "/".join(str(name).lower() for name in mon.types)
+            return " ".join(filter(None, (f"{mon.name} Lv{mon.level}", types, f"HP {hp}"))) + (
+                f" ({', '.join(mon.status)})" if mon.status else "")
+
+        def stages(mon: Any) -> str:
+            return ", ".join(f"{k} {v:+d}" for k, v in mon.stat_stages.items())
+
         out: dict[str, Any] = {
             "battle": view.kind,
-            "turns_played": view.block.turn,
-            "opposing_pokemon": theirs,
+            "opposing_pokemon": state(foe, f"{foe.hp_percent}%"),
         }
-        if view.tables is not None:
-            try:
-                out["opposing_types"] = [
-                    view.tables.type_name(value)
-                    for value in dict.fromkeys(view.tables.species(foe.species).types)
-                ]
-            except (AttributeError, KeyError, IndexError, TypeError, ValueError):
-                pass
-        if view.kind != "safari":
-            mine = f"{me.name} Lv{me.level} HP {me.hp}/{me.max_hp}"
-            if me.status:
-                mine += " (" + ", ".join(me.status) + ")"
-            out["your_pokemon"] = mine
-            if me.stat_stages:
-                out["your_stat_changes"] = ", ".join(
-                    f"{k} {v:+d}" for k, v in me.stat_stages.items()
-                )
+        coming = self._next_foe(view)
+        if coming is not None:
+            types = "/".join(TYPE_NAMES[t].lower() for t in dict.fromkeys(coming.types or ()))
+            out["next_opposing_pokemon"] = f"{coming.name} Lv{coming.level} {types}".strip()
         if foe.stat_stages:
-            out["opposing_stat_changes"] = ", ".join(
-                f"{k} {v:+d}" for k, v in foe.stat_stages.items()
-            )
-        if view.kind != "safari" and me.volatile:
-            out["your_conditions"] = ", ".join(me.volatile)
+            out["opposing_stat_changes"] = stages(foe)
+        if view.kind != "safari":
+            out["your_pokemon"] = state(me, f"{me.hp}/{me.max_hp}")
+            if me.stat_stages:
+                out["your_stat_changes"] = stages(me)
         if view.weather:
             out["weather"] = ", ".join(view.weather)
+        for name, side in zip(
+            ("your_side", "opposing_side"), view.block.sides or (), strict=False
+        ):
+            up = [k for k in ("reflect", "light_screen", "mist", "safeguard", "spikes")
+                  if getattr(side, k)]
+            if up:
+                out[name] = ", ".join(up).replace("_", " ")
         if view.is_trainer and view.enemy_party_alive is not None:
             out["opposing_pokemon_remaining"] = view.enemy_party_alive
-        alive = [m for m in view.party if not m.fainted and not m.is_egg]
-        out["your_party_able_to_battle"] = len(alive)
-        if extra:
-            out.update(extra)
+        out["your_party_able_to_battle"] = sum(
+            not mon.fainted and not mon.is_egg for mon in view.party
+        )
+        out.update(extra or {})
+        return out
+
+    def _fight_context(self, view: BattleView, options: list[Option]) -> dict[str, Any]:
+        """What is true for every option of a turn, so that no option has to repeat it."""
+        out: dict[str, Any] = dict(self._ask("battle_conditions", view) or {})
+        moves = self._ask("foe_strikes", view)
+        if moves is not None:
+            out["foe_moves_on_you"] = lines.foe_move_texts(moves) or "none known yet"
+        out["unusable_moves"] = [
+            option.description for option in options
+            if option.id.startswith("move:") and not option.legality.chooseable
+        ]
+        notes = [
+            note for facts in (*(option.facts for option in options), *(moves or ()))
+            for note in facts.get("ability_effects") or ()
+        ]
+        out["ability_notes"] = list(dict.fromkeys(notes))
+        if any(0 < (option.facts.get("ko_chance_pct") or 0) < 100 for option in options):
+            out["hidden"] = "the foe's exact HP and stats; KO chances average over what is possible"
         return out
 
     def _fp(self, scene: str, view: BattleView, **extra: Any):
@@ -325,188 +387,83 @@ class BattleBuilder:
         """Whether this battle interrupts a live route to a Pokemon Center."""
         return ctx.objective_kind == "heal"
 
-    @staticmethod
-    def _lowest_party(view: BattleView) -> tuple[str, int] | None:
-        party = [mon for mon in view.party if not mon.fainted and not mon.is_egg]
-        if not party:
-            return None
-        lowest = min(party, key=lambda mon: (mon.hp_percent, mon.slot))
-        return lowest.name, lowest.hp_percent
-
-    @staticmethod
-    def _escape_summary(facts: dict[str, Any]) -> str:
-        chance = facts.get("escape_chance_pct")
-        if isinstance(chance, (list, tuple)) and chance:
-            values = [value for value in chance if isinstance(value, (int, float))]
-            chance_text = (
-                (f"{min(values):g}-{max(values):g}%" if len(set(values)) > 1 else f"{values[0]:g}%")
-                if values
-                else "unknown"
-            )
-        elif isinstance(chance, (int, float)):
-            chance_text = f"{chance:g}%"
-        else:
-            chance_text = "unknown"
-        return chance_text
-
-    @staticmethod
-    def _escape_is_low(facts: Mapping[str, Any]) -> bool:
-        chance = facts.get("escape_chance_pct")
-        values = (
-            [value for value in chance if isinstance(value, (int, float))]
-            if isinstance(chance, (list, tuple))
-            else [chance]
-            if isinstance(chance, (int, float))
-            else []
-        )
-        return bool(values) and max(values) < 50
-
-    @staticmethod
-    def _active_party_slot(view: BattleView) -> int | None:
-        return next((mon.slot for mon in view.party if mon.active), None)
-
-    def _healing_option(self, option: Option, active_slot: int | None) -> bool:
-        if option.facts.get("item_class") not in {"hp", "cure"}:
-            return False
-        target_slot = option.facts.get("target_slot")
-        if target_slot == active_slot:
-            return True
-        target_hp = option.facts.get("target_hp")
-        target_max_hp = option.facts.get("target_max_hp")
-        return (
-            isinstance(target_slot, int)
-            and target_slot != active_slot
-            and (
-                (
-                    isinstance(target_hp, (int, float))
-                    and isinstance(target_max_hp, (int, float))
-                    and target_hp < target_max_hp
-                )
-                or bool(option.facts.get("target_status"))
-            )
-        )
-
     def _action(self, ctx: BuildContext, view: BattleView, phase: str) -> FrameDraft:
-        heading_to_heal = view.kind == "wild" and self._heading_to_heal(ctx)
-        training = view.kind == "wild" and ctx.objective_kind == "train"
-        options: list[Option] = []
-        options += self._move_options(view, verb="USE_MOVE", prefix="Use")
-        options += self._switch_options(view, forced=False, ctx=ctx)
-        options += self._item_options(view)
-        options += self._ball_options(view)
-        esc = self._escape_option(view)
-        if esc is not None:
-            if heading_to_heal:
-                lowest = self._lowest_party(view)
-                if lowest is not None:
-                    name, hp_percent = lowest
-                    summary = self._escape_summary(dict(esc.facts))
-                    reason = (
-                        f"Heading to heal (lowest: {name} {hp_percent}%); fleeing avoids further "
-                        f"damage; escape chance ~{summary}"
-                    )
-                    esc = esc.model_copy(
-                        update={
-                            "description": reason + ".",
-                            "facts": {**esc.facts, "heal_escape_reason": reason},
-                        }
-                    )
-            if training:
-                note = "; escaping gives no experience toward the train objective"
-                facts = {**esc.facts, "cancels_training": True}
-                esc = esc.model_copy(
-                    update={"description": esc.description.rstrip(".") + note, "facts": facts}
-                )
-            options.append(esc)
-        escape = [option for option in options if option.id == "escape"]
-        non_escape = [option for option in options if option.id != "escape"]
-        options = non_escape + escape
-        extra = foe_facts(view, ctx.snapshot, ctx.objective) if view.kind == "wild" else {}
-        extra["foe_hp_percent"] = view.opponent.hp_percent
-        extra["foe_species"] = view.opponent.species
-        if training:
-            lv = [m.level for m in view.party if not m.fainted and not m.is_egg]
-            extra["training_in_battle"] = {
-                "target_levels": [
-                    {"personality": p, "slot": s, "level": g} for p, s, g in ctx.objective_levels
-                ],
-                "lowest_party_level": min(lv, default=None),
-                "note": "this wild battle is how this objective trains",
-            }
-        matchup = self._party_matchup(options)
-        if matchup:
-            extra["party_matchup"] = matchup
-        if view.kind == "wild" and view.tables is not None:
-            try:
-                extra["foe_types"] = [
-                    view.tables.type_name(value)
-                    for value in dict.fromkeys(view.tables.species(view.opponent.species).types)
-                ]
-            except (AttributeError, KeyError, IndexError, TypeError, ValueError):
-                pass
-        if view.kind == "wild":
-            for index, option in enumerate(options):
-                if not option.id.startswith("ball:"):
-                    continue
-                options[index] = option.model_copy(update={"facts": {**option.facts, **extra}})
-        notes: list[str] = []
-        threat = None
-        cleaned: list[Option] = []
-        for option in options:
-            facts = dict(option.facts)
-            if threat is None and isinstance(facts.get("foe_threat"), dict):
-                threat = facts["foe_threat"]
-            for note in facts.pop("ability_effects", ()):
-                normalized = str(note).removeprefix("possible ")
-                if all(str(existing).removeprefix("possible ") != normalized for existing in notes):
-                    notes.append(note)
-            facts.pop("foe_threat", None)
-            cleaned.append(option.model_copy(update={"facts": facts}))
-        options = cleaned
-        if heading_to_heal:
-            threat_can_ko = isinstance(threat, dict) and threat.get("can_ko") in ("yes", "likely")
-            updated: list[Option] = []
-            for option in options:
-                if option.id.startswith("move:"):
-                    facts = dict(option.facts)
-                    if threat_can_ko:
-                        facts["heal_faint_warning"] = "active Pokemon would faint this turn"
-                    if isinstance(threat, dict) and threat.get("can_ko") != "no":
-                        facts["heal_risk"] = "risky: you are heading to heal"
-                    option = option.model_copy(update={"facts": facts})
-                updated.append(option)
-            options = updated
-            # Healing is a strategic objective, not a game rule. Keep every legal battle
-            # action chooseable so the decider can still fight when escape is unavailable.
-            escape = [option for option in options if option.id == "escape"]
-            options = escape + [option for option in options if option.id != "escape"]
-            hidden = ()
-        else:
-            hidden = ()
-        owned = getattr(getattr(ctx.snapshot, "pokedex", None), "owned", None)
-        dex = view.tables.national_dex(view.opponent.species) if view.tables is not None else None
-        seen = getattr(getattr(ctx.snapshot, "pokedex", None), "seen", None)
-        party_foe_facts = {
-            "foe_species": view.opponent.species,
-            "foe_new_to_pokedex": None if owned is None or dex is None else dex not in owned,
-            "foe_seen_in_pokedex": None if dex is None or seen is None else dex in seen,
-        }
+        items, elsewhere = [], {}
+        for option in self._item_options(view):
+            # An Ether offers one choice per move: those with plenty of PP left stay unlisted.
+            left, most = option.facts.get("move_pp") or (0, 1)
+            if 4 * left > most:
+                elsewhere[option.id] = option
+            else:
+                items.append(option)
         options = [
-            option.model_copy(update={"facts": {**option.facts, **party_foe_facts}})
-            if option.id.startswith("ball:")
-            else option
-            for option in options
+            *self._move_options(view, verb="USE_MOVE", prefix="Use"),
+            *self._switch_options(view, forced=False, ctx=ctx),
+            *items,
+            *self._ball_options(view),
         ]
-        if threat is not None:
-            extra["foe_threat"] = threat
-        if notes:
-            extra["battle_ability_notes"] = notes
+        extra = self._fight_context(view, options)
+        options = self._with_crit_risk(view, options)
+        escape = self._escape_option(view)
+        if escape is not None:
+            # A battle on the way to a Pokemon Center: leaving is listed first.
+            first = view.kind == "wild" and self._heading_to_heal(ctx)
+            options = [escape, *options] if first else [*options, escape]
+        if view.kind == "wild":
+            wild = foe_facts(view, ctx.snapshot, ctx.objective)
+            for key in ("wild_target", "wanted_text"):
+                extra[key] = wild.get(key)
+            if len(view.party) >= PARTY_SIZE:
+                extra["if_caught"] = "it goes to the PC box: your party is full"
+            wild["foe_seen_in_pokedex"] = self._seen(ctx.snapshot, view)
+            options = [
+                option.model_copy(update={"facts": {**option.facts, **wild}})
+                if option.id.startswith("ball:")
+                else option
+                for option in options
+            ]
+            if ctx.objective_kind == "train":
+                extra["training_goal"] = [
+                    f"{target['name']} Lv{target['level']} to Lv{target['goal_level']}"
+                    for target in _training_targets(ctx, self._facts_tables())
+                ]
         return FrameDraft(
             options=tuple(options),
             state_fingerprint=self._fp(ctx.scene.scene_id, view),
             context=self._context(view, extra),
-            all_options=hidden,
+            forms=(_pp_form(elsewhere),) if elsewhere else (),
         )
+
+    def _with_crit_risk(self, view: BattleView, options: list[Option]) -> list[Option]:
+        """Says on every choice that leaves you in when only a critical hit could KO you now."""
+        moves = self._ask("foe_strikes", view) or ()
+
+        def risky(option: Option) -> bool:
+            facts, hp = option.facts, view.player.hp or 0
+            if option.id.startswith("move:"):
+                return not (facts.get("ko_chance_pct") == 100 and facts.get("order") == "first")
+            mon = view.mon(facts.get("target_slot", -1))
+            if mon is not None and mon.active:
+                hp = facts.get("hp_after") or hp
+            return option.id.startswith(("item:", "ball:")) and crit_would_ko(moves, hp)
+
+        if not moves or not view.player.hp or not crit_would_ko(moves, view.player.hp):
+            return options
+        return [
+            option.model_copy(update={
+                "description": f"{option.description.rstrip('. ')}; a critical hit would KO you"})
+            if option.chooseable and risky(option) else option
+            for option in options
+        ]
+
+    def _facts_tables(self) -> Any:
+        return getattr(self._facts, "tables", None)
+
+    @staticmethod
+    def _seen(snapshot: Any, view: BattleView) -> bool | None:
+        seen = getattr(getattr(snapshot, "pokedex", None), "seen", None)
+        dex = view.tables.national_dex(view.opponent.species) if view.tables is not None else None
+        return None if dex is None or seen is None else dex in seen
 
     def _move_options(self, view: BattleView, *, verb: str, prefix: str) -> list[Option]:
         out: list[Option] = []
@@ -521,20 +478,27 @@ class BattleBuilder:
             facts.setdefault("slot", slot)
             facts.setdefault("move_id", slot_move.move_id)
             facts.setdefault("pp", slot_move.pp)
+            facts.pop("uses_turn", None)  # true of every option that is not a free switch
             facts.update(verdict.facts)
             name = str(facts.get("name") or f"move {slot_move.move_id}")
             legality = verdict.legality
-            accuracy = facts.get("accuracy")
-            if legality is Legality.LEGAL and isinstance(accuracy, int) and 0 < accuracy < 100:
+            accuracy = facts.get("accuracy_now", facts.get("accuracy"))
+            certain = accuracy in (None, 0, 100, [100, 100])
+            if legality is Legality.LEGAL and not certain:
                 legality = Legality.CONDITIONAL  # it can miss: legal input, uncertain outcome
             if verdict.reason:
                 facts["unavailable_reason"] = verdict.reason
                 facts["reason"] = verdict.reason  # options.built diagnostics read this key
+                text = f"{name}: PP {facts['pp']}/{facts.get('max_pp', '?')}, not selectable: "
+                text += verdict.reason.replace("_", " ")
+            else:
+                info = view.block.lookups.moves.get(slot_move.move_id)
+                text = lines.move_line(facts, info.description if info else "")
             out.append(
                 Option(
                     id=f"move:{slot}",
                     label=f"{prefix} {name}",
-                    description=self._move_text(name, facts, verdict.reason),
+                    description=_clip(text or name, 580),
                     legality=legality,
                     facts=facts,
                     executor_ref=R.USE_MOVE if legality.chooseable else None,
@@ -565,27 +529,6 @@ class BattleBuilder:
             )
         return out
 
-    @staticmethod
-    def _move_text(name: str, facts: dict, reason: str | None) -> str:
-        bits = []
-        if facts.get("type"):
-            bits.append(str(facts["type"]).lower())
-        if facts.get("category"):
-            bits.append(str(facts["category"]))
-        if isinstance(facts.get("power"), int) and facts["power"]:
-            bits.append(f"power {facts['power']}")
-        if isinstance(facts.get("accuracy"), int) and facts["accuracy"]:
-            bits.append(f"accuracy {facts['accuracy']}")
-        if "pp" in facts:
-            pp = f"PP {facts['pp']}"
-            if "max_pp" in facts:
-                pp += f"/{facts['max_pp']}"
-            bits.append(pp)
-        text = f"{name}" + (f" ({', '.join(bits)})" if bits else "")
-        if reason:
-            text += f"; not selectable: {reason.replace('_', ' ')}"
-        return _clip(text, 580)
-
     def _switch_options(
         self,
         view: BattleView,
@@ -603,6 +546,7 @@ class BattleBuilder:
         out: list[Option] = []
         verb = "SEND_OUT" if forced else "SWITCH_TO"
         word = "Send out" if forced else "Switch to"
+        foe = self._foe_name(view)
         for mon in view.party:
             verdict = L.switch_verdict(view, mon.slot, forced=forced)
             facts = self._provider("switch_facts", view, mon.slot)
@@ -611,13 +555,11 @@ class BattleBuilder:
             facts.setdefault("hp", mon.hp)
             facts.setdefault("max_hp", mon.max_hp)
             facts.setdefault("hp_percent", mon.hp_percent)
-            facts.update(self._training_switch_facts(view, mon, targets))
+            facts.update(self._training_switch_facts(mon, targets))
             facts.update(verdict.facts)
             if verdict.reason:
                 facts["unavailable_reason"] = verdict.reason
-            desc = f"{mon.name} Lv{mon.level}, HP {mon.hp}/{mon.max_hp}"
-            if mon.status:
-                desc += " (" + ", ".join(mon.status) + ")"
+            desc = lines.switch_line(facts, foe)
             if verdict.reason:
                 desc += f"; not selectable: {verdict.reason.replace('_', ' ')}"
             out.append(
@@ -641,118 +583,14 @@ class BattleBuilder:
 
     @staticmethod
     def _training_switch_facts(
-        view: BattleView,
-        mon: Any,
-        targets: Mapping[int, Mapping[str, Any]] | None,
+        mon: Any, targets: Mapping[int, Mapping[str, Any]] | None
     ) -> dict[str, Any]:
-        """Per-candidate training facts: level against the foe, HP and the objective goal."""
-        facts: dict[str, Any] = {
-            "foe_level": view.opponent.level,
-            "target_level": mon.level,
-            "level_vs_foe": mon.level - view.opponent.level,
-            "target_level_vs_foe": {
-                "target_level": mon.level,
-                "foe_level": view.opponent.level,
-                "level_difference": mon.level - view.opponent.level,
-            },
-            "target_hp": mon.hp,
-            "target_max_hp": mon.max_hp,
-            "target_hp_percent": mon.hp_percent,
-        }
-        if targets is not None:
-            target = targets.get(mon.slot)
-            facts["is_training_target"] = target is not None
-            if target is not None:
-                goal = target["goal_level"]
-                facts["training_target_goal_level"] = goal
-                facts["training_target_level_gap"] = goal - mon.level
-                if mon.fainted or mon.is_egg:
-                    facts["training_target_cannot_battle"] = True
-        return facts
-
-    @staticmethod
-    def _party_matchup(options: list[Option]) -> list[dict[str, Any]] | None:
-        """Top 3 selectable switch candidates vs the foe, from the switch options' own facts."""
-        rows = []
-        for o in options:
-            f = o.facts
-            if not o.id.startswith("switch:") or o.legality not in (
-                Legality.LEGAL,
-                Legality.CONDITIONAL,
-            ):
-                continue
-            best, stab, hp = f.get("best_move"), f.get("foe_stab_vs_candidate"), f.get("hp_pct")
-            if f.get("species") and best and stab and hp is not None:
-                rows.append(
-                    {
-                        "species": f["species"],
-                        "best_move": best,
-                        "foe_stab_vs_it": stab,
-                        "hp_pct": hp,
-                    }
-                )
-        rows.sort(
-            key=lambda r: (
-                -r["best_move"]["effectiveness"],
-                r["foe_stab_vs_it"]["effectiveness"],
-                -r["hp_pct"],
-            )
-        )
-        return rows[:3] or None
-
-    def _switch_offer_facts(self, view: BattleView) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Public counter facts for the trainer's incoming Pokemon prompt.
-
-        The prompt is before the incoming mon has acted, so both the keep and replacement
-        calculations use an unopposed first action.  If the provider cannot calculate mechanics,
-        returning empty facts preserves the prompt's legality and deterministic fallback.
-        """
-        message = view.block.message or ""
-        match = re.search(r"about to use\s+([A-Za-z0-9' .-]+?)(?:[.!?]|$)", message, re.I)
-        if not match or not getattr(self._facts, "tables", None):
-            return {}, {}
-        raw = match.group(1).strip().upper()
-        tables = self._facts.tables
-        species_id = next((s.species_id for s in tables.all_species if s.name.upper() == raw), None)
-        if species_id is None:
-            return {}, {}
-        from pokegent.games.gen3.mechanics.race_facts import race_facts
-        from pokegent.games.gen3.mechanics.views import BattlerView
-
-        incoming = BattlerView(
-            species=species_id,
-            level=view.opponent.level,
-            hp=None,
-            max_hp=None,
-            hp_pct=100.0,
-            stats=None,
-            types=tables.species(species_id).types,
-            is_player_side=False,
-            name=tables.species_name(species_id),
-        )
-        ours = self._facts.player_battler(view)
-        field = self._facts.field_view(view)
-        keep = race_facts(ours, incoming, tables, field, option="attack")
-        candidates = []
-        for mon in view.party:
-            if mon.active or mon.fainted or mon.is_egg:
-                continue
-            candidate = self._facts.bench_battler(view, mon)
-            facts = self._facts.switch_facts(view, mon.slot)
-            facts["incoming_foe"] = tables.species_name(species_id)
-            facts["incoming_foe_types"] = [
-                tables.type_name(t) for t in tables.species(species_id).types
-            ]
-            facts.update(
-                race_facts(
-                    ours, incoming, tables, field, option="switch", switch_in=candidate, forced=True
-                )
-            )
-            candidates.append(facts)
-        return {"incoming_foe": tables.species_name(species_id), **keep}, {
-            "incoming_foe": tables.species_name(species_id),
-            "switch_candidates": candidates,
-        }
+        if targets is None:
+            return {}
+        target = targets.get(mon.slot)
+        if target is None:
+            return {"is_training_target": False}
+        return {"is_training_target": True, "training_target_goal_level": target["goal_level"]}
 
     def _item_options(self, view: BattleView) -> list[Option]:
         out: list[Option] = []
@@ -761,6 +599,7 @@ class BattleBuilder:
                 facts = self._provider("item_facts", view, item_id, target)
                 facts.setdefault("item_id", item_id)
                 facts.setdefault("target_slot", target)
+                facts.pop("uses_turn", None)
                 facts.update(verdict.facts)
                 if verdict.reason:
                     facts["unavailable_reason"] = verdict.reason
@@ -772,15 +611,14 @@ class BattleBuilder:
                 mon = view.mon(target) if target >= 0 else None
                 label = f"Use {name}" + (f" on {mon.name}" if mon else "")
                 desc = label
-                if mon:
-                    desc += f" (HP {mon.hp}/{mon.max_hp}"
-                    desc += (", " + ", ".join(mon.status)) if mon.status else ""
-                    desc += ")"
-                left = view.bag.get(item_id, 0)
-                desc += "; the last one" if left == 1 else f"; {left} left"
                 if verdict.reason:
                     desc += f"; not selectable: {verdict.reason.replace('_', ' ')}"
                 chooseable = verdict.chooseable
+                info = view.block.lookups.items.get(item_id)
+                if chooseable and mon and info and info.effect and info.effect.heal_pp \
+                        and not info.effect.heal_pp_all_moves:
+                    out += self._pp_options(view, item_id, name, mon, facts)
+                    continue
                 out.append(
                     Option(
                         id=f"item:{item_id}:{target}",
@@ -790,9 +628,7 @@ class BattleBuilder:
                         facts=facts,
                         executor_ref=R.USE_ITEM if chooseable else None,
                         executor_args={
-                            "item_id": item_id,
-                            "target_slot": target,
-                            "pocket": L.MENU_POCKET.get(view.bag_pocket.get(item_id, ""), 0),
+                            "item_id": item_id, "target_slot": target, **self._where(view, item_id),
                         },
                         postcondition_ref=R.PC_ITEM if chooseable else None,
                         verb="USE_BATTLE_ITEM",
@@ -800,9 +636,42 @@ class BattleBuilder:
                 )
         return out
 
+    @staticmethod
+    def _where(view: BattleView, item_id: int) -> dict[str, int]:
+        pocket = view.bag_pocket.get(item_id, "")
+        if pocket == "berries" and (pouch := L.berry_pouch(view)):
+            return {"pocket": L.MENU_POCKET["key_items"], "pouch": pouch}
+        return {"pocket": L.MENU_POCKET.get(pocket, 0)}
+
+    @staticmethod
+    def _pp_options(
+        view: BattleView, item_id: int, name: str, mon: Any, facts: dict[str, Any]
+    ) -> list[Option]:
+        """One option per move that lacks PP: the game asks which move after the Pokemon."""
+        amount = facts.pop("restores_pp", None)
+        out = []
+        for slot, move_id, pp, most in mon.pp_missing:
+            info = view.block.lookups.moves.get(move_id)
+            move = (info.name if info else None) or f"move {slot + 1}"
+            after = most if not isinstance(amount, int) else min(most, pp + amount)
+            out.append(Option(
+                id=f"item:{item_id}:{mon.slot}:{slot}",
+                label=_clip(f"Use {name} on {mon.name}'s {move}", 110),
+                description=f"PP {pp} -> {after}/{most}",
+                legality=Legality.LEGAL,
+                facts={**facts, "move_pp": [pp, most]},
+                executor_ref=R.USE_ITEM,
+                executor_args={
+                    "item_id": item_id, "target_slot": mon.slot, "move_slot": slot,
+                    **BattleBuilder._where(view, item_id),
+                },
+                postcondition_ref=R.PC_ITEM,
+                verb="USE_BATTLE_ITEM",
+            ))
+        return out
+
     def _ball_options(self, view: BattleView) -> list[Option]:
         out: list[Option] = []
-        pending: list[tuple[Option, dict[str, Any]]] = []
         for item_id in sorted(view.bag):
             info = view.block.lookups.items.get(item_id)
             if view.bag_pocket.get(item_id) != "poke_balls" and not (info and info.role == "ball"):
@@ -812,19 +681,21 @@ class BattleBuilder:
                 continue  # a trainer battle never offers a capture
             facts = self._provider("ball_facts", view, item_id)
             facts.setdefault("item_id", item_id)
+            for said in ("uses_turn", "quantity"):  # the description carries the number left
+                facts.pop(said, None)
             facts.update(verdict.facts)
             if verdict.reason:
                 facts["unavailable_reason"] = verdict.reason
             name = str(facts.get("name") or f"item {item_id}")
+            chance = facts.get("catch_chance_pct")
             option = Option(
                 id=f"ball:{item_id}",
                 label=f"Throw {name}",
-                description=_clip(
-                    f"Throw a {name} at the wild {view.opponent.name} "
-                    f"(Lv{view.opponent.level}, HP {view.opponent.hp_percent}%); "
-                    f"{view.bag.get(item_id, 0)} left. A catch can fail.",
-                    580,
-                ),
+                description="; ".join(filter(None, (
+                    f"catch chance {lines.span(chance, '%')}" if chance else "",
+                    f"{view.bag.get(item_id, 0)} left",
+                    f"not selectable: {verdict.reason.replace('_', ' ')}" if verdict.reason else "",
+                ))),
                 legality=verdict.legality,
                 facts=facts,
                 executor_ref=R.THROW_BALL if verdict.chooseable else None,
@@ -832,11 +703,7 @@ class BattleBuilder:
                 postcondition_ref=R.PC_BALL if verdict.chooseable else None,
                 verb="THROW_BALL",
             )
-            pending.append((option, facts))
-        all_facts = [f for _, f in pending]
-        for option, facts in pending:
-            add_ball_facts(facts, all_facts)
-            out.append(option.model_copy(update={"facts": facts}))
+            out.append(option)
         return out
 
     def _escape_option(self, view: BattleView) -> Option | None:
@@ -845,12 +712,14 @@ class BattleBuilder:
         verdict = L.escape_verdict(view)
         facts = self._provider("escape_facts", view)
         facts.update(verdict.facts)
+        chance = facts.get("escape_chance_pct")
         if verdict.reason:
             facts["unavailable_reason"] = verdict.reason
         return Option(
             id="escape",
             label="Run away",
-            description="Try to flee from the wild battle; the attempt can fail.",
+            description=f"chance {lines.span(chance, '%')}" if chance
+            else "it always works" if facts.get("guaranteed") else "it can fail",
             legality=verdict.legality,
             facts=facts,
             executor_ref=R.ESCAPE if verdict.chooseable else None,
@@ -866,7 +735,9 @@ class BattleBuilder:
         return FrameDraft(
             options=tuple(options),
             state_fingerprint=self._fp(ctx.scene.scene_id, view),
-            context=self._context(view, {"menu": "move list"}),
+            context=self._context(
+                view, {"menu": "move list", **self._fight_context(view, options)}
+            ),
         )
 
     @staticmethod
@@ -944,10 +815,20 @@ class BattleBuilder:
                 postcondition_ref=R.PC_ANSWER,
                 verb="ACKNOWLEDGE",
             )
+            accept = option.model_copy(
+                update={
+                    "id": "give_nickname",
+                    "label": "Give a nickname",
+                    "description": "Answer YES to the nickname offer for the caught Pokemon.",
+                    "effect_description": "Opens the keyboard; the next screen takes any name.",
+                    "executor_args": FrozenDict({"box": R.PROMPT_NICKNAME, "cursor": 0}),
+                    "verb": None,
+                }
+            )
             return FrameDraft(
-                options=(option,),
+                options=(option, accept) if ctx.open else (option,),
                 state_fingerprint=self._fp(ctx.scene.scene_id, view, phase=phase),
-                context=self._context(view, {"question": view.block.message}),
+                context=self._context(view, {"question": _said(view)}),
             )
         return self._single(
             ctx,
@@ -972,10 +853,12 @@ class BattleBuilder:
             R.PC_LEVELUP,
             "ACKNOWLEDGE",
             phase,
+            shows_text=False,  # the box stands over an empty message window
         )
 
     def _single(
-        self, ctx, view, option_id, label, description, executor, post, verb, phase
+        self, ctx, view, option_id, label, description, executor, post, verb, phase,
+        shows_text=True,
     ) -> FrameDraft:
         option = Option(
             id=option_id,
@@ -1002,54 +885,63 @@ class BattleBuilder:
                 outcome=view.block.outcome,
             ),
             context=self._context(
-                view, {"last_text": view.block.message} if view.block.message else None
+                view, {"last_text": view.block.shown} if shows_text else None
             ),
         )
 
     # -- prompts -----------------------------------------------------------------------------------
 
     def _switch_offer(self, ctx: BuildContext, view: BattleView, phase: str) -> FrameDraft:
-        question = view.block.message or "Do you want to change Pokemon?"
-        keep_facts, accept_facts = self._switch_offer_facts(view)
+        question = _said(view) or "Do you want to change Pokemon?"
+        foe = self._foe_name(view)
+        rated = {mon.slot: self._provider("switch_facts", view, mon.slot) for mon in view.party}
+
+        def line(mon: Any) -> str:
+            return f"{mon.name}: {lines.switch_line(rated[mon.slot], foe)}"
+
+        bench = [m for m in view.party if not (m.active or m.fainted or m.is_egg)]
+        bench.sort(
+            key=lambda m: matchup(rated[m.slot].get("strikes") or (),
+                                  rated[m.slot].get("takes") or ()),
+            reverse=True,
+        )
+        active = next((mon for mon in view.party if mon.active), None)
         keep = Option(
             id="keep_current",
             label="Keep the current Pokemon",
-            description="Answer NO: stay with the Pokemon on the field and let the battle go on.",
+            description=f"Answer NO. {line(active)}" if active else "Answer NO.",
             legality=Legality.LEGAL,
             semantic_prompt=question,
-            effect_description="No switch; the opponent's next Pokemon comes out.",
             executor_ref=R.ANSWER,
             executor_args={"box": R.PROMPT_SWITCH_OFFER, "cursor": 1},
             postcondition_ref=R.PC_ANSWER,
             verb="KEEP_CURRENT",
-            facts=keep_facts,
         )
         accept = Option(
             id="accept_switch",
             label="Switch Pokemon",
-            description=(
-                "Answer YES: open the party screen and choose which Pokemon to send in before the "
-                "opponent's next one arrives."
-            ),
+            description="Answer YES: choose on the party screen whom to send in; nobody attacks "
+            "meanwhile.",
             legality=Legality.LEGAL,
             semantic_prompt=question,
-            effect_description="Opens the party screen; the next screen offers the switch targets.",
             executor_ref=R.ANSWER,
             executor_args={"box": R.PROMPT_SWITCH_OFFER, "cursor": 0},
             postcondition_ref=R.PC_ANSWER,
             verb="ACCEPT_SWITCH",
-            facts=accept_facts,
         )
         return FrameDraft(
             options=(keep, accept),
             state_fingerprint=self._fp(
                 ctx.scene.scene_id, view, text=view.block.message, op=view.block.script_op
             ),
-            context=self._context(view, {"question": view.block.message}),
+            context=self._context(
+                view,
+                {"question": question, f"your_bench_against_{foe}": [line(m) for m in bench]},
+            ),
         )
 
     def _faint(self, ctx: BuildContext, view: BattleView, phase: str) -> FrameDraft:
-        question = view.block.message or "Use next Pokemon?"
+        question = _said(view) or "Use next Pokemon?"
         nxt = Option(
             id="send_out_next",
             label="Choose the next Pokemon",
@@ -1077,171 +969,88 @@ class BattleBuilder:
         return FrameDraft(
             options=(nxt, flee),
             state_fingerprint=self._fp(ctx.scene.scene_id, view, text=view.block.message),
-            context=self._context(view, {"question": view.block.message}),
+            context=self._context(view, {"question": _said(view)}),
         )
 
     def _learn_move(self, ctx: BuildContext, view: BattleView, phase: str) -> FrameDraft:
-        block = view.block
-        hidden: tuple[Option, ...] = ()
-        learner = (
-            ctx.snapshot.party[block.learn_move_party_id]
-            if 0 <= block.learn_move_party_id < len(ctx.snapshot.party)
-            else None
-        )
-        move_name = (
-            block.lookups.moves[block.move_to_learn].name
-            if block.move_to_learn in block.lookups.moves
-            else None
-        )
-        if phase == "learn_move":
-            new_fact = self._learn_move_fact(
-                block,
-                block.move_to_learn,
-                learner_species=learner.species if learner is not None else None,
-            )
-            known_moves = [
-                self._learn_move_fact(block, known.move_id, learner_species=learner.species)
-                for known in (learner.moves if learner is not None else ())
-                if known.move_id
-            ]
-            move_facts = {
-                "new_move": new_fact,
-                "known_moves": known_moves,
-                "consequence": {
-                    "decline_move": "gives up the new move, keeps current moves",
-                    "learn_move": "opens the move replacement choice",
-                },
-            }
-            decline = Option(
-                id="decline_move",
-                label=f"Do not forget a move for {move_name or 'the new move'}",
-                description="Answer NO: keep all current moves; the new move is declined and "
-                "the game asks whether to stop trying.",
-                legality=Legality.LEGAL,
-                semantic_prompt=block.message or "Delete a move to make room for a new move?",
-                effect_description="The new move is not learned (a second question confirms).",
-                executor_ref=R.ANSWER,
-                executor_args={"box": R.PROMPT_LEARN_MOVE, "cursor": 1},
-                postcondition_ref=R.PC_ANSWER,
-                facts=move_facts,
-            )
-            learn = Option(
-                id="learn_move",
-                label=f"Forget a move to learn {move_name or 'the new move'}",
-                description="Answer YES: open the summary screen and choose the move to replace.",
-                legality=Legality.LEGAL,
-                semantic_prompt=block.message or "Delete a move to make room for a new move?",
-                effect_description=(
-                    "Opens the four known moves; no move is lost until one is chosen."
-                ),
-                executor_ref=R.ANSWER,
-                executor_args={"box": R.PROMPT_LEARN_MOVE, "cursor": 0},
-                postcondition_ref=R.PC_ANSWER,
-                verb="REPLACE_MOVE",
-                facts=move_facts,
-            )
-            options = (decline, learn)
-        elif phase == "forget_move":
+        if phase == "forget_move":
             return self._forget_move(ctx, view)
+        block = view.block
+        party = ctx.snapshot.party
+        member = (
+            party[block.learn_move_party_id]
+            if 0 <= block.learn_move_party_id < len(party)
+            else None
+        )
+        new = self._move_fact(block, block.move_to_learn, member)
+        name = new["name"]
+        known = [
+            self._move_fact(block, move.move_id, member)
+            for move in (member.moves if member is not None else ())
+            if move.move_id
+        ]
+
+        def answer(option_id: str, box: str, cursor: int, label: str, text: str, **kw: Any):
+            return Option(
+                id=option_id, label=label, description=text, legality=Legality.LEGAL,
+                semantic_prompt=_said(view) or "Delete a move to make room for a new move?",
+                executor_ref=R.ANSWER, executor_args={"box": box, "cursor": cursor},
+                postcondition_ref=R.PC_ANSWER, facts={"new_move": new, "known_moves": known}, **kw,
+            )
+
+        if phase == "learn_move":
+            box = R.PROMPT_LEARN_MOVE
+            options = (
+                answer("decline_move", box, 1, f"Do not learn {name}",
+                       "Answer NO: all current moves stay; the game asks once more."),
+                answer("learn_move", box, 0, f"Forget a move to learn {name}",
+                       "Answer YES: choose the move to replace; none is lost before that.",
+                       verb="REPLACE_MOVE"),
+            )
         else:
-            stop = Option(
-                id="stop_learning",
-                label=f"Stop trying to learn {move_name or 'the new move'}",
-                description="Answer YES: the new move is not learned and the known moves stay.",
-                legality=Legality.LEGAL,
-                semantic_prompt=block.message or "Stop trying to teach a new move?",
-                effect_description=(
-                    f"stop_learning: gives up {move_name or 'the new move'}, keeps current moves."
-                ),
-                executor_ref=R.ANSWER,
-                executor_args={"box": R.PROMPT_STOP_LEARNING, "cursor": 0},
-                postcondition_ref=R.PC_ANSWER,
-                facts={
-                    "consequence": (
-                        f"stop_learning: gives up {move_name or 'the new move'}, "
-                        "keeps current moves"
-                    )
-                },
+            box = R.PROMPT_STOP_LEARNING
+            options = (
+                answer("stop_learning", box, 0, f"Give up {name}",
+                       "Answer YES: it is not learned and all current moves stay."),
+                answer("continue_learning", box, 1, f"Learn {name} after all",
+                       "Answer NO: the game asks again which move to replace."),
             )
-            resume = Option(
-                id="continue_learning",
-                label="Keep trying to learn the move",
-                description="Answer NO: continue_learning asks again whether to replace a move.",
-                legality=Legality.LEGAL,
-                executor_ref=R.ANSWER,
-                executor_args={"box": R.PROMPT_STOP_LEARNING, "cursor": 1},
-                postcondition_ref=R.PC_ANSWER,
-                facts={"consequence": "continue_learning: asks again whether to replace a move"},
-            )
-            options = (stop, resume)
         return FrameDraft(
             options=options,
             state_fingerprint=self._fp(
                 ctx.scene.scene_id, view, phase=phase, text=block.message, op=block.script_op
             ),
-            context=self._context(view, {"question": block.message}),
-            all_options=hidden if phase != "learn_move" else (),
+            context=self._context(
+                view, {"question": _said(view), **_move_cards(member, new, known)}
+            ),
         )
 
     @staticmethod
-    def _learn_move_fact(
-        block: S.BattleBlock,
-        move_id: int,
-        *,
-        learner_species: int | None = None,
-        tables: Any = None,
-    ) -> dict[str, Any]:
+    def _move_fact(block: S.BattleBlock, move_id: int, member: Any) -> dict[str, Any]:
         info = block.lookups.moves.get(move_id)
-        if info is None and tables is not None:
-            data = tables.move_data(move_id)
-            name = tables.move_name(move_id)
-            if data is not None and name:
-                info = type(
-                    "MoveInfo",
-                    (),
-                    {
-                        "name": name,
-                        "type": data.type,
-                        "power": data.power,
-                        "accuracy": data.accuracy,
-                        "pp": data.pp,
-                        "priority": data.priority,
-                        "effect": data.effect,
-                        "secondary_chance": data.secondary_chance,
-                    },
-                )()
-        if info is None:
+        if info is None or not info.name:
             return {"move_id": move_id, "name": f"move {move_id}"}
-        # A zero-power move has no physical/special category.  Gen-3's split is by type only for
-        # damaging moves, and the learner (not whichever mon is currently active) supplies STAB.
-        category = (
-            None if info.power == 0 else ("physical" if is_physical_type(info.type) else "special")
-        )
-        learner_types = block.lookups.species_types.get(learner_species or 0, ())
+        types = block.lookups.species_types.get(member.species if member is not None else 0, ())
         return {
             "move_id": move_id,
             "name": info.name,
-            "type_id": info.type,
+            "type": TYPE_NAMES[info.type],
             "power": info.power,
             "accuracy": info.accuracy,
+            "never_misses": not info.accuracy and bool(info.power),
             "pp": info.pp,
-            "priority": info.priority,
-            "effect": info.effect,
-            "effect_chance": info.secondary_chance,
-            "category": category,
-            "stab": bool(category and info.type in learner_types),
+            # Gen 3 splits physical and special by type; a move without power is neither.
+            "category": "status" if not info.power
+            else "physical" if is_physical_type(info.type) else "special",
+            "stab": bool(info.power) and info.type in types,
+            "description": info.description,
         }
 
     def _forget_move(self, ctx: BuildContext, view: BattleView) -> FrameDraft:
         block = view.block
         party_id = block.learn_move_party_id
         member = ctx.snapshot.party[party_id] if party_id < len(ctx.snapshot.party) else None
-        new_fact = self._learn_move_fact(
-            block,
-            block.move_to_learn,
-            learner_species=member.species if member is not None else None,
-            tables=view.tables,
-        )
+        new_fact = self._move_fact(block, block.move_to_learn, member)
         options: list[Option] = [
             Option(
                 id="give_up_move",
@@ -1258,9 +1067,7 @@ class BattleBuilder:
             for slot, known in enumerate(member.moves):
                 if not known.move_id:
                     continue
-                old_fact = self._learn_move_fact(
-                    block, known.move_id, learner_species=member.species, tables=view.tables
-                )
+                old_fact = self._move_fact(block, known.move_id, member)
                 is_hm = known.move_id in HM_MOVE_IDS
                 options.append(
                     Option(
@@ -1269,9 +1076,9 @@ class BattleBuilder:
                         description=(
                             "HM moves cannot be forgotten."
                             if is_hm
-                            else f"Permanently replace slot {slot + 1} with {new_fact['name']}."
+                            else f"loses {lines.move_card(old_fact)}"
                         ),
-                        legality=Legality.UNAVAILABLE if is_hm else Legality.CONDITIONAL,
+                        legality=Legality.UNAVAILABLE if is_hm else Legality.LEGAL,
                         executor_ref=None if is_hm else R.FORGET_MOVE,
                         executor_args=(
                             {}
@@ -1287,9 +1094,7 @@ class BattleBuilder:
                         risk=Risk.HIGH,
                         verb="REPLACE_MOVE",
                         semantic_prompt="Which move should be forgotten?",
-                        effect_description=(
-                            f"{old_fact['name']} is lost and {new_fact['name']} is learned."
-                        ),
+                        effect_description=f"{new_fact['name']} takes its place",
                         irreversible=not is_hm,
                         facts={
                             "slot": slot,
@@ -1308,7 +1113,10 @@ class BattleBuilder:
                 party_id=party_id,
                 new_move=block.move_to_learn,
             ),
-            context=self._context(view, {"question": "Which move should be forgotten?"}),
+            context=self._context(view, {
+                "question": "Which move should be forgotten?",
+                "move_to_learn": lines.move_card(new_fact),
+            }),
         )
 
     def _choose_target(self, ctx: BuildContext, view: BattleView, phase: str) -> FrameDraft:

@@ -30,6 +30,7 @@ SKIP_KEYS = frozenset(
         "scene",
         "goal",
         "objective",
+        "map_view",
         "prompt",
         "question",
         "summary",

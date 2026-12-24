@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from pokegent.actions.field import controls as C
-from pokegent.options.models import DecisionFrame, Legality, Option, Risk
+from pokegent.options.models import DecisionFrame, Form, Legality, Option, Risk
 
 #: Accepted spellings of a direction; the canonical form is the controls' compass letter.
 DIRECTION_ALIASES = {
@@ -51,6 +51,10 @@ OUTCOMES = (
 )  # fmt: skip
 #: ``ActionResult.failure_reason`` values that mean the avatar really stood against a wall.
 _WALL_REASONS = frozenset({"blocked"})
+
+
+#: Map coordinates are far smaller; this only bounds the number a request may carry.
+MAX_COORDINATE = 1023
 
 
 class PressRequestError(ValueError):
@@ -96,8 +100,48 @@ def parse_option_id(value: str) -> tuple[str, int] | None:
     return direction, steps
 
 
+def parse_tile_id(value: str) -> tuple[int, int] | None:
+    """``tile:12:7`` -> ``(12, 7)``; ``None`` for any other id."""
+    parts = value.split(":")
+    numbers = parts[1:]
+    if parts[0] != "tile" or len(numbers) != 2:
+        return None
+    if not all(number.isascii() and number.isdigit() for number in numbers):
+        return None
+    x, y = int(numbers[0]), int(numbers[1])
+    return (x, y) if f"tile:{x}:{y}" == value and max(x, y) <= MAX_COORDINATE else None
+
+
+def tile_option(x: int, y: int) -> Option:
+    """Walk to any tile of the open field. The walk itself finds the way on fresh RAM."""
+    return Option(
+        id=f"tile:{x}:{y}",
+        label=f"Walk to {x},{y}",
+        description=f"Walk to the tile {x},{y} of this map; stops when the game takes over.",
+        legality=Legality.LEGAL,
+        facts={
+            "core_control": True, "control": "walk", "direct_action": "walk_to",
+            "target": {"kind": "tile", "x": x, "y": y},
+        },
+        executor_ref="field.walk_to",
+        executor_args={"x": x, "y": y},
+        postcondition_ref="field.at_tile",
+        risk=Risk.NORMAL,
+        verb="WALK_TO",
+    )  # fmt: skip
+
+
+def _tile(text: str) -> Option | str:
+    at = parse_tile_id(f"tile:{text}")
+    return tile_option(*at) if at else "tile:x:y takes the two coordinates of map_view"
+
+
+#: Any tile of the open field, offered without being listed.
+TILES = Form("tile:x:y", "walk to any reachable tile of this map", _tile)
+
+
 def is_direct(option: Option | None) -> bool:
-    return option is not None and option.facts.get("direct_action") == "press"
+    return option is not None and option.facts.get("direct_action") in ("press", "walk_to")
 
 
 def press_option(direction: str, duration: int) -> Option:

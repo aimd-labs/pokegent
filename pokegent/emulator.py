@@ -113,6 +113,8 @@ from typing import (
     Union,
 )
 
+from pokegent.fsutil import fsync_dir
+
 try:
     from PIL import Image
 except ImportError:
@@ -285,11 +287,7 @@ def write_file_atomic(path: Union[str, os.PathLike], data: bytes) -> None:
         # Persist the directory entry as well as the file contents.  Without
         # this, a power loss after replace can resurrect the old name (or no
         # name) even though the state itself was fully written.
-        dir_fd = os.open(str(target.parent), os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
+        fsync_dir(target.parent)
     except BaseException:
         try:
             os.unlink(tmp)
@@ -628,6 +626,9 @@ _GBA_KEYINPUT = 0x04000130  # active-low key register (diagnostics)
 _GBA_BLOCK_IDS = (0x02, 0x03, 0x05, 0x06, 0x07, 0x0E)  # EWRAM IWRAM PAL VRAM OAM SRAM
 
 
+_IDLE_LOOP_DETECT = 2  # mGBA's ``enum GBAIdleLoopOptimization``
+
+
 class PyGBAEmulator(Emulator):
     """GBA backend: mGBA 0.10 driven through the ``mgba`` Python bindings.
 
@@ -662,6 +663,7 @@ class PyGBAEmulator(Emulator):
         self._image: Optional[object] = None
         self._rom: bytes = b""
         self._rom_buf: Optional[object] = None  # keeps the cffi view of _rom alive
+        self._gba: Any = None  # mGBA's own ``struct GBA``, for the two speed settings
         self._ffi: Optional[object] = None
         self._blocks: Dict[int, Tuple[object, int]] = {}
         self._key_bits: Dict[str, int] = {}
@@ -737,6 +739,10 @@ class PyGBAEmulator(Emulator):
             "l": core.KEY_L,
             "r": core.KEY_R,
         }
+        # The game spends about half of every frame in a loop that waits for the next one. mGBA can
+        # find that loop and sleep through it: same frames, same game state, twice the speed.
+        self._gba = ffi.cast("struct GBA *", core._core.board)
+        self._gba.idleOptimization = _IDLE_LOOP_DETECT
         mem = core.memory.u8._core
         size = ffi.new("size_t *")
         self._blocks = {}
@@ -770,7 +776,7 @@ class PyGBAEmulator(Emulator):
                 ffi.release(core._core)
             except Exception:  # noqa: BLE001 - already released / odd binding version
                 pass
-        self._core = None
+        self._core = self._gba = None
         self._image = None
         self._blocks = {}
         self._rom = b""
@@ -884,7 +890,9 @@ class PyGBAEmulator(Emulator):
 
     def _run(self, frames: int) -> None:
         run_frame = self._need_core().run_frame
-        for _ in range(frames):
+        for left in range(frames, 0, -1):
+            # Nobody can look between the frames of one run, so only its last one is drawn.
+            self._gba.video.frameskipCounter = int(left > 1)
             run_frame()
             self._drain_audio()
         self.frame_count += frames
@@ -1890,6 +1898,10 @@ class _Command:
             self.budget = 0
 
 
+#: An unpaced clock runs at most this many frames in one go, so that reads and stops stay prompt.
+MAX_BATCH = 16
+
+
 class EmuClock:
     """Owns one emulator on one thread.  Everything else submits work."""
 
@@ -2116,19 +2128,29 @@ class EmuClock:
             else:
                 self._sleep(0)
 
+    def _batch(self) -> int:
+        """Frames until somebody may look: the next check or release, a read, a paced frame."""
+        cmd = self._active
+        if cmd is None or self.fps is not None or self._decision_idle is not None or self._reads:
+            return 1
+        frames = cmd.remaining
+        if cmd.kind == "until":
+            frames = min(frames, cmd.check_every - cmd.since_check)
+        return max(1, min(frames, cmd.budget - cmd.ran, MAX_BATCH))
+
     def _frame(self) -> None:
-        t0 = self._timer()
-        self._emu.tick(1)
-        self.ticks += 1
-        self._frame_ms.append((self._timer() - t0) * 1000.0)
+        t0, frames = self._timer(), self._batch()
+        self._emu.tick(frames)
+        self.ticks += frames
+        self._frame_ms.append((self._timer() - t0) * 1000.0 / frames)
         if self._decision_idle is not None:
             guard_start = self._timer()
             self._decision_idle(self._emu)
             self._decision_guard_ms.append((self._timer() - guard_start) * 1000.0)
         cmd = self._active
         if cmd is not None:
-            cmd.ran += 1
-            self._end_frame(cmd)
+            cmd.ran += frames
+            self._end_frame(cmd, frames)
 
     # -- calls ----------------------------------------------------------------
 
@@ -2218,13 +2240,13 @@ class EmuClock:
     def _finish_until(self, cmd: _Command, value: Any, reason: str) -> None:
         self._finish(cmd, result=UntilOutcome(reason == "satisfied", value, cmd.ran, reason))
 
-    def _end_frame(self, cmd: _Command) -> None:
+    def _end_frame(self, cmd: _Command, frames: int) -> None:
         if cmd.phase == "done":
             return
         try:
             if cmd.kind == "until":
-                cmd.remaining -= 1
-                cmd.since_check += 1
+                cmd.remaining -= frames
+                cmd.since_check += frames
                 if cmd.since_check >= cmd.check_every or cmd.remaining <= 0:
                     cmd.since_check = 0
                     if self._check_until(cmd):
@@ -2232,7 +2254,7 @@ class EmuClock:
                 if cmd.remaining <= 0:
                     self._finish_until(cmd, None, "frame_limit")
                 return
-            cmd.remaining -= 1
+            cmd.remaining -= frames
             if cmd.remaining > 0:
                 return
             if cmd.phase == "hold":

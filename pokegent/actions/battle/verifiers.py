@@ -113,14 +113,17 @@ def switch_done(ctx: VerifyContext) -> bool:
     _check_abort(ctx)
     if not ctx.args.get("_done"):
         return False
-    me = _player(ctx.after)
-    if me is None:
+    before, after = battle_of(ctx.before), battle_of(ctx.after)
+    if after is None or not after.valid or not after.active:
         return False
-    return (
-        me.personality == ctx.args["personality"]
-        or _choice_recorded(ctx.after, 2)
-        or _marker_changed(ctx.before, ctx.after)
-    )
+    wanted = ctx.args["personality"]
+    if any(mon.personality == wanted for mon in after.player_battlers):
+        return True
+    # Chosen, and the turn waits for the partner's choice or a message. The game keeps the choice
+    # per battler; "has already been selected" on the party screen leaves none.
+    acting = after.battler_at((before.decision_battler if before else None) or 0)
+    return acting is not None and acting.switching_to == wanted or _marker_changed(
+        ctx.before, ctx.after)
 
 
 def _item_message_pending(after) -> bool:

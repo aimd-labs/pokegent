@@ -123,9 +123,14 @@ class _Approach:
             self.in_battle = True
             return
         if self.state.player.y == 1:
-            self.state = _state((), identity=DEST)
+            arrived = _state((), identity=DEST)
+            player = arrived.player.model_copy(update={"facing": "N"})  # still looking up
+            self.state = arrived.model_copy(update={"player": player})
         else:
             self.in_battle = True
+
+    def advance_frames(self, frames):
+        self.frames += frames
 
     def release_all(self):
         pass

@@ -106,6 +106,7 @@ def collect_lookups(
             target=data.target if data else 0,
             effect=data.effect if data else 0,
             secondary_chance=data.secondary_chance if data else 0,
+            description=tables.move_description(i),
         )
     it: dict[int, ItemInfo] = {}
     for i in sorted(items):

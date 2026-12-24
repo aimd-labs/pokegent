@@ -12,11 +12,11 @@ Builders are registered by scene *family* (the namespace of the scene id: ``batt
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Protocol, runtime_checkable
 
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
-from pokegent.options.models import DecisionFrame, Legality, Option
+from pokegent.options.models import DecisionFrame, Form, Legality, Option
 from pokegent.options.screen_guard import guard_option
 from pokegent.state.scenes import SceneResult
 
@@ -86,6 +86,8 @@ class BuildContext:
     #: means the whole party. Lets party menus name who still needs training.
     objective_levels: tuple[tuple[int | None, int | None, int], ...] = ()
     forbid: tuple[str, ...] = ()
+    #: The open mode (``field.open``): offer what a person at this screen could do, all of it.
+    open: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,6 +100,7 @@ class FrameDraft:
     deadline_ms: int = 1500
     #: Legal options removed by a situation filter. Kept out of the ordinary provider view.
     all_options: tuple[Option, ...] = ()
+    forms: tuple[Form, ...] = ()
 
 
 @runtime_checkable
@@ -122,6 +125,9 @@ class BuilderRegistry:
         self._by_family: dict[str, OptionBuilder] = {}
         self._by_scene: dict[str, OptionBuilder] = {}
         self._verifier_refs: Callable[[], frozenset[str]] | None = None
+        self.open = False
+        #: Open mode: where the player was going when a menu or a question opened on the way.
+        self.way: Callable[[BuildContext], Mapping[str, Any] | None] | None = None
 
     def bind_verifiers(self, verifiers: Any) -> None:
         self._verifier_refs = verifiers.refs
@@ -153,12 +159,17 @@ class BuilderRegistry:
     def families(self) -> frozenset[str]:
         return frozenset(self._by_family)
 
-    def build(self, ctx: BuildContext, decision_id: str) -> DecisionFrame | None:
-        """Frame for ``ctx.scene``, or ``None`` if no builder is registered for it."""
-        builder = self.for_scene(ctx.scene.scene_id)
+    def build(
+        self, ctx: BuildContext, decision_id: str, *, builder: OptionBuilder | None = None
+    ) -> DecisionFrame | None:
+        """Frame for ``ctx.scene``, or ``None`` if no builder is registered for it.
+
+        ``builder`` replaces the registered one; its options pass the same checks.
+        """
+        builder = builder if builder is not None else self.for_scene(ctx.scene.scene_id)
         if builder is None:
             return None
-        draft = builder.build(ctx)
+        draft = builder.build(replace(ctx, open=self.open))
         if self._verifier_refs is None and any(
             option.postcondition_ref is not None for option in draft.options
         ):
@@ -168,7 +179,8 @@ class BuilderRegistry:
             )
         options = tuple(self._validated(option) for option in draft.options)
         options = tuple(
-            guard_option(
+            # A screen no family owns is a dead end for a plan, not for somebody with the buttons.
+            option if self.open else guard_option(
                 option,
                 current_scene=ctx.scene.scene_id,
                 families=frozenset(self._by_family),
@@ -213,6 +225,12 @@ class BuilderRegistry:
             option for option in all_options if option.id not in option_ids and option.chooseable
         )
         context = dict(draft.context)
+        if (
+            self.open and self.way is not None and "route" not in context
+            and family_of(ctx.scene.scene_id) not in ("field", "battle")
+            and (way := self.way(ctx))
+        ):  # fmt: skip
+            context["route"] = dict(way)
         if ctx.objective:
             objective = _bounded(ctx.objective)
             unmet_reason = context.get("objective_unmet_reason")
@@ -237,6 +255,7 @@ class BuilderRegistry:
             deadline_ms=draft.deadline_ms,
             context=context,
             all_options=all_options,
+            forms=draft.forms,
         )
 
     @staticmethod

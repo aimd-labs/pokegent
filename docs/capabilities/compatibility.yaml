@@ -374,7 +374,7 @@ games:
         sources:
         - pokegent/games/gen3/ruleset/damage.py
         - pokegent/games/gen3/ruleset/effects.py
-        - pokegent/games/gen3/mechanics/exchange.py
+        - pokegent/games/gen3/mechanics/duel.py
         test_paths: []
         limitations: Rule implementation exists; differential validation and completeness unassessed.
       battle.formats:

@@ -735,7 +735,7 @@ def test_give_gets_a_dedicated_busy_owning_spec_and_other_selections_do_not(monk
     assert give_spec.kind is ExecutionKind.MACRO
     assert give_spec.macro_manages_busy is True
     assert take.executor_ref == R.REF_SELECT
-    assert take_spec.kind is ExecutionKind.DETERMINISTIC
+    assert take_spec.kind is ExecutionKind.MACRO
     assert take_spec.macro_manages_busy is False
     assert take_spec.allowed_scenes == give_spec.allowed_scenes
 

@@ -6,7 +6,6 @@ checkout so no ROM dump (or a derivative of one) is part of a release.
 
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
@@ -19,6 +18,7 @@ from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
+from pokegent.fsutil import lock_file, unlock_file
 from pokegent.games.gen3.firered.rom.rom_data import (
     ROM_PATH_ENV,
     default_profiles_path,
@@ -273,11 +273,11 @@ def _cache_lock(root: Path, sha1: str):
     root.mkdir(parents=True, exist_ok=True)
     lock_path = root / f"{sha1}.lock"
     with lock_path.open("a+") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        lock_file(handle)
         try:
             yield
         finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            unlock_file(handle)
 
 
 def _recover_stale(target: Path, sha1: str) -> bool:

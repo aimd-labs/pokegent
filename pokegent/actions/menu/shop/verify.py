@@ -15,6 +15,8 @@ def _phase(snapshot) -> str | None:
 def moved_on(ctx: VerifyContext) -> bool:
     before = _phase(ctx.before)
     after_result = E.classify(ctx.after)
+    if ctx.option.verb == "SELL":  # the bag opens through screens that nobody owns
+        return after_result is not None and after_result.scene_id == R.SELL_LIST
     # A list choice can cross callback teardown frames where no shop detector owns the screen.
     # Those frames do not prove that the choice was accepted: wait for the next RAM-owned shop
     # phase (quantity/confirm/return-to-shop) instead of completing on a transient absence.

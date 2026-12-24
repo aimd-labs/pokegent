@@ -31,6 +31,7 @@ RULES = frozenset(
         "boost_possible",
         "wild_only",
         "someone_asleep",
+        "pp_missing",
         "unsupported",
     }  # fmt: skip
 )

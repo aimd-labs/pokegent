@@ -46,6 +46,7 @@ from pokegent.emulator import AtomicRangeRead, AtomicSnapshot, MemoryAccessError
 from pokegent.games.gen3.firered.maps import map_constants
 from pokegent.games.gen3.firered.maps.map_data import MapReader, RomMapCache
 from pokegent.games.gen3.firered.reader import ui_symbols as ui_layout
+from pokegent.games.gen3.firered.reader.battle_log import BattleLog
 from pokegent.games.gen3.firered.reader.battle_reader import BattleReader, BattleSnapshot
 from pokegent.games.gen3.firered.reader.live import (
     AtomicSnapshotPort,
@@ -144,6 +145,7 @@ class CompositeSnapshotSource:
         self.reads = 0  # perception reads made through this source (atomic snapshots taken)
         self.probes = 0  # cheap executor polls; these do not decode a snapshot
         self.last: CompositeRead | None = None
+        self.battle_log = BattleLog()
         self._last_atomic: AtomicSnapshot | None = None
         self._last_probes: dict[str, tuple[bytes, ...]] = {}
         self._save_blocks: tuple[int, int] | None = None
@@ -294,6 +296,11 @@ class CompositeSnapshotSource:
         if self._include_battle:
             block = BattleReader(port, self._profile).read(ui, snapshot)
             snapshot = BattleSnapshot.attach(snapshot, block)
+            screen = ui.main.callback2 if ui is not None and ui.valid else None
+            self.battle_log.note(
+                port, self._profile, ui, snapshot, block,
+                evolving=screen is not None and screen.label == "CB2_EvolutionSceneUpdate",
+            )
 
         self.last = CompositeRead(snapshot, atomic.frame, block, text, map_errors)
         return snapshot
@@ -313,7 +320,23 @@ class CompositeSnapshotSource:
                 return sample.read_range(address, 1) == b"\x00"
             except MemoryAccessError:
                 return None
-        if hint[0] != "player_xy" or self._player_object_id is None:
+        if self._player_object_id is None:
+            return None
+        avatar = (
+            self._profile.symbol("gObjectEvents").address
+            + self._player_object_id * core_constants.OBJECT_EVENT_SIZE
+        )
+        if hint[0] == "player_facing":
+            address = avatar + self._profile.field("ObjectEvent", "directions").offset
+            sample = read_ranges(((address, 1),))
+            self.probes += 1
+            try:
+                direction = sample.read_range(address, 1)[0] & 0x0F
+            except MemoryAccessError:
+                return None
+            # "Not yet" is no answer: a battle may have begun, which only a full read shows.
+            return map_constants.FACING_FROM_DIR.get(direction) == hint[1] or None
+        if hint[0] != "player_xy":
             return None
         target = hint[1]
         if (
@@ -323,11 +346,7 @@ class CompositeSnapshotSource:
         ):
             return None
         field = self._profile.field("ObjectEvent", "currentCoords")
-        address = (
-            self._profile.symbol("gObjectEvents").address
-            + self._player_object_id * core_constants.OBJECT_EVENT_SIZE
-            + field.offset
-        )
+        address = avatar + field.offset
         sample = read_ranges(((address, field.size),))
         self.probes += 1
         try:

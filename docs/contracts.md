@@ -799,3 +799,29 @@ option-id grammar or second input lane exists.
 
 Only the D-pad is reachable: no confirmation, battle or menu input can be sent through a press,
 and every prompt policy and irreversible-confirmation check applies as before.
+
+## 24. v1.14 (additive): agent bridge `/act`, `detail=agent`, open field
+
+`POST /act` is `/choose` followed by the `GET /frame` view as `next`; admission rules are those
+of `/choose`. A frame with a queued choice is not served again. `detail=agent` is a projection
+like `compact` that keeps `criterion` outside `field.*` scenes.
+
+`field.open` (default `false`, `decider: agent` only; `pokegent play` sets it) changes what is
+offered, not how it runs: every option keeps its revalidation and verifier.
+
+- A choice with too many values to list is one `Form` of the frame (`tile:x:y`, `name:<TEXT>`,
+  `quantity:<n>`), shown as `also_accepted`. Its `make` returns the option for a filled-in id or
+  the reason there is none; that option is chosen, revalidated and verified like a listed one.
+- The objective and route mark options and never remove one.
+- Settled non-field screens add `key:*` buttons; their postcondition proves only that the input
+  reached a readable game whose picture is not blank. `pick:<n>` walks the cursor to a readable
+  menu row (`menu_rows`) and presses A only while the menu still shows that row. The arrow on the
+  picture decides which menu is on top; RAM adds the rows scrolled out of view.
+- `screen_text` is the text of the picture (`reader/screen_ocr.py`). It informs the agent and never
+  authorizes an input. A non-field, non-battle question is asked once the picture stands still.
+- An escalation does not end the run (`RunnerConfig.hand_over`): the next frame of that screen
+  carries `trouble` and the buttons, also while the scene is busy; no progress becomes the note
+  `without_progress`. `E_SNAPSHOT_INVALID`, `E_DECIDER_FAILED` and `E_DECIDER_TIMEOUT` still stop.
+- Only a pure wait or a page of text runs without the agent. A single *answer* is still asked.
+- YES to a destructive prompt is offered with `irreversible`. Choosing it is the explicit intent
+  that CONTEXT.md requires. `key:a` is withheld while such a confirmation may be open.

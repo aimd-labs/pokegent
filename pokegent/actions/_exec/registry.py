@@ -70,6 +70,9 @@ class ExecutorSpec:
     #: macros express the input-ready boundary with their own WaitUntil RAM gate, so the generic
     #: post-step busy wait must pass the observation into the generator instead of pre-empting it.
     macro_manages_busy: bool = False
+    #: A plain button: done once it is sent. What the game makes of it, however long that takes, is
+    #: for the runner to wait out and no failure of the press.
+    sends_only: bool = False
     #: Verify an E_INTERRUPTED_SCENE handoff with the action's postcondition.  Actions whose
     #: terminal scene can already be present before their own proof (a free field, a battle)
     #: set this False: an interrupt then stays INTERRUPTED instead of becoming APPLIED.
@@ -130,6 +133,14 @@ class ExecutorRegistry:
 
     def refs(self) -> frozenset[str]:
         return frozenset(self._specs)
+
+
+def runs_itself(executors: Any, option: Option) -> bool:
+    """A pure wait or a page of text: nothing to decide, so the runner may do it alone."""
+    spec = executors.get(option.executor_ref)
+    return option.facts.get("inputs") == 0 or spec is not None and (
+        spec.autoplay_safe or spec.kind is ExecutionKind.DETERMINISTIC
+    )
 
 
 @dataclass(frozen=True)

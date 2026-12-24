@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from pokegent.actions.menu.system_flow import evidence_endgame as EG
+from pokegent.actions.menu.system_flow import naming as keyboard
 from pokegent.actions.menu.system_flow import refs as R
 from pokegent.actions.menu.system_flow.evidence import Verdict, game_clear
 from pokegent.actions.menu.system_flow.policy import SystemFlowOptions
-from pokegent.options.models import Legality, Option, Risk, fingerprint
+from pokegent.options.models import FrozenDict, Legality, Option, Risk, fingerprint
 from pokegent.options.registry import BuildContext, FrameDraft
 
 
@@ -240,8 +241,17 @@ def naming(ctx, snapshot, verdict, options: SystemFlowOptions) -> FrameDraft:
                 "default_answer": "yes",
             },
         )
+        other = opt.model_copy(
+            update={
+                "id": "reject_name",
+                "label": "NO, choose another name",
+                "description": "Answer NO: the game asks for the name again.",
+                "executor_args": FrozenDict({"entry": 1}),
+                "facts": FrozenDict({}),
+            }
+        )
         return FrameDraft(
-            options=(opt,),
+            options=(opt, other) if ctx.open else (opt,),
             state_fingerprint=fingerprint(R.NAMING, phase=phase),
             context={"summary": "The preset name is waiting for confirmation."},
         )
@@ -256,6 +266,20 @@ def naming(ctx, snapshot, verdict, options: SystemFlowOptions) -> FrameDraft:
         verb="CONFIRM_NAME",
         facts={"preset": True, "new_game_mode": options.new_game.enabled, "default_answer": "yes"},
     )
+    main = snapshot.ui.main
+    if ctx.open and main.naming_max_chars is not None:
+        typed, kind = main.naming_text, main.naming_kind
+        subject = keyboard.SUBJECTS[kind] if kind in range(5) else "a name"
+        return FrameDraft(
+            options=(opt.model_copy(update={
+                "label": f"Confirm {typed}" if typed else "Leave the field empty",
+                "description": "Press OK on the text in the field."
+                if typed else "Press OK on the empty field: the game picks or keeps a name.",
+            }),),
+            forms=(keyboard.form(main.naming_max_chars),),
+            state_fingerprint=fingerprint(R.NAMING, phase=phase, typed=typed),
+            context={"summary": f"The game asks for {subject}.", "typed": typed or "(nothing)"},
+        )  # fmt: skip
     return FrameDraft(
         options=(opt,),
         state_fingerprint=fingerprint(R.NAMING, phase=phase),
@@ -290,42 +314,65 @@ def professor_text(ctx, snapshot, verdict, options: SystemFlowOptions) -> FrameD
 
 
 def gender(ctx, snapshot, verdict, options: SystemFlowOptions) -> FrameDraft:
-    entry = 0 if options.new_game.gender == "male" else 1
-    verb = "CHOOSE_BOY" if entry == 0 else "CHOOSE_GIRL"
-    opt = Option(
-        id="choose_boy" if entry == 0 else "choose_girl",
-        label="Choose BOY" if entry == 0 else "Choose GIRL",
-        description="Choose the configured player gender from the detected gender menu.",
-        legality=Legality.LEGAL,
-        executor_ref=R.REF_CHOOSE_GENDER,
-        executor_args={"entry": entry},
-        postcondition_ref=R.POST_MOVED_ON,
-        risk=Risk.LOW,
-        verb=verb,
-        facts={"entry": entry, "configured_gender": options.new_game.gender},
+    configured = 0 if options.new_game.gender == "male" else 1
+    opts = tuple(
+        Option(
+            id=f"choose_{name.lower()}",
+            label=f"Choose {name}",
+            description="You will play as a boy." if ctx.open and name == "BOY"
+            else "You will play as a girl." if ctx.open
+            else "Choose the configured player gender from the detected gender menu.",
+            legality=Legality.LEGAL,
+            executor_ref=R.REF_CHOOSE_GENDER,
+            executor_args={"entry": entry},
+            postcondition_ref=R.POST_MOVED_ON,
+            risk=Risk.LOW,
+            verb=f"CHOOSE_{name}",
+            facts={"entry": entry, "configured_gender": options.new_game.gender},
+        )
+        for entry, name in enumerate(("BOY", "GIRL"))
+        if ctx.open or entry == configured
     )
     return FrameDraft(
-        options=(opt,),
+        options=opts,
         state_fingerprint=fingerprint(R.GENDER, phase="gender"),
         context={"summary": "The detected gender menu is ready."},
     )
 
 
+#: sRivalNameChoices, src/oak_speech.c (FireRed)
+RIVAL_NAMES = ("GREEN", "GARY", "KAZ", "TORU")
+
+
 def rival_name(ctx, snapshot, verdict, options: SystemFlowOptions) -> FrameDraft:
+    legal = ctx.open or options.new_game.enabled
     opt = Option(
         id=R.OPT_SELECT_PRESET,
         label="Choose the first rival preset",
         description="Move from NEW NAME to the game's first rival preset and confirm it.",
-        legality=Legality.LEGAL if options.new_game.enabled else Legality.UNAVAILABLE,
-        executor_ref=R.REF_SELECT_PRESET if options.new_game.enabled else None,
+        legality=Legality.LEGAL if legal else Legality.UNAVAILABLE,
+        executor_ref=R.REF_SELECT_PRESET if legal else None,
         executor_args={"index": 0},
-        postcondition_ref=R.POST_MOVED_ON if options.new_game.enabled else None,
+        postcondition_ref=R.POST_MOVED_ON if legal else None,
         risk=Risk.LOW,
         verb="SET_RIVAL_NAME",
         facts={"preset_index": 0, "new_game_mode": options.new_game.enabled},
     )
+    choices = tuple(
+        opt.model_copy(
+            update={
+                "id": "new_name" if name is None else f"preset_name:{name.lower()}",
+                "label": name or "NEW NAME",
+                "description": f"Call the rival {name}."
+                if name else "Open the keyboard to type any name for the rival.",
+                "executor_args": FrozenDict({"index": index}),
+                "facts": FrozenDict({}),
+            }
+        )
+        for index, name in enumerate((None, *RIVAL_NAMES), start=-1)
+    )
     return FrameDraft(
-        options=(opt,),
+        options=choices if ctx.open else (opt,),
         state_fingerprint=fingerprint(R.RIVAL_NAME, phase="preset_choices"),
         context={"summary": "The rival preset list is ready."},
     )

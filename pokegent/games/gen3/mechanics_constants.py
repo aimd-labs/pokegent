@@ -134,6 +134,7 @@ V_ON_AIR = "on_air"
 V_UNDERWATER = "underwater"
 V_MINIMIZED = "minimized"
 V_DEFENSE_CURL = "defense_curl"
+V_SWITCHING_OUT = "switching_out"  # leaves this turn: Pursuit hits it first, doubled
 V_ALWAYS_HITS = "always_hits"  # Lock-On / Mind Reader on this target
 
 # -- weather (include/constants/battle.h B_WEATHER_*) ----------------------------------------

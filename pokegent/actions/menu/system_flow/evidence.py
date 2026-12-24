@@ -109,6 +109,7 @@ def phase_key(verdict: Verdict | None) -> tuple[Any, ...] | None:
     return (
         verdict.scene_id,
         ev.get("phase"),
+        ev.get("menu"),
         ev.get("task"),
         ev.get("state"),
         ev.get("learn_state"),

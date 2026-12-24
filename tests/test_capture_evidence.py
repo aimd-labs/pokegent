@@ -594,6 +594,7 @@ def test_default_frame_endpoint_never_leaks_the_private_capture_identity():
         _CAPTURE_IDENTITY_KEY: identity(),
         _SERVED_DIAGNOSTICS_KEY: {"total": 0, "items": []},
     }
+    instance._choice = None
     instance._condition = threading.Condition()
     instance.frame_wait_timeout = 0.0
     instance._status = "safe_pause"

@@ -115,7 +115,10 @@ def test_legacy_choose_refetches_current_frame_and_prints_it(bridge, monkeypatch
     assert "all=1" in urlsplit(calls[0].full_url).query
     assert json.loads(calls[1].data) == {"frame_id": "external-A", "option_id": "move:1"}
     assert external._choice == "move:1"
-    assert '"frame_id": "external-A"' in capsys.readouterr().out
+    # The runner has not picked the choice up yet. The answered frame must not come back as if it
+    # still needed a decision; the client sees that the action is running.
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["status"] == "running" and "frame_id" not in printed
 
 
 def test_choose_help_documents_frame_id(monkeypatch, capsys):

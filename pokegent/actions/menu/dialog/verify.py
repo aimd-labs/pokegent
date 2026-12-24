@@ -35,8 +35,11 @@ def _box_moved_on(v: VerifyContext) -> bool:
     """The game is no longer blocked on what it was blocked on before the press."""
     before = E.waiting_signature(v.before.ui)
     after = E.waiting_signature(v.after.ui)
-    if not before:
-        return after != before
+    if not before:  # the wait was proven by the tasks that own the message, so ask them again
+        return after != before or v.after.ui is None or (
+            {task.func.ptr for task in v.before.ui.tasks.active}
+            != {task.func.ptr for task in v.after.ui.tasks.active}
+        )
     return bool(before - after)
 
 

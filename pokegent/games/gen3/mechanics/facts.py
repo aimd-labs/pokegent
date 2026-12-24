@@ -11,16 +11,23 @@ carry facts such as ``no_effect: true`` (CONTEXT.md, docs/contracts.md section 5
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 from pokegent.games.gen3 import mechanics_constants as K
 from pokegent.games.gen3 import mechanics_ids as I
 from pokegent.games.gen3.firered.rom.rom_tables import GameTables, ItemData
+from pokegent.games.gen3.mechanics.duel import (
+    conditions,
+    ko_chance,
+    percent,
+    strikes,
+    turn_order,
+)
 from pokegent.games.gen3.mechanics.legality import move_legality, switch_legality
 from pokegent.games.gen3.mechanics.views import BattlerView, FieldView
 from pokegent.games.gen3.ruleset.catch import ball_multiplier, catch_odds, catch_probability
-from pokegent.games.gen3.ruleset.damage import DamageEstimate, estimate_damage
+from pokegent.games.gen3.ruleset.damage import estimate_damage
 from pokegent.games.gen3.ruleset.effects import traits_for
 
 _TARGET_NAMES = {
@@ -40,46 +47,24 @@ def pretty(name: str) -> str:
     return name.title().replace("Poké", "Poké")
 
 
-def _pct(share: float | None) -> int | None:
-    return None if share is None else int(round(share * 100))
-
-
 def _range(lo: float, hi: float, digits: int = 0) -> list[Any]:
     if digits == 0:
         return [int(round(lo)), int(round(hi))]
     return [round(lo, digits), round(hi, digits)]
 
 
-def _can_ko(est: DamageEstimate) -> str:
-    """``no`` / ``maybe`` / ``likely``: whether one landed hit (no crit) can take the target out."""
-    if est.damage_model in ("unknown", "variable"):
-        return "maybe"
-    if est.no_effect or est.damage_model == "none":
-        return "no"
-    if est.defender_hp is None:
-        return "maybe"
-    lo, hi = est.ko_probability
-    if hi <= 0.0 and not est.ohko_possible:
-        return "no"
-    if lo >= 0.5:
-        return "yes"
-    return "maybe"
+def ability_effects(battler: BattlerView, move_type: int | None, tables: GameTables) -> list[str]:
+    """Abilities that can change a move of ``move_type`` (None: any), and what they do.
 
-
-def _ev(value: float | None) -> float | None:
-    return None if value is None else round(value, 3)
-
-
-def _ability_effects(
-    battler: BattlerView, move_type: int, tables: GameTables, *, defender: bool = False
-) -> list[str]:
-    """Names of ability effects that can change this move, without exposing ability ids."""
+    An ability that is not known is one sentence with every candidate: ask for it only when the
+    difference changes a number.
+    """
     if battler.ability is not None:
         ids = (battler.ability,)
         possible = False
     elif battler.species is not None:
         try:
-            ids = tuple(dict.fromkeys(tables.species(battler.species).abilities))
+            ids = tuple(a for a in dict.fromkeys(tables.species(battler.species).abilities) if a)
         except (KeyError, IndexError):
             ids = ()
         possible = True
@@ -116,14 +101,24 @@ def _ability_effects(
         I.ABILITY_TORRENT: move_type == K.TYPE_WATER,
         I.ABILITY_SWARM: move_type == K.TYPE_BUG,
     }
+    low_hp = (I.ABILITY_BLAZE, I.ABILITY_OVERGROW, I.ABILITY_TORRENT, I.ABILITY_SWARM)
+    with_status = (I.ABILITY_GUTS, I.ABILITY_MARVEL_SCALE)
     out: list[str] = []
+    names: list[str] = []
     for ability in ids:
-        if ability not in relevant or (ability in type_relevant and not type_relevant[ability]):
-            continue
         try:
             name = pretty(tables.ability_name(ability))
         except (KeyError, IndexError):
             name = "unknown ability"
+        names.append(name)
+        if ability not in relevant or (
+            move_type is not None and not type_relevant.get(ability, True)
+        ):
+            continue
+        if ability in low_hp and battler.hp and battler.max_hp and battler.hp > battler.max_hp // 3:
+            continue
+        if ability in with_status and battler.status == K.STATUS_NONE:
+            continue
         effect = {
             I.ABILITY_LEVITATE: "immune to Ground",
             I.ABILITY_WONDER_GUARD: "blocks non-super-effective damage",
@@ -143,13 +138,13 @@ def _ability_effects(
             I.ABILITY_MARVEL_SCALE: "boosts Defense while statused",
             I.ABILITY_INTIMIDATE: "lowers the foe's Attack on switch-in",
         }[ability]
-        out.append(f"{'possible ' if possible else ''}{name}: {effect}")
+        out.append(f"{name}: {effect}")
+    if possible and out:
+        return [f"the foe's ability is {' or '.join(names)} ({'; '.join(out)})"]
     return out
 
 
-def _item_effects(
-    battler: BattlerView, move_type: int, tables: GameTables, *, defender: bool = False
-) -> list[str]:
+def _item_effects(battler: BattlerView, move_type: int, tables: GameTables) -> list[str]:
     if battler.held_item in (None, 0):
         return []
     try:
@@ -190,122 +185,21 @@ def _item_effects(
 
 
 _STAGE_ATTR = {"def": "def_"}
-_STAGE_LABEL = {
-    "atk": "Attack",
-    "def": "Defense",
-    "spa": "Special Attack",
-    "spd": "Special Defense",
-    "spe": "Speed",
-    "acc": "accuracy",
-    "eva": "evasion",
-}
 
 
-def _stage_change_facts(
+def _stage_changes(
     changes: Sequence[tuple[str, str, int, int | None]],
     attacker: BattlerView,
     defender: BattlerView,
-    estimate: DamageEstimate,
-) -> tuple[list[dict[str, Any]], str, str | None]:
-    """Apply ROM stat deltas to visible current stages and classify their remaining value."""
-    out: list[dict[str, Any]] = []
-    for who, stat, requested, chance in changes:
+) -> list[dict[str, Any]]:
+    out = []
+    for who, stat, stages, chance in changes:
         battler = attacker if who == "self" else defender
-        current = getattr(battler.stat_stages, _STAGE_ATTR.get(stat, stat))
-        resulting = max(-6, min(6, current + requested))
-        effective = resulting - current
-        entry: dict[str, Any] = {
-            "who": who,
-            "stat": stat,
-            "stages": requested,
-            "chance_pct": chance,
-            "current_stage": current,
-            "resulting_stage": resulting,
-            "effective_stages": effective,
-        }
-        if effective == 0:
-            entry["no_further_effect"] = True
-        elif current != 0 and (current > 0) == (requested > 0):
-            entry["already_applied"] = True
-        benefits_turn_order = stat == "spe" and (
-            (who == "self" and requested > 0) or (who == "target" and requested < 0)
-        )
-        if benefits_turn_order and estimate.speed_attacker[0] > estimate.speed_defender[1]:
-            entry["turn_order_already_decided"] = True
-        out.append(entry)
-
-    remaining = [entry for entry in out if not entry.get("no_further_effect")]
-    valuable = [entry for entry in remaining if not entry.get("turn_order_already_decided")]
-    if not remaining:
-        entry = out[0]
-        owner = "your" if entry["who"] == "self" else "the foe's"
-        stat = _STAGE_LABEL.get(str(entry["stat"]), str(entry["stat"]))
-        reason = f"{owner} {stat} is already at {entry['current_stage']:+d}; no further effect"
-        return out, "none", reason
-    if not valuable:
-        reason = "you already act first; further Speed changes add no turn-order value"
-        return out, "realized", reason
-    return out, "available", None
-
-
-def _stage_ratio(stage: int) -> float:
-    numerator, denominator = K.STAT_STAGE_RATIOS[stage + 6]
-    return numerator / denominator
-
-
-def threat_facts(
-    attacker: BattlerView,
-    defender: BattlerView,
-    move_ids: Sequence[int],
-    tables: GameTables,
-    field: FieldView,
-    *,
-    source: str,
-) -> dict[str, Any] | None:
-    """The foe's highest expected one-move threat against the selected player battler."""
-    best: tuple[float, dict[str, Any]] | None = None
-    for move_id in move_ids:
-        if not move_id:
-            continue
-        try:
-            move = tables.move(move_id)
-            est = estimate_damage(attacker, defender, move_id, tables, field)
-        except (KeyError, IndexError):
-            continue
-        if est.damage_model not in ("formula", "fixed") or est.max_share_of_max_hp is None:
-            continue
-        # A KO is impossible when even the largest damage roll is below the smallest
-        # plausible current HP. Keep the displayed threat internally consistent with its
-        # damage range even if a widened estimator supplied an over-broad probability envelope.
-        ko_probability = est.ko_probability
-        if est.defender_hp is not None and est.max_damage < est.defender_hp[0]:
-            ko_probability = (0.0, 0.0)
-        expected = ((est.min_share_of_max_hp or 0.0) + (est.max_share_of_max_hp or 0.0)) / 2
-        expected *= (est.accuracy[0] + est.accuracy[1]) / 200
-        current = None
-        if est.min_share is not None and est.max_share is not None:
-            current = [_pct(est.min_share), _pct(est.max_share)]
-        entry: dict[str, Any] = {
-            "name": pretty(move.name),
-            "source": source,
-            "damage_pct_of_max_hp": [
-                _pct(est.min_share_of_max_hp),
-                _pct(est.max_share_of_max_hp),
-            ],
-            "damage_pct_of_hp": current,
-            "ko_chance_pct": _range(ko_probability[0] * 100, ko_probability[1] * 100),
-            "can_ko": "no" if ko_probability == (0.0, 0.0) else _can_ko(est),
-            "faster": est.faster,
-            "priority": move.priority,
-            "accuracy": (
-                est.accuracy[0] if est.accuracy[0] == est.accuracy[1] else list(est.accuracy)
-            ),
-            "ability_effects": _ability_effects(attacker, est.move_type, tables),
-            "item_effects": _item_effects(attacker, est.move_type, tables),
-        }
-        if best is None or expected > best[0]:
-            best = (expected, entry)
-    return best[1] if best else None
+        now = getattr(battler.stat_stages, _STAGE_ATTR.get(stat, stat))
+        after = max(-6, min(6, now + stages))
+        out.append({"who": who, "stat": stat, "stages": stages, "chance_pct": chance,
+                    "current_stage": now, "resulting_stage": after})
+    return out
 
 
 def move_option_facts(
@@ -315,10 +209,12 @@ def move_option_facts(
     tables: GameTables,
     field: FieldView,
     opponents: Sequence[BattlerView] = (),
+    foe_moves: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
-    """Keys: move_id, name, slot, pp, max_pp, type, category, power, accuracy, effectiveness,
-    stab, estimated_damage_pct_of_hp [lo, hi], can_ko "no|maybe|yes", faster "yes|no|unknown",
-    no_effect, recoil, inflicts, uses_turn, restrictions, priority, uncertain, ...
+    """Keys: move_id, name, slot, pp, max_pp, type, category, power, accuracy (as on the summary
+    screen), accuracy_now (after stages and items, when it differs), effectiveness, stab,
+    estimated_damage_pct_of_hp [lo, hi], ko_chance_pct of this turn (one number), can_ko
+    "no|maybe|yes", order (``duel.turn_order`` against ``foe_moves``), no_effect, recoil, ...
     """
     sl = attacker.moves[slot]
     m = tables.move(sl.move_id)
@@ -333,19 +229,18 @@ def move_option_facts(
         "pp": sl.pp,
         "max_pp": sl.max_pp,
         "type": K.TYPE_NAMES[est.move_type],
-        "category": None if (m.power == 0 and est.damage_model == "fixed") else est.category,
+        "category": est.category,
         "power": est.power if est.power is not None else (m.power or None),
-        "accuracy": (
-            None
-            if est.always_hits
-            else (est.accuracy[0] if est.accuracy[0] == est.accuracy[1] else list(est.accuracy))
-        ),
+        "accuracy": m.accuracy or None,
         "never_misses": est.always_hits,
         "priority": m.priority,
         "target": _TARGET_NAMES.get(m.target, "other"),
         "uses_turn": True,
         "restrictions": [] if verdict.code == "ok" else [verdict.code],
     }
+    if not est.always_hits and est.accuracy != (m.accuracy, m.accuracy):
+        low, high = est.accuracy
+        facts["accuracy_now"] = low if low == high else [low, high]
     if est.power is None and m.power:
         facts["power_varies"] = True
     if est.hits != (1, 1):
@@ -353,7 +248,8 @@ def move_option_facts(
 
     # -- effectiveness / immunity (damaging and typecalc'd moves only)
     damaging = est.damage_model in ("formula", "fixed")
-    facts["effectiveness"] = est.effectiveness if (damaging or est.no_effect) else None
+    typed = est.damage_model == "formula" or est.no_effect  # fixed damage only knows immunity
+    facts["effectiveness"] = est.effectiveness if typed else None
     facts["stab"] = est.stab
     facts["no_effect"] = est.no_effect
     if est.no_effect and est.no_effect_reason:
@@ -361,16 +257,12 @@ def move_option_facts(
 
     # -- damage
     if damaging and est.damage_model != "unknown":
-        lo = _pct(est.min_share)
-        hi = _pct(est.max_share)
-        if lo is not None and hi is not None:
-            facts["estimated_damage_pct_of_hp"] = [min(lo, 100), min(hi, 100)]
-            facts["estimated_damage_pct_of_max_hp"] = [
-                _pct(est.min_share_of_max_hp),
-                _pct(est.max_share_of_max_hp),
-            ]
-        else:
-            facts["estimated_damage_pct_of_hp"] = None
+        facts["estimated_damage_pct_of_hp"] = percent(est.min_share, est.max_share)
+        facts["estimated_damage_pct_of_max_hp"] = percent(
+            est.min_share_of_max_hp, est.max_share_of_max_hp
+        )
+        if est.damage_model == "fixed":
+            facts["fixed_damage"] = True
         facts["estimated_damage"] = [est.min_damage, est.max_damage]
         facts["crit_damage"] = [est.crit_min, est.crit_max]
         facts["crit_chance_pct"] = _range(est.crit_chance[0] * 100, est.crit_chance[1] * 100)
@@ -380,13 +272,20 @@ def move_option_facts(
         facts["estimated_damage_pct_of_hp"] = None
         if est.damage_model in ("unknown", "variable"):
             facts["damage_estimate"] = "unavailable"
-    facts["can_ko"] = _can_ko(est)
-    facts["ko_chance_pct"] = _range(est.ko_probability[0] * 100, est.ko_probability[1] * 100)
-    facts["faster"] = est.faster
+    chance = ko_chance(attacker, est)
+    facts["ko_chance_pct"] = chance
+    facts["can_ko"] = (
+        "maybe" if chance is None else "no" if not chance else "yes" if chance >= 50
+        else "maybe"
+    )
+    facts["order"] = turn_order(est, foe_moves)
+    # A foe's ability that is not known matters only where it changes the estimate.
+    foe_ability = defender.ability is not None or "defender_ability_unknown" in (
+        est.uncertain_modifiers)
     facts["ability_effects"] = (
         [
-            *_ability_effects(attacker, est.move_type, tables),
-            *_ability_effects(defender, est.move_type, tables, defender=True),
+            *ability_effects(attacker, est.move_type, tables),
+            *(ability_effects(defender, est.move_type, tables) if foe_ability else ()),
         ]
         if damaging
         else []
@@ -394,7 +293,7 @@ def move_option_facts(
     facts["item_effects"] = (
         [
             *_item_effects(attacker, est.move_type, tables),
-            *_item_effects(defender, est.move_type, tables, defender=True),
+            *_item_effects(defender, est.move_type, tables),
         ]
         if damaging
         else []
@@ -420,25 +319,13 @@ def move_option_facts(
     if est.status_blocked_by:
         facts["status_blocked_by"] = est.status_blocked_by
     if est.stat_changes:
-        changes, status_value, reason = _stage_change_facts(
-            est.stat_changes, attacker, defender, est
-        )
-        facts["stat_changes"] = changes
-        facts["status_value"] = status_value
-        if reason:
-            facts["status_value_reason"] = reason
-    elif facts["category"] == "status" and est.status_blocked_by:
-        facts["status_value"] = "none"
-        facts["status_value_reason"] = f"status has no effect ({est.status_blocked_by})"
+        facts["stat_changes"] = _stage_changes(est.stat_changes, attacker, defender)
     if traits.heals_fraction:
         facts["heals_pct_of_max_hp"] = int(traits.heals_fraction * 100)
     if traits.heals_with_weather:
         facts["heals_with_weather"] = True
     if traits.drain_fraction:
         facts["drains_pct_of_damage"] = int(traits.drain_fraction * 100)
-    multi_turn = _multi_turn_value(m.effect, traits, facts)
-    if multi_turn:
-        facts["multi_turn_value"] = multi_turn
     if traits.sets_weather:
         facts["sets_weather"] = traits.sets_weather
     if traits.sets_side:
@@ -450,52 +337,6 @@ def move_option_facts(
     if est.uncertain_modifiers:
         facts["uncertain"] = list(est.uncertain_modifiers)
     return facts
-
-
-def _multi_turn_value(effect: int, traits: Any, facts: Mapping[str, Any]) -> str | None:
-    """Describe later-turn value from the ROM effect id, never from a move name."""
-    if facts.get("status_value") in {"none", "realized"}:
-        return None
-    if effect == I.EFFECT_LEECH_SEED:
-        return "drains ~1/8 of the foe's max HP per turn"
-    if traits.drain_fraction:
-        pct = int(round(traits.drain_fraction * 100))
-        return f"restores ~{pct}% of damage dealt"
-    if traits.primary_status and facts.get("inflicts"):
-        return {
-            K.STATUS_POISON: "damages the foe by ~1/8 max HP per turn",
-            K.STATUS_TOXIC: "damage grows each later turn",
-            K.STATUS_BURN: "halves physical damage and drains ~1/8 max HP per turn",
-            K.STATUS_PARALYSIS: "cuts Speed by 75% and may prevent later actions",
-            K.STATUS_SLEEP: "prevents the foe acting until it wakes",
-            K.STATUS_FREEZE: "prevents the foe acting until it thaws",
-            "confusion": "may make the foe hurt itself on later turns",
-            "drowsy": "puts the foe to sleep after this turn",
-            "leech_seed": "drains ~1/8 of the foe's max HP per turn",
-        }.get(traits.primary_status)
-    changes = facts.get("stat_changes")
-    if traits.stat_changes and isinstance(changes, list) and changes:
-        change = changes[0]
-        if isinstance(change, Mapping):
-            who, stat = change.get("who"), change.get("stat")
-            current = change.get("current_stage")
-            resulting = change.get("resulting_stage")
-            if isinstance(current, int) and isinstance(resulting, int) and current != resulting:
-                before, after = _stage_ratio(current), _stage_ratio(resulting)
-                repeated = " more" if change.get("already_applied") else ""
-                if who == "target" and stat in {"atk", "spa"} and resulting < current:
-                    pct = int(round((1 - after / before) * 100))
-                    return f"reduces its damage by ~{pct}%{repeated} for later turns"
-                if who == "self" and stat in {"atk", "spa"} and resulting > current:
-                    pct = int(round((after / before - 1) * 100))
-                    return f"raises your damage by ~{pct}%{repeated} for later turns"
-                if who == "self" and stat in {"def", "spd"} and resulting > current:
-                    pct = int(round((1 - before / after) * 100))
-                    return f"reduces matching damage taken by ~{pct}%{repeated} for later turns"
-            if stat == "spe":
-                return "changes who acts first on later turns"
-        return "changes battle stats for later turns"
-    return None
 
 
 # ----------------------------------------------------------------------------------------------
@@ -512,10 +353,13 @@ def switch_option_facts(
     opponents: Sequence[BattlerView] = (),
     *,
     forced: bool = False,
+    free: bool = False,
 ) -> dict[str, Any]:
-    """Facts about sending ``candidate`` in. ``forced`` = replacement after a faint.
+    """Facts about sending ``candidate`` in. ``forced`` = replacement after a faint; ``free`` = the
+    foe has just fainted, so nobody attacks during the switch.
 
-    ``foe_stab_vs_candidate`` is a type-only proxy for the foe's STAB, not its actual moves.
+    ``strikes`` and ``takes`` are the known moves of the two against each other. Only when no move
+    of the foe is known, ``foe_stab_vs_candidate`` says what its types would do.
     """
     verdict = switch_legality(
         active,
@@ -526,7 +370,7 @@ def switch_option_facts(
         forced=forced,
     )
     facts: dict[str, Any] = {
-        "uses_turn": not forced,
+        "uses_turn": not (forced or free),
         "forced_replacement": forced,
         "restrictions": [] if verdict.code == "ok" else [verdict.code],
     }
@@ -541,28 +385,22 @@ def switch_option_facts(
         facts["hp_pct"] = int(round(100 * candidate.hp / candidate.max_hp))
     facts["fainted"] = candidate.hp == 0
     facts["status"] = candidate.status
+    facts["conditions"] = conditions(candidate)
     facts["is_egg"] = candidate.is_egg
-    if not forced:
+    if facts["uses_turn"]:
         facts["foe_gets_free_attack"] = True  # the turn is spent switching (Gen 3)
     if opponent is None or candidate.species is None or candidate.hp == 0 or candidate.is_egg:
         return facts
 
-    best: tuple[float, int, str] | None = None  # (effectiveness, power, name); first wins ties
-    for sl in candidate.moves:
-        if not sl.move_id:
-            continue
-        try:
-            est = estimate_damage(candidate, opponent, sl.move_id, tables, field)
-            m = tables.move(sl.move_id)
-        except (KeyError, IndexError):
-            continue
-        if est.damage_model not in ("formula", "fixed") or est.effectiveness is None:
-            continue
-        key = (est.effectiveness, est.power if est.power is not None else (m.power or 0))
-        if best is None or key > best[:2]:
-            best = (*key, pretty(m.name))
-    if best is not None:
-        facts["best_move"] = {"name": best[2], "effectiveness": best[0]}
+    facts["strikes"] = strikes(candidate, opponent, tables, field)
+    facts["takes"] = strikes(opponent, candidate, tables, field)
+    if facts["strikes"]:
+        first = estimate_damage(
+            candidate, opponent, facts["strikes"][0]["move_id"], tables, field
+        )
+        facts["order"] = turn_order(first, facts["takes"])
+    if facts["takes"]:
+        return facts
     if opponent.species is not None:  # unknown foe types stay unknown, never an exception
         try:
             foe_types = opponent.types or tables.species(opponent.species).types

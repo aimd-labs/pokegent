@@ -19,7 +19,8 @@ import hashlib
 import json
 import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -30,7 +31,6 @@ from pokegent.errors import ErrorCode
 from pokegent.frozen import FrozenDict, FrozenMap, freeze  # noqa: F401  (re-exported)
 from pokegent.options.render import (
     DEFAULT_MAX_CHARS,
-    move_verdict,
     render_adapter_choice,
     render_facts,
     render_field_criterion,
@@ -43,7 +43,8 @@ SCHEMA_VERSION = "1.0"
 # Runner-only metadata consumed when criteria are rendered; it never belongs in ``state``.
 REPETITION_KEY = "_option_repetition"
 
-OPTION_ID_RE = re.compile(r"^[a-z][a-z0-9_]*(?::[A-Za-z0-9_.\-]+)*$")
+# A part may hold what the game's keyboard types ("name:MR. X"), but no edge space or control.
+OPTION_ID_RE = re.compile(r"^[a-z][a-z0-9_]*(?::[^\s:](?:[^\x00-\x1f:]*[^\s:])?)*$")
 REF_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$")
 FINGERPRINT_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -147,6 +148,27 @@ class Option(_Frozen):
         return self.legality.chooseable
 
 
+@dataclass(frozen=True)
+class Form:
+    """Options too many to list: the frame describes them once and builds the one asked for.
+
+    ``pattern`` is the id with its blanks (``tile:x:y``, ``quantity:<n>``, ``name:<TEXT>``);
+    ``make`` gets the text after the prefix and returns the option, or why there is none. An
+    option made here is chosen, revalidated and verified like a listed one.
+    """
+
+    pattern: str
+    help: str
+    make: Callable[[str], Option | str] = field(compare=False, repr=False)
+
+
+def fill_form(forms: Iterable[Form], option_id: str) -> Option | str | None:
+    """The option ``option_id`` stands for, the reason there is none, or ``None``: no such form."""
+    prefix, colon, text = option_id.partition(":")
+    found = next((f for f in forms if colon and f.pattern.partition(":")[0] == prefix), None)
+    return found.make(text) if found is not None else None
+
+
 # -- decision frame -------------------------------------------------------------------------
 
 
@@ -183,6 +205,8 @@ class DecisionFrame(_Frozen):
     #: They are never serialized to a provider payload, but an external controller may request
     #: them explicitly through its ``?all=1`` view.
     all_options: tuple[Option, ...] = ()
+    #: Options that are accepted without being listed (open mode).
+    forms: tuple[Form, ...] = Field(default=(), exclude=True, repr=False)
 
     @model_validator(mode="after")
     def _consistent(self) -> DecisionFrame:
@@ -230,22 +254,22 @@ class DecisionFrame(_Frozen):
         return tuple(o.id for o in self.all_chooseable())
 
     def get(self, option_id: str) -> Option | None:
-        """Any option of the frame, chooseable or diagnostic."""
-        for o in self.options:
+        """Any option of the frame, chooseable or diagnostic, or the one a form makes of the id."""
+        for o in (*self.options, *self.all_options, *self.diagnostics):
             if o.id == option_id:
                 return o
-        for o in self.all_options:
-            if o.id == option_id:
-                return o
-        for o in self.diagnostics:
-            if o.id == option_id:
-                return o
-        return None
+        made = fill_form(self.forms, option_id)
+        return made if isinstance(made, Option) else None
+
+    def offers(self, option_id: str) -> bool:
+        """Whether an agent may choose this id, listed or not."""
+        found = self.get(option_id)
+        return found is not None and found.chooseable
 
     def forced_option(self) -> Option | None:
         """The only chooseable option, if there is exactly one (no decision to make)."""
         chooseable = self.chooseable()
-        return chooseable[0] if len(chooseable) == 1 else None
+        return chooseable[0] if len(chooseable) == 1 and not self.forms else None
 
     @property
     def generation(self) -> tuple[int, str]:
@@ -338,6 +362,17 @@ class PayloadLeakError(ValueError):
         }
 
 
+def states_chance(option: Option) -> bool:
+    """Whether the text of the option already says how likely it works."""
+    return bool({"accuracy", "catch_chance_pct", "escape_chance_pct"} & set(option.facts))
+
+
+def _said(effect: str, text: str) -> bool:
+    """Whether an effect only repeats what the option already says."""
+    words = {word.rstrip("s") for word in re.findall(r"\w+", effect.lower())}
+    return words <= {word.rstrip("s") for word in re.findall(r"\w+", text.lower())} | {"select"}
+
+
 def criterion_text(option: Option, *, repetition: str | None = None) -> str:
     """Concise English description of one option as the model sees it."""
     count = option.facts.get("ineffective_count")
@@ -369,22 +404,12 @@ def criterion_text(option: Option, *, repetition: str | None = None) -> str:
     if field is not None:
         return field
     text = option.label
-    verdict = move_verdict(option.facts) if option.id.startswith("move:") else None
     if option.description:
-        if verdict:
-            text = f"{option.label}: {verdict.rstrip('. ')}. {option.description}"
-            option_description_handled = True
-        else:
-            option_description_handled = False
-        details = (
+        text = (
             option.description
             if option.description.startswith(option.label)
-            else (f"{option.label}: {option.description}")
+            else f"{option.label}: {option.description}"
         )
-        if not option_description_handled:
-            text = details
-    elif verdict:
-        text = f"{option.label}: {verdict.rstrip('. ')}."
     text = text.rstrip(". ")
     route_slot = route_objective_slot(option.facts)
     if route_slot is not None:
@@ -393,14 +418,14 @@ def criterion_text(option: Option, *, repetition: str | None = None) -> str:
         text = f"{option.label}: Objective: {route_slot}" + (f". {rest}" if rest else "")
     if repetition:
         text += f". {repetition.rstrip('. ')}"
-    if option.effect_description:
+    if option.effect_description and not _said(option.effect_description, text):
         text += f". Effect: {option.effect_description.rstrip('. ')}"
-    consequences = render_facts(option.facts, battle_move=option.id.startswith("move:"))
+    consequences = render_facts(option.facts)
     if consequences:
         text += f". Consequences: {consequences}"
     if option.irreversible:
         text += ". Irreversible"
-    if option.legality is Legality.CONDITIONAL:
+    if option.legality is Legality.CONDITIONAL and not states_chance(option):
         text += ". Outcome uncertain"
     text += "."
     if len(text) > DEFAULT_MAX_CHARS:
@@ -422,8 +447,8 @@ def _strings(value: Any) -> Iterable[str]:
 
 
 def _ordinary_word(value: str) -> bool:
-    """Whether an executor token is ordinary player-facing prose."""
-    return value.isalpha() and value.islower()
+    """Whether an executor token is ordinary player-facing prose, such as a word or a button."""
+    return value.isalpha() and (value.islower() or value.isupper())
 
 
 def _internal_tokens(frame: DecisionFrame) -> tuple[tuple[LeakKind, str], ...]:
@@ -593,6 +618,8 @@ def to_system_one_payload(frame: DecisionFrame) -> dict[str, Any]:
             prompts.append(o.semantic_prompt)
     if prompts:
         state["prompt"] = " | ".join(prompts)
+    if frame.forms:
+        state["also_accepted"] = {form.pattern: form.help for form in frame.forms}
     option_ids = {o.id for o in frame.options}
     payload = {
         "state": sanitize_route_edge_keys(
@@ -623,6 +650,71 @@ def to_system_one_payload(frame: DecisionFrame) -> dict[str, Any]:
     }
     assert_payload_clean(payload, frame)
     return payload
+
+
+def _hide(value: Any, token: str) -> Any:
+    if isinstance(value, str):
+        return value.replace(token, "...")
+    if isinstance(value, Mapping):
+        return {_hide(key, token): _hide(item, token) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return tuple(_hide(item, token) for item in value)
+    return value
+
+
+def unfiltered(frame: DecisionFrame) -> DecisionFrame:
+    """The frame as the agent sees it when it asks for all options."""
+    offered = frame.all_chooseable_ids()
+    return frame.model_copy(update={
+        "options": frame.all_chooseable(), "all_options": (),
+        "diagnostics": tuple(o for o in frame.diagnostics if o.id not in offered),
+    })  # fmt: skip
+
+
+def without_leaks(frame: DecisionFrame) -> DecisionFrame:
+    """The frame with every internal name blanked out of its texts (open mode).
+
+    One bad word in one text must not cost the agent the whole screen. Ids, executor arguments
+    and the fingerprint stay as they are, so what is chosen and checked does not change.
+    """
+    texts = ("label", "description", "semantic_prompt", "effect_description")
+    seen: set[str] = set()
+    for _ in range(64):
+        try:
+            to_system_one_payload(frame)
+            if frame.all_options:
+                to_system_one_payload(unfiltered(frame))
+            return frame
+        except PayloadLeakError as exc:
+            token = exc.token
+        if not token:
+            break
+        fields = (*texts, "facts") if token in seen else texts  # facts only if they are shown
+        seen.add(token)
+
+        def clean(options: tuple[Option, ...], token: str = token, fields=fields):
+            return tuple(
+                option.model_copy(update={
+                    name: FrozenDict(hidden) if name == "facts" else hidden
+                    for name in fields
+                    if (hidden := _hide(getattr(option, name), token)) != getattr(option, name)
+                })
+                for option in options
+            )  # fmt: skip
+
+        frame = frame.model_copy(update={
+            "context": FrozenDict(_hide(frame.context, token)),
+            "options": clean(frame.options),
+            "all_options": clean(frame.all_options),
+            "diagnostics": clean(frame.diagnostics),
+        })  # fmt: skip
+    bare = tuple(option.model_copy(update={"label": option.id, "description": "", "facts": {},
+                                           "semantic_prompt": None, "effect_description": None})
+                 for option in frame.options)  # fmt: skip
+    return frame.model_copy(update={
+        "context": FrozenDict({"trouble": "the texts of this screen could not be shown"}),
+        "options": bare, "all_options": (), "diagnostics": (),
+    })  # fmt: skip
 
 
 # -- choice result and deciders (spec 8.1) -----------------------------------------------------
@@ -669,6 +761,8 @@ def check_choice(
     if result.decision_id is not None and result.decision_id != frame.decision_id:
         return ErrorCode.E_STALE_DECISION
     allowed = set(frame.all_chooseable_ids() if allow_all else frame.chooseable_ids())
+    if allow_all and frame.offers(result.option_id):
+        allowed.add(result.option_id)
     if result.option_id not in allowed:
         return ErrorCode.E_CHOICE_NOT_IN_FRAME
     if any(key not in allowed for key in result.probabilities):

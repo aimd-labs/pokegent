@@ -7,9 +7,24 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from pokegent.games.gen3.firered.maps import map_names
+from pokegent.games.gen3.firered.maps import looks, map_names
 from pokegent.games.gen3.mechanics.postgame import postgame_progress
 from pokegent.games.gen3.mechanics.team_planning import _mon_level
+
+
+def _gifts(view: Any, state: Any) -> list[dict[str, Any]]:
+    """What the people here still give, once each. Who is not on the map now gives nothing."""
+    found: dict[str, dict[str, Any]] = {}
+    for npc in view.npcs:
+        person = state.object_by_local_id(npc.local_id) if state is not None else None
+        if (npc.gift is None or npc.gift_received is True
+                or getattr(person, "hidden_flag_set", None) is True):  # fmt: skip
+            continue
+        look = looks.look(person.graphics_id) if person is not None else None
+        found.setdefault(npc.gift.name, {
+            "gift": npc.gift.name, "quantity": npc.gift.quantity,
+            "from": look or "a person", "at": f"{npc.x},{npc.y}"})  # fmt: skip
+    return list(found.values())
 
 
 def _name(tables: Any, method: str, value: int, fallback: str = "unknown") -> str:
@@ -48,7 +63,8 @@ def _status(value: int) -> str:
     )
 
 
-BRIEFING_MAX_BYTES = 6144
+#: Room for a full bag and all PC boxes of a normal game; read on request, not on every frame.
+BRIEFING_MAX_BYTES = 16384
 
 
 def trim_briefing(result: dict[str, Any], *, max_bytes: int = BRIEFING_MAX_BYTES) -> dict[str, Any]:
@@ -81,15 +97,6 @@ def trim_briefing(result: dict[str, Any], *, max_bytes: int = BRIEFING_MAX_BYTES
                 changed = True
         if changed:
             mark("side_objectives")
-    bag = result.get("bag")
-    if isinstance(bag, dict):
-        changed = False
-        for key, values in bag.items():
-            if isinstance(values, list) and len(values) > 5:
-                bag[key] = values[:5]
-                changed = True
-        if changed:
-            mark("bag")
     pc = result.get("pc_highlights")
     if isinstance(pc, list) and len(pc) > 6:
         result["pc_highlights"] = pc[:6]
@@ -104,12 +111,6 @@ def trim_briefing(result: dict[str, Any], *, max_bytes: int = BRIEFING_MAX_BYTES
                     changed = True
         if changed:
             mark("team.moves")
-
-    storage = result.get("pc")
-    if isinstance(storage, dict) and isinstance(storage.get("stored_mons"), list):
-        if len(storage["stored_mons"]) > 30:
-            storage["stored_mons"] = storage["stored_mons"][:30]
-            mark("pc.stored_mons")
 
     def drop_events() -> bool:
         if result.get("events"):
@@ -294,7 +295,7 @@ def build_briefing(
         if tables:
             types = [
                 _name(tables, "type_name", t)
-                for t in getattr(tables.species(int(mon.species)), "types", ())
+                for t in dict.fromkeys(getattr(tables.species(int(mon.species)), "types", ()))
             ]
         moves = []
         for slot in getattr(mon, "moves", ()):
@@ -402,7 +403,7 @@ def build_briefing(
                 if row.caught is False
             ],
             "nearby_items": [
-                {"item": item.item_name, "quantity": item.quantity}
+                {"item": item.item_name, "quantity": item.quantity, "at": f"{item.x},{item.y}"}
                 for item in world_view.items
                 if not item.collected
             ],
@@ -412,11 +413,8 @@ def build_briefing(
                 if npc.trainer_id is not None and npc.trainer_defeated is False
             ],
         }
-        side["nearby_items"] += [
-            {"gift": npc.gift.name, "quantity": npc.gift.quantity}
-            for npc in world_view.npcs
-            if npc.gift is not None and npc.gift_received is not True
-        ][: max(0, 6 - len(side["nearby_items"]))]
+        side["nearby_items"] += _gifts(world_view, current.map)[
+            : max(0, 6 - len(side["nearby_items"]))]
         result["side_objectives"] = side
         result["wild_encounters"] = [
             {

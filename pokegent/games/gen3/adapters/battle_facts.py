@@ -52,12 +52,13 @@ from pokegent.games.gen3 import mechanics_constants as K
 from pokegent.games.gen3.firered.reader.memory_port import MemoryPort
 from pokegent.games.gen3.firered.rom.rom_data import RomProfile
 from pokegent.games.gen3.firered.rom.rom_tables import GameTables
+from pokegent.games.gen3.mechanics.duel import conditions, strikes
 from pokegent.games.gen3.mechanics.facts import (
+    ability_effects,
     ball_option_facts,
     item_option_facts,
     move_option_facts,
     switch_option_facts,
-    threat_facts,
 )
 from pokegent.games.gen3.mechanics.views import (
     BattlerView,
@@ -67,24 +68,6 @@ from pokegent.games.gen3.mechanics.views import (
     StagesView,
     StatsView,
 )
-
-
-def _register_race_renderer() -> None:
-    """``race`` facts reach the model through the fact renderer (contracts section 11)."""
-    from pokegent.games.gen3.mechanics.race_facts import render_race
-    from pokegent.options.render import register_fact_renderer
-
-    def phrases(facts: Any) -> list[str]:  # the renderer protocol is a list of phrases
-        text = render_race(facts)
-        return [text] if text else []
-
-    try:
-        register_fact_renderer("race", phrases, before="speed")
-    except ValueError:  # registered already (module imported twice under another name)
-        pass
-
-
-_register_race_renderer()
 
 #: ``BattleBlock.kind`` -> ``FieldView.kind``
 _KIND = {
@@ -108,6 +91,9 @@ _VOLATILE = {
     "recharging": K.V_RECHARGING,
     "foresight": K.V_FORESIGHT,
     "rooted": K.V_ROOTED,
+    "on_air": K.V_ON_AIR,
+    "underground": K.V_UNDERGROUND,
+    "underwater": K.V_UNDERWATER,
 }
 
 #: stage index of ``Battler.stat_stages`` (``state.STAGE_NAMES``) -> ``StagesView`` field
@@ -288,13 +274,30 @@ class MechanicsFacts:
         )
 
     def opponent_battler(self, view: BattleView) -> BattlerView:
-        """The opposing mon as the player sees it. Hidden fields are ``None`` (ranges)."""
+        """The opposing mon as the player sees it. Hidden fields are ``None`` (ranges).
+
+        Once the foe has fainted and the trainer's next Pokemon is chosen, it is that one: every
+        choice made from then on (switch or stay, whom to send) is a choice against it.
+        """
         o = view.opponent
+        coming = view.block.next_opponent
+        if coming is not None:
+            seen = self.opponent_knowledge == "guide"
+            o = replace(
+                o,
+                species=coming.species,
+                name=self.tables.species_name(coming.species),
+                level=coming.level if seen else o.level,
+                hp_percent=100 * coming.hp // coming.max_hp if seen else 100,
+                status=S.status_names(coming.status1),
+                volatile=(),
+                stat_stages={},
+            )
         species = self.tables.species(o.species) if o.species is not None else None
         # Species types are public game knowledge.  A fixed ability is public too; otherwise
         # leave it unknown so the damage estimator widens instead of leaking technical RAM.
-        abilities = species.abilities if species is not None else ()
-        ability = abilities[0] if len(abilities) == 1 or abilities[0] == abilities[1] else None
+        abilities = {a for a in species.abilities if a} if species is not None else set()
+        ability = abilities.pop() if len(abilities) == 1 else None
         return BattlerView(
             species=o.species,
             level=o.level,
@@ -372,50 +375,43 @@ class MechanicsFacts:
 
     # -- the MoveFactsProvider protocol --------------------------------------------------------
 
-    def _race(self, view: BattleView, **kw: Any) -> dict:
-        """The exchange model's ``{"race": ...}`` facts for one option (the runtime contracts).
-
-        An optional aid: descriptive numbers (who strikes first, how the fight ends), never an
-        option removed or a choice advised. Any failure just means no ``race`` key.
-        """
-        try:
-            from pokegent.games.gen3.mechanics.race_facts import from_battle_view
-
-            return from_battle_view(view, self, **kw)
-        except Exception:
-            return {}
-
     def move_facts(self, view: BattleView, slot: int) -> dict:
         me = self.player_battler(view)
         foe = self.opponent_battler(view)
-        facts = self._widened(
+        foe_moves = self.foe_strikes(view, me)
+        return self._widened(
             view,
-            lambda f: move_option_facts(me, foe, slot, self.tables, f, opponents=(foe,)),
+            lambda f: move_option_facts(
+                me, foe, slot, self.tables, f, opponents=(foe,), foe_moves=foe_moves
+            ),
         )
-        threat = self._threat(view, me)
-        if threat is not None:
-            facts["foe_threat"] = threat
-        option = "status" if facts.get("category") == "status" else "attack"
-        return {**facts, **self._race(view, option=option, slot=slot)}
 
     def switch_facts(self, view: BattleView, slot: int) -> dict:
         mon = view.mon(slot)
         if mon is None:
             return {"slot": slot, "empty": True}
         active = self.player_battler(view)
-        candidate = self.bench_battler(view, mon)
-        foe = self.opponent_battler(view)
-        forced = active.hp == 0  # the active mon fainted: this is the replacement screen
-        facts = self._widened(
-            view,
-            lambda f: switch_option_facts(
-                active, candidate, foe, self.tables, f, opponents=(foe,), forced=forced
-            ),
+        foe = self.known_opponent(view)
+        return switch_option_facts(
+            active, self.bench_battler(view, mon), foe, self.tables, self.field_view(view),
+            opponents=(foe,), forced=active.hp == 0, free=view.opponent.hp_percent == 0,
         )
-        threat = self._threat(view, candidate)
-        if threat is not None:
-            facts["foe_threat"] = threat
-        return {**facts, **self._race(view, option="switch", switch_slot=slot, forced=forced)}
+
+    def foe_strikes(self, view: BattleView, target: BattlerView | None = None) -> list[dict]:
+        """The foe's known moves against ``target`` (default: your active Pokemon)."""
+        target = target or self.player_battler(view)
+        foe = self.known_opponent(view)
+        out = strikes(foe, target, self.tables, self.field_view(view))
+        if any([move.pop("ability_matters", False) for move in out]):
+            out[0]["ability_effects"] = ability_effects(foe, None, self.tables)
+        return out
+
+    def battle_conditions(self, view: BattleView) -> dict:
+        """What status and volatile effects do to the next turn of both sides."""
+        return {
+            "your_condition": conditions(self.player_battler(view)),
+            "opposing_condition": conditions(self.opponent_battler(view)),
+        }
 
     def item_facts(self, view: BattleView, item_id: int, target_slot: int) -> dict:
         mon = view.mon(target_slot) if target_slot >= 0 else None
@@ -473,50 +469,39 @@ class MechanicsFacts:
         def chance(foe_speed: int) -> float:
             if me.stats is not None and me.stats.spe >= foe_speed:
                 return 100.0
-            factor = min(255, (me.stats.spe * 128) // foe_speed + view.block.run_tries * 30)
+            # src/battle_main.c TryRunFromBattle keeps the sum in a u8: it wraps around
+            factor = ((me.stats.spe * 128) // foe_speed + view.block.run_tries * 30) & 0xFF
             return round(100 * factor / 256, 1)
 
-        chances = sorted((chance(foe_hi), chance(foe_lo)))
+        chances = [chance(speed) for speed in range(foe_lo, foe_hi + 1)]
         return {
-            "escape_chance_pct": chances,
+            "escape_chance_pct": [min(chances), max(chances)],
             "attempts": view.block.run_tries,
             "own_speed": me.stats.spe,
             "foe_speed_range": [foe_lo, foe_hi],
         }
 
-    # -- opponent knowledge and threats ---------------------------------------------------------
+    # -- opponent knowledge ---------------------------------------------------------------------
 
-    def _known_opponent(self, view: BattleView) -> tuple[BattlerView, tuple[int, ...], str]:
-        """Return only the move/item knowledge allowed by the configured policy."""
+    def known_opponent(self, view: BattleView) -> BattlerView:
+        """The visible opponent plus the moves and item the configured policy allows."""
         visible = self.opponent_battler(view)
-        block_mon = view.block.battler_at(view.opponent.battler)
+        coming = view.block.next_opponent
+        block_mon = view.block.battler_at(view.opponent.battler) if coming is None else None
         last = block_mon.last_move if block_mon is not None else 0
-        technical = view.opponent_technical
-        if self.opponent_knowledge == "fair_play":
-            ids = (last,) if last else ()
-            source = "seen in this battle"
-        else:
-            raw = technical.get("moves", ())
-            ids = tuple(dict.fromkeys(int(pair[0]) for pair in raw if pair and pair[0]))
-            if last:
-                ids = tuple(dict.fromkeys((*ids, last)))
-            source = "ROM battle data"
+        ids: tuple[int, ...] = (last,) if last else ()
         item = None
-        if self.opponent_knowledge == "guide" and view.is_trainer:
-            candidate = technical.get("item")
-            item = candidate if isinstance(candidate, int) else None
-        foe = replace(
+        if self.opponent_knowledge == "guide":
+            if coming is not None:
+                ids, item = coming.moves, coming.item
+            else:
+                ids = tuple(int(p[0]) for p in view.opponent_technical.get("moves", ())) or ids
+                item = view.opponent_technical.get("item") if view.is_trainer else None
+        return replace(
             visible,
             moves=tuple(MoveSlotView(move_id=move_id, pp=None) for move_id in ids),
-            held_item=item,
+            held_item=item if isinstance(item, int) else None,
         )
-        return foe, ids, source
-
-    def _threat(self, view: BattleView, target: BattlerView) -> dict[str, Any] | None:
-        foe, moves, source = self._known_opponent(view)
-        if not moves:
-            return None
-        return threat_facts(foe, target, moves, self.tables, self.field_view(view), source=source)
 
     # -- the screens envelope ------------------------------------------------------------------
 
@@ -550,6 +535,8 @@ def merge_envelope(plain: dict, screened: dict) -> dict:
     for key in _RANGE_KEYS:
         if key in plain and key in screened and plain[key] != screened[key]:
             out[key] = _widen_pair(plain[key], screened[key])
+    if None not in (chances := (plain.get("ko_chance_pct"), screened.get("ko_chance_pct"))):
+        out["ko_chance_pct"] = round(sum(chances) / 2)
     if plain.get("can_ko") != screened.get("can_ko") and "can_ko" in plain:
         out["can_ko"] = "maybe"
     return out

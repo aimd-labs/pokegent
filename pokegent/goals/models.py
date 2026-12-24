@@ -26,6 +26,7 @@ from pydantic import (
     model_validator,
 )
 
+from pokegent.games.gen3.firered.maps.map_names import map_label
 from pokegent.games.gen3.firered.rom.wild import WildMethod
 
 SCHEMA_VERSION = "objective/1"
@@ -40,15 +41,10 @@ _MAP_WORDS = {
     "Agathas": "Agatha's",
     "Lances": "Lance's",
 }
-_MAP_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
 
-def _readable_map(name: str) -> str:
-    parts = []
-    for part in name.split("_"):
-        words = _MAP_CAMEL.sub(" ", part).split()
-        parts.append(" ".join(_MAP_WORDS.get(word, word) for word in words))
-    return ", ".join(parts)
+def readable_map(name: str) -> str:
+    return re.sub(r"[A-Za-z]+", lambda word: _MAP_WORDS.get(word[0], word[0]), map_label(name))
 
 
 Kind = Literal[
@@ -102,17 +98,24 @@ class Target(_Frozen):
     y: int | None = Field(default=None, ge=0, le=1023)
     npc: int | None = Field(default=None, ge=1, le=254)
     item: Annotated[int, Field(ge=1, le=374)] | Annotated[str, Field(max_length=80)] | None = None
+    #: ``shop``: how many to buy, counted from the moment the objective is set. ``collect``: how
+    #: many the bag holds in the end.
     quantity: int | None = Field(default=None, ge=1, le=999)
+    #: ``shop``: how many the bag holds in the end. The store fills it in from ``quantity``.
+    until: int | None = Field(default=None, ge=1, le=9999)
     species: int | None = Field(default=None, ge=1, le=386)
     count: int | None = Field(default=None, ge=1, le=151)
+    #: ``train``: the level the first Pokemon of the party is to reach
+    level: int | None = Field(default=None, ge=2, le=100)
 
     encounter_method: WildMethod | None = None
 
     @model_serializer(mode="wrap")
     def _omit_empty_encounter_method(self, handler):
         data = handler(self)
-        if self.encounter_method is None:
-            data.pop("encounter_method", None)
+        for name in ("encounter_method", "until", "level"):
+            if getattr(self, name) is None:
+                data.pop(name, None)
         return data
 
     @field_validator("map", mode="before")
@@ -401,39 +404,37 @@ class Objective(_Frozen):
         value stays untouched (history equality, length limit)."""
         return INTERNAL_ID_RE.sub("the matching option", self.rationale)
 
-    def summary(self) -> str:
-        """One English line for the model-visible context (never contains ids or pointers)."""
+    def summary(self, what: str | None = None) -> str:
+        """One English line for the model-visible context (never contains ids or pointers).
+
+        ``what`` is the name of the species or person, which only the resolved target knows."""
         t = self.target
-        where = []
-        if t.map:
-            map_name = _readable_map(t.map) if self.set_by == "progression" else t.map
-            where.append(f"map {map_name}")
+        place = readable_map(t.map) if t.map else ""
         if t.warp is not None:
-            where.append(f"warp {t.warp}")
-        if t.x is not None and t.y is not None:
-            where.append(f"tile ({t.x}, {t.y})")
-        if t.npc is not None:
-            where.append(f"person {t.npc}")
-        if t.item is not None:
-            where.append(f"item {t.item}" + (f" x{t.quantity}" if t.quantity else ""))
-        if t.species is not None:
-            where.append(f"species {t.species}")
-        if t.count is not None:
-            where.append(f"caught count {t.count}")
-        text = {
+            place += f", warp {t.warp}"
+        if t.x is not None:
+            place += f", tile ({t.x}, {t.y})"
+        until = t.until or (t.quantity if self.kind == "collect" else None)
+        amount = f" until you have {until}" if until and until > 1 else ""
+        item = t.item if isinstance(t.item, str) else f"item {t.item}"
+        species = what or f"species {t.species}"
+        who = what or f"person {t.npc}"
+        action = {
             "reach": "Reach",
-            "talk": "Talk to someone at",
-            "fight": "Fight the trainer at",
-            "collect": "Collect",
-            "shop": "Buy",
-            "heal": "Heal the team" + (" at" if where else ""),
-            "dex": "Complete the Pokedex target for",
-            "train": "Train the party" + (" on" if where else ""),
+            "talk": f"Talk to {who}",
+            "fight": f"Fight {who}",
+            "collect": f"Get {item}" if t.item is not None else f"Catch {species}",
+            "shop": f"Buy {t.quantity} {item}" if t.quantity else f"Buy {item}",
+            "heal": "Heal the team",
+            "dex": f"Catch {species}" if t.species is not None
+                   else f"Have {t.count} species caught in the Pokédex",
+            "train": "Train the party",
             "team-prep": "Prepare the team",
             "hold": "Hold: no particular objective",
-        }[self.kind]
-        if self.kind != "hold" and where:
-            text += " " + ", ".join(where)
+        }[self.kind]  # fmt: skip
+        joint = " " if self.kind == "reach" else " in "
+        text = f"{action}{joint}{place}" if place and self.kind != "hold" else action
+        text += amount
         if self.rationale:
             text += f". Why: {self.safe_rationale()}"
         return text

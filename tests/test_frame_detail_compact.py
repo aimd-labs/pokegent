@@ -22,7 +22,6 @@ FLAG_VOCABULARY = {
     "blocked",
     "uncertain",
     "ko",
-    "no_damage",
 }
 
 DIRECTIONS = {"N": "north", "S": "south", "E": "east", "W": "west"}

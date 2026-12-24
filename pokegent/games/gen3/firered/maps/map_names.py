@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -51,6 +52,19 @@ def map_name(group: int, number: int) -> str | None:
     if 0 <= group < len(groups) and 0 <= number < len(groups[group]):
         return groups[group][number]
     return None
+
+
+_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z0-9])|(?<=[A-Z])(?=[A-Z][a-z])")
+_FLOOR = re.compile(r"B?\d+F|\d+")
+
+
+def map_label(name: str) -> str:
+    """``PewterCity_PokemonCenter_1F`` -> ``Pewter City, Pokemon Center 1F``."""
+    parts = [_CAMEL.sub(" ", part) for part in name.split("_") if part]
+    if len(parts) > 1 and _FLOOR.fullmatch(parts[-1]):
+        last = parts.pop()
+        parts[-1] += f" {last}"
+    return ", ".join(parts)
 
 
 def group_name(group: int) -> str | None:

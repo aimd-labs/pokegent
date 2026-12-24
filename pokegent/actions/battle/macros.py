@@ -37,7 +37,11 @@ from pokegent.actions.battle import state as S
 from pokegent.actions.battle.detect import yes_no_state
 from pokegent.actions.battle.reader import battle_of
 from pokegent.games.gen3.firered.reader.ui_symbols import KEY_BITS
-from pokegent.games.gen3.moves.learn import replace_move
+from pokegent.games.gen3.moves.learn import (
+    SUMMARY_MAX_FRAMES,
+    SUMMARY_MAX_INPUTS,
+    replace_move,
+)
 from pokegent.pipeline import Observation
 
 #: A press is held until the GAME has read the button (see :func:`press`). The first chunk covers
@@ -569,19 +573,46 @@ def _pick_bag_item(
     if index is None:
         _abort(ctx, "the item is not in the offered pocket")
         return None
-    obs = yield from goto(obs, bag_row, index, linear_button, limit=len(pocket_items) + 3)
+    return (yield from _open_context(ctx, obs, index, len(pocket_items), "context", 1))
+
+
+def _open_context(
+    ctx: StepContext, obs: Observation, index: int, rows: int, phase: str, last: int
+) -> Generator[Any, Observation, Observation | None]:
+    """Row ``index`` of the open list, then A: its menu, with USE (or OPEN) under the cursor."""
+    obs = yield from goto(obs, bag_row, index, linear_button, limit=rows + 3)
     if obs is None or not is_scene(obs, "battle.bag"):
         _abort(ctx, "bag cursor did not reach the item")
         return None
-    obs = yield from press(obs, "a", 10)  # context menu
-    if not is_scene(obs, "battle.bag") or phase_of(obs) != "context":
+    obs = yield from press(obs, "a", 10)
+    if not is_scene(obs, "battle.bag") or phase_of(obs) != phase:
         _abort(ctx, f"no item context menu ({scene_of(obs)}/{phase_of(obs)})")
         return None
     cur = submenu_cursor(obs)
-    if cur is None or cur[0] != 0 or cur[1] != 1:
+    if cur != (0, last):
         _abort(ctx, f"unexpected context menu {cur}: the item has no USE entry")
         return None
     return obs
+
+
+def _pick_berry(
+    ctx: StepContext, obs: Observation, item_id: int, pouch: int
+) -> Generator[Any, Observation, Observation | None]:
+    """A berry lies one list deeper: BERRY POUCH, OPEN, the berry, then USE / TOSS / EXIT."""
+    obs = yield from _pick_bag_item(ctx, obs, pouch, 1)
+    if obs is None:
+        return None
+    obs = yield from press(obs, "a", PARTY_OPEN_WAIT)
+    for _ in range(PARTY_OPEN_WAIT // 4):
+        if phase_of(obs) == "pouch_list":
+            break
+        obs = yield Advance(4)
+    berries = next((p.items for p in ctx.snapshot.bag if p.pocket == "berries"), ())
+    index = next((i for i, berry in enumerate(berries) if berry.item_id == item_id), None)
+    if index is None or phase_of(obs) != "pouch_list":
+        _abort(ctx, "the berry pouch did not open or the berry is not in it")
+        return None
+    return (yield from _open_context(ctx, obs, index, len(berries), "pouch_context", 2))
 
 
 def linear_pocket(cur: int, target: int) -> str | None:
@@ -596,7 +627,10 @@ def use_item(ctx: StepContext) -> Macro:
     obs = yield from _open_bag(ctx, obs)
     if obs is None:
         return
-    obs = yield from _pick_bag_item(ctx, obs, item_id, pocket)
+    if "pouch" in ctx.args:
+        obs = yield from _pick_berry(ctx, obs, item_id, ctx.args["pouch"])
+    else:
+        obs = yield from _pick_bag_item(ctx, obs, item_id, pocket)
     if obs is None:
         return
     if target < 0:  # immediate item: USE closes the bag and the turn is committed
@@ -614,7 +648,18 @@ def use_item(ctx: StepContext) -> Macro:
     obs = yield from _walk_party_to(ctx, obs, wanted, "item target")
     if obs is None or not is_scene(obs, "battle.item_target"):
         return
-    yield from press(obs, "a", NAV_WAIT)
+    obs = yield from press(obs, "a", NAV_WAIT)
+    if "move_slot" in ctx.args:
+        for _ in range(PARTY_OPEN_WAIT // 4):  # the list of moves opens
+            if phase_of(obs) == "choose_move":
+                break
+            obs = yield Advance(4)
+        obs = yield from goto(
+            obs, lambda o: (submenu_cursor(o) or (None,))[0], ctx.args["move_slot"], linear_button)
+        if obs is None or phase_of(obs) != "choose_move":
+            _abort(ctx, "the list of moves did not open or its cursor did not reach the move")
+            return
+        yield from press(obs, "a", NAV_WAIT)
     ctx.args["_done"] = True
 
 
@@ -665,18 +710,21 @@ def acknowledge(ctx: StepContext) -> Macro:
 
 def back(ctx: StepContext) -> Macro:
     obs = _obs0(ctx)
-    start = inner_scene_of(obs)
-    for _ in range(3):
-        obs = yield from press(obs, "b", 30 if start != "battle.moves_ui" else 12)
-        if inner_scene_of(obs) not in (
-            "battle.party",
-            "battle.bag",
-            "battle.item_target",
-            "battle.moves_ui",
-        ):
+
+    def screen(current: Any) -> tuple[str, Any]:
+        # Choosing the move to forget is the same scene as the questions around it; only the
+        # callback tells the summary screen, which ignores B while it still opens.
+        ui = current.snapshot.ui
+        callback = ui.main.callback2 if ui is not None and ui.valid else None
+        return inner_scene_of(current), callback.ptr if callback is not None else None
+
+    start = screen(obs)
+    for _ in range(12):
+        obs = yield from press(obs, "b", 12)
+        if screen(obs)[1] is not None and screen(obs) != start:
             ctx.args["_done"] = True
             return
-    _abort(ctx, "the menu is still open after three B presses")
+    _abort(ctx, "the menu is still open after twelve B presses")
 
 
 PROMPT_STATE = {
@@ -803,8 +851,8 @@ def executors() -> tuple[ExecutorSpec, ...]:
             # The replacement writes party RAM before the battle's follow-up message is
             # presented. Let the executor's move-list verifier consume that readable scene.
             allowed_scenes=frozenset({"battle.learn_move", "battle.message"}),
-            max_inputs=6,
-            max_frames=2000,
+            max_inputs=SUMMARY_MAX_INPUTS,
+            max_frames=SUMMARY_MAX_FRAMES,
             settle_frames=900,
             settle_wall_s=60.0,
         ),
@@ -842,10 +890,12 @@ def executors() -> tuple[ExecutorSpec, ...]:
             {
                 "item_id": Arg(int, min=1, max=374),
                 "target_slot": Arg(int, min=-1, max=5),
+                "move_slot": Arg(int, required=False, min=0, max=3),
                 "pocket": Arg(int, min=0, max=2),
+                "pouch": Arg(int, required=False, min=1, max=374),
             },
             allowed_scenes=_MENUS,
-            max_inputs=30,
+            max_inputs=110,  # to the end of the key items, then of the berries, 43 of them
             **big,
         ),
         ExecutorSpec(
@@ -862,6 +912,7 @@ def executors() -> tuple[ExecutorSpec, ...]:
             ExecutionKind.ATOMIC,
             advance_text,
             {},
+            autoplay_safe=True,  # a page of text; every question of a battle has its own scene
             allowed_scenes=_MENUS,
             max_frames=900,
             **text,
@@ -871,6 +922,7 @@ def executors() -> tuple[ExecutorSpec, ...]:
             ExecutionKind.ATOMIC,
             acknowledge,
             {},
+            autoplay_safe=True,
             allowed_scenes=_MENUS,
             max_frames=900,
             **text,
@@ -881,7 +933,7 @@ def executors() -> tuple[ExecutorSpec, ...]:
             back,
             {},
             allowed_scenes=_MENUS,
-            max_inputs=4,
+            max_inputs=12,
             max_frames=1200,
             **menu,
         ),

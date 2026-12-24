@@ -6,8 +6,9 @@ This module is read-only: unresolved native behavior and operands are reported, 
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, replace
-from typing import Any, Callable, Literal
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Any, Callable, Literal, NamedTuple
 
 from pokegent.games.gen3.firered.rom.script_scan import (
     CONDITIONS,
@@ -67,8 +68,8 @@ class ScriptContext:
     initial_guards: tuple[Guard, ...] = ()
 
 
-@dataclass(frozen=True)
-class _Comparison:
+# ``_Comparison`` and ``_State`` are tuples: the walker creates and hashes them constantly.
+class _Comparison(NamedTuple):
     kind: GuardKind
     subject: int
     value: int | bool
@@ -76,8 +77,7 @@ class _Comparison:
     known_value: int | None = None
 
 
-@dataclass(frozen=True)
-class _State:
+class _State(NamedTuple):
     pc: int
     stack: tuple[int, ...] = ()
     guards: tuple[Guard, ...] = ()
@@ -327,6 +327,27 @@ for _index, _delta in enumerate(_DIRECTIONS):
 _MOVEMENT[0x6E] = _MOVEMENT[0x6F] = (0, 1)
 
 
+@lru_cache(maxsize=8192, typed=True)
+def _guard(kind: GuardKind, subject: int, operator: str, value: int | bool) -> Guard:
+    """One shared object per branch guard, so that path states compare by identity."""
+    return Guard(kind, subject, operator, value)
+
+
+# Commands decoded from the most recently interpreted ROM image (``bytes`` cannot change).
+_decoded: tuple[bytes, dict[int, Cmd]] = (b"", {})
+
+
+def _decode_cache(rom: bytes) -> dict[int, Cmd] | None:
+    global _decoded
+    if type(rom) is not bytes:
+        return None
+    cached_rom, commands = _decoded
+    if cached_rom is not rom:
+        commands = {}
+        _decoded = (rom, commands)
+    return commands
+
+
 def interpret(
     rom: bytes,
     script_ptr: int,
@@ -347,26 +368,39 @@ def interpret(
         )
     )
     seen: set[tuple[Any, ...]] = set()
+    # Guard tuples are long and shared between states, and hashing one hashes every guard.
+    # Number equal tuples alike once per tuple object, and put the number in the signature.
+    guard_numbers: dict[tuple[Guard, ...], int] = {}
+    numbered: dict[int, tuple[int, tuple[Guard, ...]]] = {}  # id -> (number, keeps id alive)
     effects: list[Effect] = []
     unknown: set[str] = set()
     command_sites: set[int] = set()
+    decoded = _decode_cache(rom)
     while todo:
         state = todo.popleft()
         if state.steps >= max_steps:
             unknown.add(f"step limit ({max_steps}) from {script_ptr:#x}")
             continue
-        signature = (state.pc, state.stack, state.guards, state.variables, state.comparison)
+        entry = numbered.get(id(state.guards))
+        if entry is None:
+            number = guard_numbers.setdefault(state.guards, len(guard_numbers))
+            entry = numbered[id(state.guards)] = (number, state.guards)
+        signature = (state.pc, state.stack, entry[0], state.variables, state.comparison)
         if signature in seen:
             continue
         if len(seen) >= max_states:
             unknown.add(f"state limit ({max_states}) from {script_ptr:#x}")
             break
         seen.add(signature)
-        try:
-            command = decode_command(rom, state.pc)
-        except UnknownOpcode as exc:
-            unknown.add(str(exc))
-            continue
+        command = decoded.get(state.pc) if decoded is not None else None
+        if command is None:
+            try:
+                command = decode_command(rom, state.pc)
+            except UnknownOpcode as exc:
+                unknown.add(str(exc))
+                continue
+            if decoded is not None:
+                decoded[state.pc] = command
         command_sites.add(command.addr)
         next_pc = command.addr + 1 + len(command.operands)
         prior_variables = dict(state.variables)
@@ -415,7 +449,10 @@ def interpret(
             next_pc,
             state.stack,
             state.guards,
-            tuple(sorted(variables.items())),
+            # Past the entry state the tuple is already normalised; reuse it when unchanged.
+            state.variables
+            if state.steps and variables == prior_variables
+            else tuple(sorted(variables.items())),
             comparison,
             state.steps + 1,
         )
@@ -440,14 +477,14 @@ def interpret(
             continue
         if command.name == "return":
             if state.stack:
-                todo.append(replace(base, pc=state.stack[-1], stack=state.stack[:-1]))
+                todo.append(base._replace(pc=state.stack[-1], stack=state.stack[:-1]))
             continue
         if command.name == "goto":
             _enqueue_target(todo, base, command.target, unknown)
             continue
         if command.name == "call":
             _enqueue_target(
-                todo, replace(base, stack=(*state.stack, next_pc)), command.target, unknown
+                todo, base._replace(stack=(*state.stack, next_pc)), command.target, unknown
             )
             continue
         if command.name in {"goto_if", "call_if"}:
@@ -464,7 +501,7 @@ def interpret(
         if command.name in {"gotostd", "callstd"}:
             target = _std_target(rom, std_scripts_ptr, command.operands[0], unknown)
             stack = (*state.stack, next_pc) if command.name == "callstd" else state.stack
-            _enqueue_target(todo, replace(base, stack=stack), target, unknown)
+            _enqueue_target(todo, base._replace(stack=stack), target, unknown)
             continue
         if command.name in {"gotostd_if", "callstd_if"}:
             target = _std_target(rom, std_scripts_ptr, command.operands[1], unknown)
@@ -480,9 +517,9 @@ def interpret(
             continue
         if command.trainer_script_target is not None:
             trainer = command.u16(1) if len(command.operands) >= 3 else 0
-            guarded = _add_guard(state.guards, Guard("trainer", trainer, "eq", True))
+            guarded = _add_guard(state.guards, _guard("trainer", trainer, "eq", True))
             if guarded is not None:
-                todo.append(replace(base, pc=command.trainer_script_target, guards=guarded))
+                todo.append(base._replace(pc=command.trainer_script_target, guards=guarded))
         todo.append(base)
     return Interpretation(
         script_ptr, tuple(dict.fromkeys(effects)), tuple(sorted(unknown)), len(command_sites)
@@ -521,7 +558,7 @@ def _comparison(
                 "hm",
             }
         ):
-            return replace(current, result_value=command.u16(2))
+            return current._replace(result_value=command.u16(2))
         variable = command.u16()
         return _Comparison("var", variable, command.u16(2), known_value=variables.get(variable))
     if command.name == "compare_var_to_var" and command.u16(2) in variables:
@@ -546,13 +583,13 @@ def _branch(
     comparison: _Comparison | None,
     unknown: set[str],
 ) -> None:
-    base = replace(base, comparison=None)
+    base = base._replace(comparison=None)
     if comparison is None or condition not in CONDITIONS:
         unknown.add(f"branch at {base.pc:#x} has no symbolic comparison")
         todo.append(base)
         _enqueue_target(
             todo,
-            replace(base, stack=(*base.stack, base.pc) if is_call else base.stack),
+            base._replace(stack=(*base.stack, base.pc) if is_call else base.stack),
             target,
             unknown,
         )
@@ -562,7 +599,7 @@ def _branch(
         if matches:
             _enqueue_target(
                 todo,
-                replace(base, stack=(*base.stack, base.pc) if is_call else base.stack),
+                base._replace(stack=(*base.stack, base.pc) if is_call else base.stack),
                 target,
                 unknown,
             )
@@ -578,14 +615,14 @@ def _branch(
             todo.append(base)
             _enqueue_target(
                 todo,
-                replace(base, stack=(*base.stack, base.pc) if is_call else base.stack),
+                base._replace(stack=(*base.stack, base.pc) if is_call else base.stack),
                 target,
                 unknown,
             )
             return
         branch_value = bool(condition)
-        yes = Guard(comparison.kind, comparison.subject, "eq", branch_value)
-        no = Guard(comparison.kind, comparison.subject, "eq", not branch_value)
+        yes = _guard(comparison.kind, comparison.subject, "eq", branch_value)
+        no = _guard(comparison.kind, comparison.subject, "eq", not branch_value)
     elif comparison.kind in {"item", "item_space", "hm"}:
         guards = _result_guards(comparison, condition)
         if guards is None:
@@ -596,7 +633,7 @@ def _branch(
             todo.append(base)
             _enqueue_target(
                 todo,
-                replace(base, stack=(*base.stack, base.pc) if is_call else base.stack),
+                base._replace(stack=(*base.stack, base.pc) if is_call else base.stack),
                 target,
                 unknown,
             )
@@ -604,15 +641,14 @@ def _branch(
         yes, no = guards
     else:
         operator = CONDITIONS[condition]
-        yes = Guard(comparison.kind, comparison.subject, operator, comparison.value)
-        no = Guard(comparison.kind, comparison.subject, _NEGATE[operator], comparison.value)
+        yes = _guard(comparison.kind, comparison.subject, operator, comparison.value)
+        no = _guard(comparison.kind, comparison.subject, _NEGATE[operator], comparison.value)
     no_guards = _add_guard(base.guards, no)
     if no_guards is not None:
-        todo.append(replace(base, guards=no_guards))
+        todo.append(base._replace(guards=no_guards))
     yes_guards = _add_guard(base.guards, yes)
     if yes_guards is not None:
-        branch = replace(
-            base,
+        branch = base._replace(
             guards=yes_guards,
             stack=(*base.stack, base.pc) if is_call else base.stack,
         )
@@ -629,8 +665,8 @@ def _result_guards(comparison: _Comparison, condition: int) -> tuple[Guard, Guar
         absent_matches = _condition_matches(0, target, condition)
         if present_matches == absent_matches:
             return None
-        positive = Guard(comparison.kind, comparison.subject, "ge", comparison.value)
-        negative = Guard(comparison.kind, comparison.subject, "lt", comparison.value)
+        positive = _guard(comparison.kind, comparison.subject, "ge", comparison.value)
+        negative = _guard(comparison.kind, comparison.subject, "lt", comparison.value)
         return (positive, negative) if present_matches else (negative, positive)
     if comparison.kind == "hm":
         # CheckPartyHasMove returns the party slot (0..5), or PARTY_SIZE (6) when absent.
@@ -641,8 +677,8 @@ def _result_guards(comparison: _Comparison, condition: int) -> tuple[Guard, Guar
         absent_matches = _condition_matches(6, target, condition)
         if present_matches == absent_matches:
             return None
-        positive = Guard("hm", comparison.subject, "eq", True)
-        negative = Guard("hm", comparison.subject, "eq", False)
+        positive = _guard("hm", comparison.subject, "eq", True)
+        negative = _guard("hm", comparison.subject, "eq", False)
         return (positive, negative) if present_matches else (negative, positive)
     return None
 
@@ -679,7 +715,7 @@ def _enqueue_target(
     if target is None:
         unknown.add(f"invalid script target from {state.pc:#x}")
     else:
-        todo.append(replace(state, pc=target))
+        todo.append(_State(target, *state[1:]))
 
 
 def _effect(

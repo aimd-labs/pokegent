@@ -103,10 +103,12 @@ def register(
         navigation=navigation,
         world=world,
         planner=planner,
+        open_field=bool(config.get("open", False)) if isinstance(config, Mapping) else False,
     )
     for detector in build_detectors():
         detectors.register(detector)
     builders.register_family(FAMILY, builder)
+    builders.way = builder.on_the_way
     # The resumed Fly map is a menu scene owned by the field macro, not by a generic menu family.
     builders.register_scenes({"menu.fly_map"}, builder)
     walk_step_limit = None

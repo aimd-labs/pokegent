@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import gc
 import heapq
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from itertools import count
+from typing import TypeVar
 
+from pokegent.actions.field.fly import FLY_OVERHEAD
 from pokegent.events import EventSink, EventType
 from pokegent.games.gen3.firered.maps.map_constants import MAPGRID_UNDEFINED
 from pokegent.games.gen3.firered.maps.map_schema import MapState
-from pokegent.navigation.graph import NavigationGraph
+from pokegent.navigation.capabilities import requirement
+from pokegent.navigation.graph import Flight, NavigationGraph
 from pokegent.navigation.models import (
     CHOICE_REQUIREMENTS,
     CapabilityState,
@@ -55,6 +59,18 @@ def objective_frame_budget(events, limit):
         yield work
     finally:
         _objective_work.reset(token)
+
+
+@contextmanager
+def _without_gc() -> Iterator[None]:
+    """A search only adds objects without cycles; collecting while it runs finds nothing."""
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if enabled:
+            gc.enable()
 
 
 def _take_objective_expansion(events, phase: str) -> bool:
@@ -128,10 +144,81 @@ class _SearchResult:
     last: NavigationNode | None = None
 
 
+_State = TypeVar("_State")
+#: Room for the flag sets of one search; there is one per combination of map switches.
+_VARIANT_BITS = 24
+_VARIANT_MASK = (1 << _VARIANT_BITS) - 1
+
+
+_Row = tuple[tuple[NavigationEdge, ...], tuple[int, ...], tuple[int, ...]]
+#: A flight or an edge, the number of its destination, and the cost of the step
+_Flown = tuple[tuple[Flight, int, int], ...]
+
+
+class _Successors:
+    """Nodes by number, and each edge tuple with its destination numbers and step costs.
+
+    The graph returns the same tuple object while the facts behind it hold, so what the search
+    loop needs from a tuple is worked out once.
+    """
+
+    LIMIT = 200_000
+
+    def __init__(self) -> None:
+        self.nodes: list[NavigationNode] = []
+        self._numbers: dict[NavigationNode, int] = {}
+        # The row keeps its edge tuple alive, so an id in this table is never reused.
+        self._rows: dict[int, _Row] = {}
+        # Most tiles cost the same to leave; one tuple serves them all.
+        self._costs: dict[tuple[int, ...], tuple[int, ...]] = {}
+        self._flown: dict[int, tuple[tuple[Flight, ...], _Flown]] = {}
+
+    def number(self, node: NavigationNode) -> int:
+        number = self._numbers.get(node)
+        if number is None:
+            number = self._numbers[node] = len(self.nodes)
+            self.nodes.append(node)
+        return number
+
+    def of(self, edges: tuple[NavigationEdge, ...], include_unmet: bool) -> _Row:
+        key = id(edges) * 2 + include_unmet
+        row = self._rows.get(key)
+        if row is None:
+            costs = (
+                tuple(edge.cost + 10_000 * len(edge.unmet) for edge in edges)
+                if include_unmet
+                else tuple(edge.cost for edge in edges)
+            )
+            row = (
+                edges,
+                tuple(self.number(edge.destination) for edge in edges),
+                self._costs.setdefault(costs, costs),
+            )
+            if type(edges) is tuple:
+                if len(self._rows) >= self.LIMIT:
+                    self._rows.clear()
+                self._rows[key] = row
+        return row
+
+    def flights(self, flights: tuple[Flight, ...]) -> _Flown:
+        known = self._flown.get(id(flights))
+        if known is None:
+            if len(self._flown) >= 1024:
+                self._flown.clear()
+            known = self._flown[id(flights)] = flights, tuple(
+                (flight, self.number(flight.destination), FLY_OVERHEAD) for flight in flights
+            )
+        return known[1]
+
+
 class NavigationPlanner:
     def __init__(self, graph: NavigationGraph, *, events: EventSink | None = None) -> None:
         self.graph = graph
         self.events = events
+        self._successors = _Successors()
+        self._state_capabilities: dict[
+            frozenset[int], tuple[CapabilityState, frozenset[int], CapabilityState]
+        ] = {}
 
     def plan(
         self,
@@ -1014,26 +1101,54 @@ class NavigationPlanner:
         include_unmet: bool,
         limit: int,
     ) -> _SearchResult:
+        with _without_gc():
+            return self._expand(
+                start, target, capabilities, live=live, include_unmet=include_unmet, limit=limit
+            )
+
+    def _expand(
+        self,
+        start: NavigationNode,
+        target: NavigationTarget,
+        capabilities: CapabilityState,
+        *,
+        live: MapState | None,
+        include_unmet: bool,
+        limit: int,
+    ) -> _SearchResult:
         matches = self._matcher(target)
         tracked_flags = self.graph.stateful_flags_toward(start.map_key, target.map_key)
         initial_flags = frozenset(flag for flag in tracked_flags if flag in capabilities.flags)
-        start_state = (start, initial_flags)
-        distance: dict[tuple[NavigationNode, frozenset[int]], int] = {start_state: 0}
-        parent: dict[
-            tuple[NavigationNode, frozenset[int]],
-            tuple[tuple[NavigationNode, frozenset[int]], NavigationEdge],
-        ] = {}
-        sequence = count()
-        heap: list[tuple[int, int, int, tuple[NavigationNode, frozenset[int]]]] = [
-            (self._heuristic(start, target), 0, next(sequence), start_state)
+        # A search state is one integer: the numbers of its node and of its flag set. This loop
+        # runs for every tile between here and the target, on every decision.
+        successors = self._successors
+        nodes = successors.nodes
+        variants = {initial_flags: 0}
+        variant_flags = [initial_flags]
+        effective = [self._capabilities_for_state(capabilities, initial_flags, tracked_flags)]
+        search_edges = self._search_edges()
+
+        # Once flown from two maps, every destination is known at this cost or less.
+        flown: dict[int, tuple[tuple[int, int], int]] = {}
+        all_flown: dict[int, int] = {}
+        start_key, target_key = start.map_key, target.map_key
+        pinned = target.x is not None and target.y is not None
+        start_state = successors.number(start) << _VARIANT_BITS
+        distance: dict[int, int] = {start_state: 0}
+        parent: dict[int, tuple[int, NavigationEdge]] = {}
+        order = 0
+        heap: list[tuple[int, int, int, int]] = [
+            (self._heuristic(start, target), 0, order, start_state)
         ]
+        heappop, heappush = heapq.heappop, heapq.heappush
         explored = 0
         last = start
         while heap:
-            _score, cost, _order, search_state = heapq.heappop(heap)
-            node, stateful_flags = search_state
-            if cost != distance.get(search_state):
+            _score, cost, _order, search_state = heappop(heap)
+            if cost != distance[search_state]:
                 continue
+            node = nodes[search_state >> _VARIANT_BITS]
+            variant = search_state & _VARIANT_MASK
             if explored >= limit or not _take_objective_expansion(
                 self.events, "blocked" if include_unmet else "available"
             ):
@@ -1052,26 +1167,61 @@ class NavigationPlanner:
                 return _SearchResult(None, None, explored, exhausted=True, last=node)
             explored += 1
             last = node
-            if matches(node):
+            map_key = node.map_key
+            if map_key == target_key and matches(node):
                 return _SearchResult(self._route_stateful(parent, search_state), cost, explored)
-            effective = self._capabilities_for_state(capabilities, stateful_flags, tracked_flags)
-            for edge in self.graph.edges_from(
+            edges, split, flights = search_edges(
                 node,
-                effective,
-                live=live if node.map_key == start.map_key else None,
+                effective[variant],
+                live=live if map_key == start_key else None,
                 include_unmet=include_unmet,
-            ):
-                penalty = 10_000 * len(edge.unmet) if include_unmet else 0
-                new_cost = cost + edge.cost + penalty
-                next_flags = self._next_stateful_flags(stateful_flags, edge, tracked_flags)
-                next_state = (edge.destination, next_flags)
-                if new_cost >= distance.get(next_state, 1 << 60):
+            )
+            steps = zip(*successors.of(edges, include_unmet), strict=True)
+            needs = None
+            if flights and cost < all_flown.get(variant, cost + 1):
+                steps = [*steps]
+                steps[split:split] = successors.flights(flights)
+                first = flown.setdefault(variant, (map_key, cost))
+                if first[0] != map_key:
+                    all_flown[variant] = max(first[1], cost)
+                needs = (requirement("fly", effective[variant]),)
+            for edge, number, step in steps:
+                new_cost = cost + step
+                next_state = number << _VARIANT_BITS | variant
+                if edge.kind == "toggle":
+                    flags = self._next_stateful_flags(variant_flags[variant], edge, tracked_flags)
+                    changed = variants.get(flags)
+                    if changed is None:
+                        changed = variants[flags] = len(variant_flags)
+                        variant_flags.append(flags)
+                        effective.append(
+                            self._capabilities_for_state(capabilities, flags, tracked_flags)
+                        )
+                    next_state = number << _VARIANT_BITS | changed
+                known = distance.get(next_state)
+                if known is not None and new_cost >= known:
                     continue
                 distance[next_state] = new_cost
+                if needs is not None and type(edge) is Flight:
+                    edge = self.graph.flight_edge(node, edge, needs)
                 parent[next_state] = search_state, edge
-                score = new_cost + self._heuristic(edge.destination, target)
-                heapq.heappush(heap, (score, new_cost, next(sequence), next_state))
+                order += 1
+                score = new_cost
+                if pinned:
+                    score += self._heuristic(edge.destination, target)
+                heappush(heap, (score, new_cost, order, next_state))
         return _SearchResult(None, None, explored, last=last)
+
+    def _search_edges(self) -> Callable[..., tuple]:
+        """``graph.search_edges``, or the plain ``edges_from`` of a graph which replaces it."""
+        edges_from = self.graph.edges_from
+        if getattr(edges_from, "__func__", None) is NavigationGraph.edges_from:
+            return self.graph.search_edges
+
+        def whole(node, capabilities, **options):
+            return edges_from(node, capabilities, **options), 0, ()
+
+        return whole
 
     def _capabilities_for_state(
         self,
@@ -1079,8 +1229,20 @@ class NavigationPlanner:
         stateful_flags: frozenset[int],
         tracked_flags: frozenset[int],
     ) -> CapabilityState:
+        # One object per flag set and search: the graph recognises it by identity.
+        cached = self._state_capabilities.get(stateful_flags)
+        if cached is not None and cached[0] is capabilities and cached[1] == tracked_flags:
+            return cached[2]
         flags = (capabilities.flags - tracked_flags) | stateful_flags
-        return replace(capabilities, flags=frozenset(flags))
+        effective = (
+            capabilities
+            if flags == capabilities.flags
+            else replace(capabilities, flags=frozenset(flags))
+        )
+        if len(self._state_capabilities) >= 64:
+            self._state_capabilities.clear()
+        self._state_capabilities[stateful_flags] = capabilities, tracked_flags, effective
+        return effective
 
     def _next_stateful_flags(
         self,
@@ -1102,11 +1264,7 @@ class NavigationPlanner:
 
     @staticmethod
     def _route_stateful(
-        parent: dict[
-            tuple[NavigationNode, frozenset[int]],
-            tuple[tuple[NavigationNode, frozenset[int]], NavigationEdge],
-        ],
-        state: tuple[NavigationNode, frozenset[int]],
+        parent: dict[_State, tuple[_State, NavigationEdge]], state: _State
     ) -> tuple[NavigationEdge, ...]:
         edges: list[NavigationEdge] = []
         while state in parent:

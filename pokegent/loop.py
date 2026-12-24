@@ -41,7 +41,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Protocol
 
-from pokegent.actions._exec.executor import Executor
+from pokegent.actions._exec.executor import Executor, drain_battle_log
 from pokegent.actions._exec.models import ActionResult, ActionStatus
 from pokegent.actions._exec.observation import (
     ObservationTooLarge,
@@ -49,6 +49,7 @@ from pokegent.actions._exec.observation import (
     observation_from_frame,
     write_observation,
 )
+from pokegent.actions._exec.registry import runs_itself
 from pokegent.actions.battle.state import BattleEpisode
 from pokegent.actions.field import bike
 from pokegent.actions.field.builder import ENTER_WARP, FieldBuilder
@@ -73,6 +74,7 @@ from pokegent.options.models import (
     StaleDecision,
     check_choice,
     to_system_one_payload,
+    without_leaks,
 )
 from pokegent.options.registry import (
     BuilderRegistry,
@@ -244,6 +246,16 @@ _CANNOT_ACT_KINDS = frozenset(
 )
 
 
+#: Busy waits (two game seconds each) after which the open mode asks the agent. Long enough for a
+#: scene that plays by itself; after a button on such a screen the next look comes sooner.
+HAND_OVER_AFTER, HAND_OVER_AGAIN = 60, 5
+HAND_OVER_FRAMES = 30
+#: no agent to take the buttons, or no readable game
+_STILL_STOPS = frozenset({
+    ErrorCode.E_DECIDER_FAILED, ErrorCode.E_DECIDER_TIMEOUT, ErrorCode.E_SNAPSHOT_INVALID,
+})
+
+
 class EscalationAction(str, Enum):
     CONTINUE = "continue"  # the sink did what it could; re-perceive and go on
     PAUSE = "pause"  # stop the loop in a safe state (the supervisor resumes it)
@@ -348,6 +360,10 @@ class RunnerConfig:
     #: Same (scene, option, fingerprint) attempted this many times inside the window => escalate.
     no_progress_limit: int = 8
     no_progress_window: int = 64
+    #: True (open mode): what the runner cannot solve goes to the agent, with the buttons and a note
+    #: (``trouble``, ``without_progress``), and never ends the run. Only an unreadable game or a
+    #: lost agent still stops it.
+    hand_over: bool = False
     #: option_loop detector (issue #35): distinct option ids allowed across the full
     #: ``loop_window * loop_min_cycles`` verified-decision interval, and min signature
     #: revisits (returns to a previously-visited state) required to call it a closed loop.
@@ -527,6 +543,13 @@ def alternating_hold_records(reason: str | None, since: int, now: int) -> tuple[
 
 
 class Runner:
+    #: open mode: why the last actions counted as no progress, until the next action
+    _without_progress: str | None = None
+    #: open mode: why the runner gave up on the screen the agent now has the buttons of
+    _handed_over: str | None = None
+    #: the same, as it was when the screen on offer was read
+    _perceived_as: str | None = None
+
     def __init__(
         self,
         *,
@@ -628,6 +651,7 @@ class Runner:
         # failures deliberately retain their existing reset policy.
         self._dialog_blocks: deque[dict[str, Any]] = deque(maxlen=20)
         self._attempts: dict[tuple[str, str, str, str], deque[int]] = {}
+        self._views: set[tuple[str, tuple[str, ...]]] = set()  # menu pages seen since progress
         self._postcondition_attempts: dict[tuple[str, str], int] = {}
         self._postcondition_scope: tuple[tuple[str | None, int | None], object] | None = None
         self._unknown_streak = 0
@@ -862,7 +886,16 @@ class Runner:
             self._previous,
             (*self._recent_failed, *self._warp_blocks, *self._dialog_blocks,
              *alternating_hold_records(*self._alternating_hold, self._decision_seq)),
+            **({"hand_over": self._handed_over} if self._handed_over else {}),
+            **({"ask": True} if self._without_progress else {}),
         )
+        self._perceived_as = self._handed_over
+        if perception.frame is not None and "trouble" not in perception.frame.context:
+            self._handed_over = None  # an ordinary screen again
+        if self._without_progress is not None and perception.frame is not None:
+            note = f"{self._without_progress}. Nothing lasting has changed; try something else."
+            perception = replace(perception, frame=perception.frame.model_copy(
+                update={"context": freeze({**perception.frame.context, "without_progress": note})}))
         fact = self._progress.repeat_fact(perception.snapshot, self._objective_ids())
         if fact and perception.frame is not None and perception.frame.scene_id.startswith("field."):
             context = freeze({**perception.frame.context, "repeat_without_progress": fact})
@@ -913,6 +946,9 @@ class Runner:
                 return stop
         try:
             perception = self._perceive()
+            wait = getattr(self.perceiver, "wait_for_picture", None)
+            if callable(wait) and perception.frame is not None and wait(perception.frame):
+                perception = self._perceive()
         except Exception as exc:  # reader/actor failure: fail closed, no input
             self.counters.invalid_snapshots += 1
             self._emit(
@@ -953,6 +989,7 @@ class Runner:
             iteration=self.counters.iterations,
             map_key=map_key,
         )
+        self._note_new_view(perception.frame, progressed, observed_at)
         # The objective refresh above may have adopted a new id/revision. Retire loop evidence
         # from the previous objective BEFORE the loop check so a genuine new objective is never
         # stopped by old recurrences; the monitor still resets on durable progress as before.
@@ -1034,7 +1071,8 @@ class Runner:
             return RunStatus.SAFE_PAUSE
         if kind is PerceptionKind.BUSY:
             return self._handle_busy(perception)
-        self._busy_streak = 0
+        if self._handed_over is None and not (self.config.hand_over and perception.scene.busy):
+            self._busy_streak = 0
         if kind is PerceptionKind.UNKNOWN:
             return self._handle_unknown(perception)
         self._unknown_streak = 0
@@ -1408,7 +1446,8 @@ class Runner:
             self._busy_streak = 0
             return None
         self._busy_streak += 1
-        if self._busy_streak >= self.config.busy_stuck_limit:
+        limit = HAND_OVER_AFTER if self.config.hand_over else self.config.busy_stuck_limit
+        if self._busy_streak >= limit:
             self.counters.stuck += 1
             self._emit(
                 EventType.PROGRESS_STUCK,
@@ -1420,7 +1459,7 @@ class Runner:
                     **self._objective_ids(),
                 },
             )
-            self._busy_streak = 0
+            self._busy_streak = max(0, limit - HAND_OVER_AGAIN)
             return self._stop_stuck(
                 EscalationKind.BUSY_STUCK,
                 perception.scene.scene_id,
@@ -1502,6 +1541,8 @@ class Runner:
                 self._progress.reset_window(now=self.clock(), iteration=self.counters.iterations,
                                             clear_loop=True)
             return self._handle_ready(perception)
+        if self._keys_offered(perception):
+            return self._handle_ready(perception)
         return self._escalate(
             EscalationKind.UNKNOWN_SCENE,
             perception.scene.scene_id,
@@ -1510,6 +1551,10 @@ class Runner:
         )
 
     def _handle_unsupported(self, perception: Perception) -> RunStatus | None:
+        if self._keys_offered(perception):
+            return self._handle_ready(perception)
+        if self.config.hand_over and perception.scene.busy:
+            return self._handle_busy(perception)  # let it play out, then the agent gets the keys
         no_builder = perception.kind is PerceptionKind.NO_BUILDER
         self.coverage.unsupported(perception.scene.scene_id)
         self.counters.unsupported_scenes += 1
@@ -1529,7 +1574,20 @@ class Runner:
             self._diagnostics(perception),
         )
 
+    def _keys_offered(self, perception: Perception) -> bool:
+        """Nothing typed can be chosen, but the open mode offers the buttons (actions/keys.py)."""
+        frame = perception.frame
+        return (
+            getattr(self.perceiver, "keys", None) is not None
+            and frame is not None
+            and any(option.executor_ref == "keys.tap" for option in frame.options)
+        )
+
     def _handle_escalate_scene(self, perception: Perception) -> RunStatus | None:
+        if self._keys_offered(perception):
+            return self._handle_ready(perception)
+        if self.config.hand_over and perception.scene.busy:
+            return self._handle_busy(perception)
         self.coverage.recognized(perception.scene.scene_id)
         self.counters.unknown_scenes += 1
         self._emit(
@@ -1555,6 +1613,8 @@ class Runner:
             self.executor.settle(self.config.settle_frames)
             return None
         self._no_options_streak = 0
+        if self._keys_offered(perception):
+            return self._handle_ready(perception)
         reasons = bounded_pause_reasons(frame)
         blocked_route = frame.context.get("blocked_route")
         details = {
@@ -1703,6 +1763,9 @@ class Runner:
         assert frame is not None
         self._last_frame = frame
         self.history.observe(frame, self._goal_key(frame))
+        note_text = getattr(self.decider, "note_text", None)
+        if callable(note_text):  # what the game said after the last result was recorded
+            note_text(drain_battle_log(self.perceiver))
         update_briefing = getattr(self.decider, "update_briefing", None)
         if callable(update_briefing):
             update_briefing(
@@ -1719,12 +1782,10 @@ class Runner:
         # Pure waits and animation settles are observations, not agent choices.  They may run
         # without a decider; every action-bearing option still belongs to the decider.
         forced = frame.forced_option()
-        if forced is not None and not perception.scene.is_unknown:
-            spec = self.executor.executors.get(forced.executor_ref)
-            pure_wait = (
-                spec is not None and (spec.kind.value == "deterministic" or spec.autoplay_safe)
-            ) or forced.facts.get("inputs") == 0
-            if pure_wait:
+        # A step that keeps failing here is the agent's to judge, even when it is the only one.
+        if (forced is not None and not perception.scene.is_unknown
+                and self._without_progress is None):
+            if runs_itself(self.executor.executors, forced):
                 return self._act(
                     frame,
                     forced.id,
@@ -1895,6 +1956,8 @@ class Runner:
 
     def _decide(self, frame: DecisionFrame) -> tuple[DecisionFrame, str] | RunStatus | None:
         """The frame paired with its validated option, ``None``, or a terminal status."""
+        if self.config.hand_over:
+            frame = without_leaks(frame)
         try:
             to_system_one_payload(frame)  # fail closed: a leaky builder never reaches a provider
         except PayloadLeakError as exc:
@@ -2261,10 +2324,10 @@ class Runner:
 
         take = getattr(self.decider, "take_direct_request", None)
         request = take() if callable(take) else None
-        if request is None or getattr(self.decider, "free_actions", False) is not True:
+        if request is None or result.provider_id not in {"agent", "external"}:
             return frame
         parsed = direct.parse_option_id(result.option_id)
-        if parsed is None or result.provider_id not in {"agent", "external"}:
+        if parsed is None or getattr(self.decider, "free_actions", False) is not True:
             return frame
         offered = result.option_id in frame.all_chooseable_ids()
         self._emit(
@@ -2816,6 +2879,9 @@ class Runner:
         elif result.status is ActionStatus.APPLIED:
             self._postcondition_attempts.pop((frame.scene_id, option_id), None)
 
+        self._without_progress = None  # the agent has seen the note and acted on it
+        if self._busy_streak:
+            self._handed_over = None  # let the button work before asking again
         if result.progressed is True:
             self._attempts.clear()
             # Executor-proven durable progress retires the permanent rejection evidence too:
@@ -3049,6 +3115,18 @@ class Runner:
                 details=base,
             )
 
+    def _note_new_view(self, frame: DecisionFrame | None, progressed: bool, now: float) -> None:
+        """Open mode: reading through menus is no standstill as long as every page is a new one."""
+        if progressed:
+            self._views.clear()
+        if not self.config.hand_over or frame is None or frame.scene_id.startswith("field."):
+            return
+        view = frame.state_fingerprint, tuple(frame.context.get("screen_text") or ())
+        if view not in self._views:
+            self._views.add(view)
+            self._attempts.clear()
+            self._progress.reset_window(now=now, iteration=self.counters.iterations)
+
     # -- escalation -------------------------------------------------------------------------------
 
     def _escalate(
@@ -3067,6 +3145,24 @@ class Runner:
             review_status = self._dispatch_reviews()
             if review_status is not None:
                 return review_status
+        if self.config.hand_over and code is ErrorCode.E_NO_PROGRESS:
+            self._without_progress = str(details.get("reason") or details.get("option_id") or kind)
+            self._stop_reason_override, self._verdict = None, "other"
+            for evidence in (self._attempts, self._postcondition_attempts,
+                             self._rejected_choice_attempts, self._warp_battle_interrupts):
+                evidence.clear()
+            self._progress.reset_window(now=self.clock(), iteration=self.counters.iterations,
+                                        clear_loop=True)
+            return None
+        if self.config.hand_over and code not in _STILL_STOPS:
+            self._handed_over = f"The runner could not go on here: {kind.value}"
+            self._stop_reason_override, self._verdict = None, "other"
+            self._emit(EventType.RUNTIME_DEGRADED, scene_id=scene_id, outcome="handed_over",
+                       details={"kind": kind.value, "error_code": code.value if code else None})
+            settle = getattr(self.perceiver, "settle", None)
+            if callable(settle):
+                settle(HAND_OVER_FRAMES)  # nothing can change while no time passes
+            return None
         self.counters.escalations += 1
         self.coverage.escalated(scene_id or "scene.unknown")
         # Every escalation the sink answers names its typed recovery reason (issue #133): a
@@ -3230,7 +3326,13 @@ class Runner:
                 (),
                 confirm=False,
                 snapshot=self._last_snapshot,
+                **({"hand_over": self._perceived_as} if self._perceived_as else {}),
             ).frame
+            if rebuilt is not None and self.config.hand_over:
+                kept = {key: frame.context[key] for key in ("party", "without_progress")
+                        if key in frame.context}
+                rebuilt = without_leaks(rebuilt.model_copy(
+                    update={"context": freeze({**rebuilt.context, **kept})}))
             if rebuilt is not None:
                 self.history.observe(rebuilt, self._goal_key(rebuilt))
                 self._pending_objective_key = objective_key

@@ -55,20 +55,36 @@ def classify(snapshot: StateSnapshot, ui: UiEvidence) -> Verdict | None:
         # cursor is ready, so a state-2 snapshot reaching this classifier has no preceding mutation
         # owned by the current action and remains the defensive error case.
         storage = snapshot.storage
+        main = task_named(ui, S.PC_STORAGE_TASK)
+        menu = ui.menu.menu
+        running = ui.tasks.active if main is None else ()
+        owner = next((hex(task.func.ptr & ~1) for task in running), None)
+        if owner in S.PC_STORAGE_MOVES:
+            return v(0.9, True, phase="storage_other", menu="pc_storage", task=owner)
+        if owner and menu is not None and menu.window_in_use and menu.consistent:
+            return v(0.95, False, phase="storage_menu", menu="pc_storage", task=owner)
+        state = storage and int(storage.ui_state)
+        if owner == S.PC_STORAGE_WALLPAPER or (  # it is being drawn
+            owner == S.PC_STORAGE_RELEASE and state in (2, 3)  # the Pokemon shrinks and is gone
+        ):
+            return v(0.9, True, phase="storage_other", menu="pc_storage", task=owner)
+        if owner == S.PC_STORAGE_RELEASE:  # one message after the other
+            return v(0.9, phase="storage_other", menu="pc_storage", task=owner, state=state)
         if storage is not None and int(storage.ui_state) == 2:
             return v(0.98, False, phase="storage_error", menu="pc_storage")
         # Storage-local error messages are ordinary message-box waits. Let the dialog family
         # claim them so the refused operation becomes a bounded decider frame.
         if ui.text.printers and ui.text.field_message_task:
             return None
-        main = task_named(ui, S.PC_STORAGE_TASK)
         if main is not None:
             return v(0.95, False, phase="storage", menu="pc_storage")
         # another phase of the storage system (confirm, screen change, fade): the screen is the
         # same,
         # one B is still the way out (at the confirm it means NO = leave), but it is not provable
         # that the box is taking input, so the claim is weaker and the option the same B
-        return v(0.8, False, phase="storage_other", menu="pc_storage")
+        return v(0.8, False, phase="storage_other", menu="pc_storage", task=owner)
+    if cb == S.ITEM_PC_OPENS:
+        return v(0.85, True, phase="item_pc_transition", menu="player_pc_items")
     if cb == S.ITEM_PC_CALLBACK:
         if task_named(ui, S.ITEM_PC_TASK) is not None:
             # player_pc.c ItemPc_MainCB owns the item-storage list; one B backs out to the

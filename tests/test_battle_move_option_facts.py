@@ -34,7 +34,7 @@ def _options(pps=(10, 10, 10, 10), facts=FACTS):
         choiced_move=0,
         battler=0,
     )
-    block = NS(battler_at=lambda b: me, player=me, battlers=[me], lookups=NS(items={}))
+    block = NS(battler_at=lambda b: me, player=me, battlers=[me], lookups=NS(items={}, moves={}))
     view = NS(block=block, player=NS(battler=0), tables=None)
     out = BattleBuilder(facts=Provider())._move_options(view, verb="USE_MOVE", prefix="Use")
     return {o.id: o for o in out}

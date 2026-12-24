@@ -232,9 +232,10 @@ def tm_options(snapshot: Any, tables: Any) -> list[Option]:
                         else f":forget:{forget_move}"
                     )
                     outcome = (
-                        f"learns {new.name.title()} in an empty move slot"
+                        f"learns {tables.move_text(move_id)} in an empty move slot"
                         if replacement is None
-                        else f"learns {new.name.title()} and forgets {replacement['move_name']}"
+                        else f"learns {tables.move_text(move_id)} and forgets "
+                        + tables.move_text(forget_move)
                     )
                     facts = {
                         "tm_item": entry.item_id,

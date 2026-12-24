@@ -11,10 +11,8 @@ boundary stops the macro, the attempt ledger records typed failures.
 reachable shore
   edge, turn to face the water (a blocked-side turn tap), re-check the start rule on the fresh
   state, press A.
-  The macro ends when the game's question is on the screen (``took_over``); the dialog family
-  answers it
-  and the Surf animation runs in the scenes of the dialog family. The macro never presses YES
-  itself.
+  Whoever chooses to surf has answered "Would you like to SURF?" already, so the macro says YES,
+  as it does for a tree, and ends when the avatar is on the water.
 * ``field.dismount`` (args: the smallest landing tile of the group): the plan swims (every step
 is a water
   step the game allows) and ends with the step onto land that ends the Surf; arrival is read back.
@@ -31,6 +29,8 @@ from pokegent.actions.field import targets as T
 from pokegent.actions.field.attempts import AttemptLedger
 from pokegent.actions.field.surf import options as O
 from pokegent.actions.field.surf import targets as ST
+from pokegent.actions.field.surf.verify import surfing_on_water
+from pokegent.actions.menu.dialog import evidence as D
 from pokegent.games.gen3.firered.maps.map_schema import MapState
 from pokegent.games.gen3.firered.maps.map_surf import start_surf
 
@@ -84,7 +84,8 @@ class SurfMacros(M.FieldMacros):
                 ExecutionKind.INTENT,
                 self.start_surf,
                 args={"x": coord, "y": coord},
-                allowed_scenes=allowed,
+                allowed_scenes=allowed | {
+                    D.PRINTING, D.ADVANCE, D.END, D.YES_NO, "field.scripted_movement"},
                 **budget,
             ),  # fmt: skip
             ExecutorSpec(
@@ -99,11 +100,18 @@ class SurfMacros(M.FieldMacros):
 
     def start_surf(self, ctx: StepContext):
         x, y = ctx.args["x"], ctx.args["y"]
-        return self._run(ctx, lambda st, nav: resolve_start(st, nav, x, y), press_a=True)
+        return self._run(ctx, lambda st, nav: resolve_start(st, nav, x, y), press_a=True,
+                         complete_obstacle=True)
 
     def dismount(self, ctx: StepContext):
         x, y = ctx.args["x"], ctx.args["y"]
         return self._run(ctx, lambda st, nav: resolve_landing(st, nav, x, y))
+
+    @staticmethod
+    def _obstacle_complete(obs, target: T.Target) -> bool:
+        if target.kind != "surf":
+            return M.FieldMacros._obstacle_complete(obs, target)
+        return obs.scene.scene_id == E.FREE and surfing_on_water(obs.snapshot.map)
 
     @staticmethod
     def _interaction_still_valid(

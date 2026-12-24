@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import hashlib
 import os
+import stat
 from collections.abc import Iterator, Mapping
 from enum import Enum
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TextIO
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -292,16 +293,67 @@ def parse_profiles(document: Mapping[str, object]) -> ProfileSet:
     return ProfileSet(profiles)
 
 
+#: Successfully loaded profile files by stat identity, so a changed file is read again. The
+#: returned ProfileSet is shared between callers, which must treat it as read-only.
+_PROFILE_CACHE: dict[tuple[str, int, int, int, int, int], ProfileSet] = {}
+_PROFILE_CACHE_MAX_ENTRIES = 8
+_FAST_YAML_LOADER = getattr(yaml, "CSafeLoader", None)
+
+
+def _file_identity(path: Path) -> tuple[str, int, int, int, int, int] | None:
+    """Stat identity of a regular file, or ``None`` (never cached) when it has none."""
+    try:
+        resolved = path.resolve()
+        info = resolved.stat()
+    except (OSError, RuntimeError):
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    return (
+        str(resolved),
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
+
+
+def _read_yaml(handle: TextIO) -> object:
+    """``yaml.safe_load``, using libyaml when it can.
+
+    Anything libyaml rejects is parsed again by the Python loader, which decides the outcome
+    and words the error.
+    """
+    if _FAST_YAML_LOADER is not None and handle.seekable():
+        try:
+            return yaml.load(handle, Loader=_FAST_YAML_LOADER)
+        except yaml.YAMLError:
+            handle.seek(0)
+    return yaml.safe_load(handle)
+
+
 def load_profiles(path: str | os.PathLike[str] | None = None) -> ProfileSet:
     profile_path = Path(path) if path is not None else default_profiles_path()
+    identity = _file_identity(profile_path)
+    if identity is not None:
+        cached = _PROFILE_CACHE.get(identity)
+        if cached is not None:
+            return cached
     try:
         with open(profile_path, encoding="utf-8") as handle:
-            document = yaml.safe_load(handle)
+            document = _read_yaml(handle)
     except (OSError, yaml.YAMLError) as exc:
         raise ProfileError(f"cannot load ROM profiles from {profile_path}: {exc}") from exc
     if not isinstance(document, dict):
         raise ProfileError(f"{profile_path}: expected a mapping at the top level")
-    return parse_profiles(document)
+    profiles = parse_profiles(document)
+    # Do not remember a result for a file which changed while it was being read.
+    if identity is not None and _file_identity(profile_path) == identity:
+        while len(_PROFILE_CACHE) >= _PROFILE_CACHE_MAX_ENTRIES:
+            _PROFILE_CACHE.pop(next(iter(_PROFILE_CACHE)), None)
+        _PROFILE_CACHE[identity] = profiles
+    return profiles
 
 
 # -- identification --------------------------------------------------------------------

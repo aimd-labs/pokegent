@@ -38,7 +38,7 @@ from pokegent.options.render import register_fact_renderer, render_facts
 
 START_SURF = "field.start_surf"
 DISMOUNT = "field.dismount"
-PC_PROMPT = "field.interaction_started"
+PC_SURFING = "field.surfing"
 PC_DISMOUNTED = "field.dismounted"
 VERB_START = "START_SURF"
 VERB_DISMOUNT = "DISMOUNT_SURF"
@@ -253,9 +253,9 @@ def _start_options(
                 executor_ref=START_SURF,
                 executor_args={"x": body.canon[0], "y": body.canon[1]},
                 risk=Risk.NORMAL,
-                postcondition_ref=PC_PROMPT,
+                postcondition_ref=PC_SURFING,
                 verb=VERB_START,
-                expected_postcondition="the game asks 'Would you like to SURF?' (the dialog family answers it)",  # noqa: E501
+                expected_postcondition="you are on the water",
             )
         )
     return options

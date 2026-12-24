@@ -35,6 +35,7 @@ MENU_OPTIONAL_SYMBOLS = (
     "gPartyMenu",
     "gBagMenuState",
     "sMonSummaryScreen",
+    "sMoveSelectionCursorPos",
     "gQuestLogState",
     "sPartyMenuInternal",
 )
@@ -336,6 +337,8 @@ CALLBACK2_KINDS: dict[str, str] = {
     "CB2_BuyMenu": "shop",
     "CB2_PokeStorage": "pc_storage",
     "CB2_PokedexScreen": "pokedex",
+    "CB2_TrainerCard": "trainer_card",
+    "CB2_OptionMenu": "options",
     "CB2_EasyChatScreen": "easy_chat",
     "CB2_EvolutionSceneUpdate": "evolution",
     NAMING_CALLBACKS[0]: "naming",

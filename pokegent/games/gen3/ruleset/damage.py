@@ -29,14 +29,15 @@ NOT modeled (the range is widened or marked, see the runtime contracts):
 Focus Band / Endure survival,
 Substitute absorbing the hit, Protect / Detect, Counter / Mirror Coat / Bide (damage depends on
 the damage taken), Beat Up, Low Kick (weight), Present, Magnitude, Rollout / Fury Cutter chains,
-Pursuit / Revenge conditions, two-turn move invulnerability of the user, Future Sight, Spit Up,
+Revenge conditions, two-turn move invulnerability of the user, Future Sight, Spit Up,
 double battle redirection, Gen-3 weather damage and abilities that act at turn end.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import product
+from itertools import accumulate, product
 
 from pokegent.games.gen3 import mechanics_constants as K
 from pokegent.games.gen3 import mechanics_ids as I
@@ -96,7 +97,7 @@ _HIGH_CRIT = {
 _RECOIL_25 = {I.EFFECT_RECOIL}  # src/battle_script_commands.c MOVE_EFFECT_RECOIL_25 = gHpDealt / 4
 _RECOIL_33 = {I.EFFECT_DOUBLE_EDGE}  # MOVE_EFFECT_RECOIL_33 = gHpDealt / 3
 #: hit ground-contact immunity exemptions for semi-invulnerable targets
-_HITS_ON_AIR = {I.EFFECT_GUST, I.EFFECT_TWISTER, I.EFFECT_SKY_UPPERCUT}
+_HITS_ON_AIR = {I.EFFECT_GUST, I.EFFECT_TWISTER, I.EFFECT_SKY_UPPERCUT, I.EFFECT_THUNDER}
 _HITS_UNDERGROUND = {I.EFFECT_EARTHQUAKE, I.EFFECT_MAGNITUDE}
 
 #: src/pokemon.c sHoldEffectToType
@@ -143,7 +144,7 @@ class DamageEstimate:
     defender_max_hp: tuple[int, int] | None
     ohko_possible: bool  # max_damage >= the smallest plausible current HP
     ko_certain: bool  # min_damage >= the largest plausible current HP
-    ko_probability: tuple[float, float]  # P(one landed non-crit use KOs), lo..hi
+    ko_probability: float | None  # P(one landed use KOs), critical hits included; None: unknown
     hits_to_ko: tuple[int, int | None] | None  # (fewest, most; None = no guarantee) landed uses
     accuracy: tuple[int, int]  # percent with stat stages and modifiers
     always_hits: bool
@@ -717,6 +718,8 @@ def _dynamic(
     elif eff == I.EFFECT_SMELLINGSALT:
         if dfn.status == K.STATUS_PARALYSIS and K.V_SUBSTITUTE not in dfn.volatile:
             d.mult_min = d.mult_max = 2
+    elif eff == I.EFFECT_PURSUIT and K.V_SWITCHING_OUT in dfn.volatile:
+        d.mult_min = d.mult_max = 2
     elif eff == I.EFFECT_REVENGE:
         d.mult_min, d.mult_max = 1, 2
         d.uncertain.append("revenge_needs_damage_taken_this_turn")
@@ -782,8 +785,6 @@ class _Rec:
     hi: int  # non-crit, max plan, highest roll
     clo: int
     chi: int
-    rolls_min: list[list[int]]
-    rolls_max: list[list[int]]
     effectiveness: float
     no_effect: bool
     reason: str | None
@@ -886,9 +887,7 @@ def _evaluate(
         return out
 
     if no_effect:
-        zero = [[0] * len(ROLLS) for _ in dyn.powers_min]
-        zero_max = [[0] * len(ROLLS) for _ in dyn.powers_max]
-        return _Rec(key, 0, 0, 0, 0, zero, zero_max, eff, True, reason)
+        return _Rec(key, 0, 0, 0, 0, eff, True, reason)
     rolls_min = total(dyn.powers_min, dyn.mult_min, False)
     rolls_max = total(dyn.powers_max, dyn.mult_max, False)
     crolls_min = total(dyn.powers_min, dyn.mult_min, True)
@@ -899,27 +898,151 @@ def _evaluate(
         hi=sum(r[-1] for r in rolls_max),
         clo=sum(r[0] for r in crolls_min),
         chi=sum(r[-1] for r in crolls_max),
-        rolls_min=rolls_min,
-        rolls_max=rolls_max,
         effectiveness=eff,
         no_effect=False,
         reason=None,
     )
 
 
-def _ko_probability(roll_lists: list[list[int]], hp: int) -> float:
-    """P(sum of independent uniform rolls >= hp). Each list has 16 equiprobable values."""
-    if hp <= 0:
-        return 1.0
-    dist: dict[int, float] = {0: 1.0}
-    for rolls in roll_lists:
-        nxt: dict[int, float] = {}
-        weight = 1.0 / len(rolls)
-        for total_so_far, p in dist.items():
-            for r in rolls:
-                nxt[total_so_far + r] = nxt.get(total_so_far + r, 0.0) + p * weight
-        dist = nxt
-    return float(sum(p for total_, p in dist.items() if total_ >= hp))
+# ================================================================================================
+# The chance to knock out: one number, averaged over what the player cannot see
+# ================================================================================================
+
+_Weighted = list[tuple[float, int]]  # (weight, value); the weights sum to 1
+#: 4 of 25 natures lower a stat, 4 raise it (src/pokemon.c gNatureStatTable)
+_NATURES = ((4, 90), (17, 100), (4, 110))
+_STAT_SAMPLES = 8
+#: moves whose power or number of hits is drawn when they are used (src/battle_script_commands.c)
+_MAGNITUDES = ((5, 10), (10, 30), (20, 50), (30, 70), (20, 90), (10, 110), (5, 150))
+_HIT_COUNTS = ((3, 2), (3, 3), (1, 4), (1, 5))
+
+
+def _stat_samples(base: int, level: int) -> _Weighted:
+    """An unseen stat (any IV, any nature) as equally likely values from low to high."""
+    values = sorted(
+        ((((2 * base + iv) * level) // 100 + 5) * nature // 100, weight)
+        for iv in range(32) for weight, nature in _NATURES
+    )
+    running = list(accumulate(weight for _, weight in values))
+    picks = ((2 * n + 1) * running[-1] / (2 * _STAT_SAMPLES) for n in range(_STAT_SAMPLES))
+    return [(1 / _STAT_SAMPLES, next(value for (value, _), upto in zip(values, running, strict=True)
+                                     if upto >= pick)) for pick in picks]
+
+
+def _hp_chances(R: _Resolved) -> dict[int, float]:
+    """Current HP -> probability. A foe shows its bar only: any HP IV, any HP on that pixel."""
+    if R.hp is None or R.max_hp is None:
+        return {}
+    if R.hp[0] == R.hp[1] or R.species is None or R.level is None:
+        return {R.hp[0]: 1.0}
+    pixels = round((R.view.hp_pct or 0) * 48 / 100)
+    out: dict[int, float] = {}
+    for iv in range(32):
+        most = ((2 * R.species.base_hp + iv) * R.level) // 100 + R.level + 10
+        low = most if pixels >= 48 else max(1, -(-pixels * most // 48))
+        high = most if pixels >= 48 else max(low, -(-(pixels + 1) * most // 48) - 1)
+        for hp in range(low, high + 1):
+            out[hp] = out.get(hp, 0.0) + 1 / 32 / (high - low + 1)
+    return out
+
+
+def _beats(damage: Mapping[int, float], hp: Mapping[int, float]) -> float:
+    """P(damage >= HP) of two independent values."""
+    return sum(p * q for done, p in damage.items() for left, q in hp.items() if done >= left)
+
+
+def _hits_total(hits: Sequence[Mapping[int, float]], enough: int) -> dict[int, float]:
+    """The sum of independent hits; everything from ``enough`` on counts as ``enough``."""
+    total = {0: 1.0}
+    for hit in hits:
+        after: dict[int, float] = {}
+        for so_far, p in total.items():
+            for damage, q in hit.items():
+                key = min(so_far + damage, enough)
+                after[key] = after.get(key, 0.0) + p * q
+        total = after
+    return total
+
+
+def _even(values: Iterable[int]) -> list[tuple[float, int]]:
+    values = list(values)
+    return [(1 / len(values), value) for value in values]
+
+
+def _plans(m: MoveData, dyn: _Dyn) -> list[tuple[float, tuple[int, ...], int]]:
+    """(weight, power of each hit, multiplier): what one use of the move can turn out to be."""
+    if m.effect == I.EFFECT_MULTI_HIT:
+        return [(w / 8, (m.power,) * hits, dyn.mult_min) for w, hits in _HIT_COUNTS]
+    if m.effect == I.EFFECT_MAGNITUDE:
+        return [(w / 100, (power,), dyn.mult_min) for w, power in _MAGNITUDES]
+    low, high = (dyn.powers_min, dyn.mult_min), (dyn.powers_max, dyn.mult_max)
+    if low == high or m.effect in (I.EFFECT_ROLLOUT, I.EFFECT_FURY_CUTTER, I.EFFECT_REVENGE):
+        return [(1.0, *low)]  # the chains start at their lowest power
+    if m.effect == I.EFFECT_TRIPLE_KICK:
+        return [(1.0, *high)]
+    return [(0.5, *low), (0.5, *high)]
+
+
+def _item_chances(R: _Resolved, kind: str) -> list[tuple[float, tuple[int, int, int]]]:
+    """src/pokemon.c SetWildMonHeldItem: 50% common, 5% rare; other unseen items are unlikely."""
+    if not R.item_unknown or kind != K.KIND_WILD or R.species is None:
+        return [(1.0, R.items[0])]
+    common, rare = R.species.item_common, R.species.item_rare
+    drawn = ((1.0, common),) if common == rare else ((0.45, 0), (0.5, common), (0.05, rare))
+    return [(sum(p for p, item_id in drawn if item_id == item[0]), item) for item in R.items]
+
+
+def _ko_probability(
+    m: MoveData, dyn: _Dyn, A: _Resolved, D: _Resolved, base: _Ctx, kind: str,
+    badge_opts: Sequence[tuple[bool, bool, bool, bool]], weather_opts: Sequence[str], chart,
+) -> float | None:
+    """P(one landed use knocks out) over the 16 rolls, critical hits and every unseen value."""
+    hp = _hp_chances(D)
+    if not hp:
+        return None
+    enough = max(hp)
+    attack, defense = ("atk", "def") if K.is_physical_type(dyn.mtype) else ("spa", "spd")
+
+    def samples(R: _Resolved, stat: str) -> _Weighted:
+        if R.view.stats is not None or R.species is None or R.level is None:
+            return [(1.0, R.stats[stat][0])]
+        return _stat_samples(getattr(R.species, f"base_{stat}"), R.level)
+
+    total = 0.0
+    for (wi, a_item), (wj, d_item), (wa, a_ab), (wd, d_ab), (wb, badges), (ww, weather) in product(
+        _item_chances(A, kind), _item_chances(D, kind), _even(A.abilities), _even(D.abilities),
+        _even(badge_opts), _even(weather_opts),
+    ):
+        weight = wi * wj * wa * wd * wb * ww
+        if not weight:
+            continue
+        crit = _crit_chance(m, A, a_item[1], d_ab)
+        att = _mon_from(A, stat_pick=0, ability=a_ab, item=a_item, hp_pick=0,
+                        is_player=A.view.is_player_side)
+        dfn = _mon_from(D, stat_pick=0, ability=d_ab, item=d_item, hp_pick=0,
+                        is_player=D.view.is_player_side)
+        atk, def_, spa, spd = badges
+        ctx = replace(
+            base, weather=weather, badge_atk=atk and att.is_player, badge_spa=spa and att.is_player,
+            badge_def=def_ and dfn.is_player, badge_spd=spd and dfn.is_player,
+            solar_beam_halved=_solar_beam_halved(m, weather))
+        if _evaluate(att, dfn, m, dyn, ctx, chart, {}).no_effect:
+            continue
+        for (wx, a_stat), (wy, d_stat), (wp, powers, mult) in product(
+            samples(A, attack), samples(D, defense), _plans(m, dyn)
+        ):
+            a = replace(att, **{attack: a_stat})
+            d = replace(dfn, **{"def_" if defense == "def" else "spd": d_stat})
+            hits = []
+            for power in powers:
+                hit: dict[int, float] = {}
+                for critical, chance in ((False, 1 - crit), (True, crit)):
+                    now = replace(ctx, power=power, dmg_multiplier=mult, crit=critical)
+                    for damage in damage_rolls(a, d, now, chart.apply) if chance else ():
+                        hit[damage] = hit.get(damage, 0.0) + chance / len(ROLLS)
+                hits.append(hit)
+            total += weight * wx * wy * wp * _beats(_hits_total(hits, enough), hp)
+    return min(1.0, total)
 
 
 # ================================================================================================
@@ -954,6 +1077,8 @@ def _accuracy_range(
     if exempt and targets_foe:
         notes.append("target_semi_invulnerable")
         return (0, 0), False, notes
+    if K.V_SUBSTITUTE in dv.volatile and targets_foe and m.power:
+        notes.append("hits_the_substitute")
     if m.accuracy == 0 or m.effect in (I.EFFECT_ALWAYS_HIT, I.EFFECT_VITAL_THROW):
         return (100, 100), True, notes
     if K.V_ALWAYS_HITS in dv.volatile:
@@ -1000,24 +1125,26 @@ def _crit_range(m: MoveData, A: _Resolved, D: _Resolved, dyn: _Dyn) -> tuple[flo
     """src/battle_script_commands.c Cmd_critcalc (Gen-3: x2, chance 1/16, 1/8, 1/4, 1/3, 1/2)."""
     if dyn.model != "formula":
         return (0.0, 0.0)
-    lo, hi = 1.0, 0.0
-    for item, d_ab in product(A.items, D.abilities):
-        eff = item[1]
-        stage = (
-            2 * (K.V_FOCUS_ENERGY in A.view.volatile)
-            + (m.effect in _HIGH_CRIT)
-            + (eff == I.HOLD_EFFECT_SCOPE_LENS)
-            + 2 * (eff == I.HOLD_EFFECT_LUCKY_PUNCH and A.view.species == I.SPECIES_CHANSEY)
-            + 2 * (eff == I.HOLD_EFFECT_STICK and A.view.species == I.SPECIES_FARFETCHD)
-        )
-        stage = min(stage, len(K.CRIT_CHANCE_DENOMINATORS) - 1)
-        p = (
-            0.0
-            if d_ab in (I.ABILITY_BATTLE_ARMOR, I.ABILITY_SHELL_ARMOR)
-            else 1 / (K.CRIT_CHANCE_DENOMINATORS[stage])
-        )
-        lo, hi = min(lo, p), max(hi, p)
-    return (lo, hi)
+    chances = [_crit_chance(m, A, item[1], d_ab) for item in A.items for d_ab in D.abilities]
+    return min(chances), max(chances)
+
+
+def _crit_chance(m: MoveData, A: _Resolved, hold_effect: int, defender_ability: int) -> float:
+    if defender_ability in (I.ABILITY_BATTLE_ARMOR, I.ABILITY_SHELL_ARMOR):
+        return 0.0
+    stage = (
+        2 * (K.V_FOCUS_ENERGY in A.view.volatile)
+        + (m.effect in _HIGH_CRIT)
+        + (hold_effect == I.HOLD_EFFECT_SCOPE_LENS)
+        + 2 * (hold_effect == I.HOLD_EFFECT_LUCKY_PUNCH and A.view.species == I.SPECIES_CHANSEY)
+        + 2 * (hold_effect == I.HOLD_EFFECT_STICK and A.view.species == I.SPECIES_FARFETCHD)
+    )
+    return 1 / K.CRIT_CHANCE_DENOMINATORS[min(stage, len(K.CRIT_CHANCE_DENOMINATORS) - 1)]
+
+
+def _solar_beam_halved(m: MoveData, weather: str) -> bool:
+    return m.effect == I.EFFECT_SOLAR_BEAM and weather in (
+        K.WEATHER_RAIN, K.WEATHER_SANDSTORM, K.WEATHER_HAIL)
 
 
 def _speed_range(
@@ -1110,7 +1237,7 @@ def _status_blocker(
     side = f.side_of(D.view)
     if (major or status == "confusion") and side.has(K.SIDE_SAFEGUARD):
         return "Safeguard on the target side"
-    if not secondary and K.V_SUBSTITUTE in D.view.volatile:
+    if K.V_SUBSTITUTE in D.view.volatile:
         return "target has a Substitute"
     blockers = _STATUS_ABILITY_BLOCK.get(status, ())
     if secondary and I.ABILITY_SHIELD_DUST in D.abilities:
@@ -1150,7 +1277,7 @@ def _unknown_estimate(
         defender_max_hp=None,
         ohko_possible=False,
         ko_certain=False,
-        ko_probability=(0.0, 1.0),
+        ko_probability=None,
         hits_to_ko=None,
         accuracy=(0, 100),
         always_hits=False,
@@ -1233,6 +1360,8 @@ def estimate_damage(
         notes.append("charge_turn")
     if m.effect == I.EFFECT_RECHARGE:
         notes.append("must_recharge")
+    if m.effect == I.EFFECT_PURSUIT:
+        notes.append("doubled_on_switch_out")
     if m.effect == I.EFFECT_RAMPAGE:
         notes.append("locked_for_2_to_3_turns")
     hits = (len(dyn.powers_min) or 1, len(dyn.powers_max) or 1)
@@ -1259,6 +1388,10 @@ def estimate_damage(
         hits=hits,
         notes=tuple(notes),
     )
+
+    reason = _fails_now(m, attacker, defender)
+    if reason:
+        return _finish_none(common, D, 1.0, True, reason, unc)
 
     # -- models that bypass the formula
     if dyn.model == "none":
@@ -1289,6 +1422,15 @@ def estimate_damage(
 # ------------------------------------------------------------------------------------------------
 # helpers of the estimator
 # ------------------------------------------------------------------------------------------------
+
+
+def _fails_now(m: MoveData, attacker: BattlerView, defender: BattlerView) -> str | None:
+    """Moves that need somebody asleep (the BattleScript_Effect* entry checks)."""
+    if m.effect == I.EFFECT_DREAM_EATER and defender.status != K.STATUS_SLEEP:
+        return "works only on a sleeping target"
+    if m.effect in (I.EFFECT_SNORE, I.EFFECT_SLEEP_TALK) and attacker.status != K.STATUS_SLEEP:
+        return "works only while the user sleeps"
+    return None
 
 
 def _speed_range_safe(
@@ -1376,7 +1518,7 @@ def _blank(common: dict, D: _Resolved, model: str, unc: list[str]) -> DamageEsti
         defender_max_hp=D.max_hp,
         ohko_possible=False,
         ko_certain=False,
-        ko_probability=(0.0, 1.0),
+        ko_probability=None,
         hits_to_ko=None,
         effectiveness=1.0,
         no_effect=False,
@@ -1409,7 +1551,7 @@ def _finish_none(
         defender_max_hp=D.max_hp,
         ohko_possible=False,
         ko_certain=False,
-        ko_probability=(0.0, 0.0),
+        ko_probability=0.0,
         hits_to_ko=None,
         effectiveness=eff,
         no_effect=no_eff,
@@ -1505,10 +1647,19 @@ def _fixed_estimate(
     if no_effect:
         lo = hi = 0
     s_lo, s_hi, m_lo, m_hi = _shares(lo, hi, D)
-    ko_lo = ko_hi = 0.0
-    if hp is not None and not no_effect:
-        ko_lo = 1.0 if lo >= hp[1] else 0.0
-        ko_hi = 1.0 if hi >= hp[0] else 0.0
+    if hp is None:
+        chance = None
+    elif no_effect or eff_id == I.EFFECT_ENDEAVOR:
+        chance = 0.0
+    elif eff_id == I.EFFECT_SUPER_FANG:
+        chance = _hp_chances(D).get(1, 0.0)  # half of the HP, at least 1
+    else:
+        rolls = [lo] if lo == hi else [level * step // 100 for step in range(50, 151, 10)]
+        chance = 1.0 if eff_id == I.EFFECT_OHKO else _beats(
+            {done: rolls.count(done) / len(rolls) for done in set(rolls)}, _hp_chances(D))
+        chance *= 1 - len(immune_by_ability) / len(D.abilities)
+    if K.V_SUBSTITUTE in D.view.volatile and chance:
+        chance = 0.0  # it takes the hit
     return DamageEstimate(
         damage_model="fixed",
         power=None,
@@ -1524,7 +1675,7 @@ def _fixed_estimate(
         defender_max_hp=D.max_hp,
         ohko_possible=bool(hp is not None and hi >= hp[0] and hi > 0),
         ko_certain=bool(hp is not None and lo >= hp[1] and lo > 0),
-        ko_probability=(ko_lo, ko_hi),
+        ko_probability=chance,
         hits_to_ko=_hits_to_ko(lo, hi, D),
         effectiveness=effectiveness,
         no_effect=no_effect,
@@ -1630,10 +1781,7 @@ def _formula_estimate(
             helping_hand=K.V_HELPING_HAND in av.volatile,
             charged=K.V_CHARGED in av.volatile,
             foresight=K.V_FORESIGHT in dv.volatile,
-            solar_beam_halved=(
-                m.effect == I.EFFECT_SOLAR_BEAM
-                and weather in (K.WEATHER_RAIN, K.WEATHER_SANDSTORM, K.WEATHER_HAIL)
-            ),
+            solar_beam_halved=_solar_beam_halved(m, weather),
         )
         recs.append(_evaluate(att, dfn, m, dyn, ctx, chart, key))
 
@@ -1688,13 +1836,15 @@ def _formula_estimate(
 
     hp = D.hp
     s_lo, s_hi, m_lo, m_hi = _shares(lo, hi, D)
-    if hp is not None:
-        kp_lo = min(_ko_probability(r.rolls_min, hp[1]) for r in recs)
-        kp_hi = max(_ko_probability(r.rolls_max, hp[0]) for r in recs)
+    spares = m.effect == I.EFFECT_FALSE_SWIPE  # always leaves 1 HP
+    ohko = certain = False
+    chance = 0.0
+    if hp is not None and not spares:
         ohko = hi >= hp[0] and hi > 0
         certain = lo >= hp[1] and lo > 0
-    else:
-        kp_lo, kp_hi, ohko, certain = 0.0, 1.0, False, False
+    if not spares and not no_effect and K.V_SUBSTITUTE not in dv.volatile:
+        chance = 1.0 if certain and not any_no_effect else 0.0 if hp and chi < hp[0] else (
+            _ko_probability(m, dyn, A, D, ctx, f.kind, badge_opts, weather_opts, chart))
     return DamageEstimate(
         damage_model="formula",
         power=dyn.powers_min[0] if dyn.powers_min == dyn.powers_max else None,
@@ -1710,8 +1860,8 @@ def _formula_estimate(
         defender_max_hp=D.max_hp,
         ohko_possible=ohko,
         ko_certain=certain,
-        ko_probability=(kp_lo, kp_hi),
-        hits_to_ko=_hits_to_ko(lo, hi, D),
+        ko_probability=chance,
+        hits_to_ko=None if spares else _hits_to_ko(lo, hi, D),
         effectiveness=effectiveness,
         no_effect=no_effect,
         no_effect_reason=reason,

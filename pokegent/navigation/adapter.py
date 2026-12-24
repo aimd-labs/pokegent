@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any
 
 from pokegent.events import EventSink
@@ -58,6 +61,17 @@ class NavigationLookup:
     unknown_reason: str | None = None
 
 
+def _plain_need(label: str) -> str:
+    """A requirement without flag numbers and decoder words."""
+    trainers = re.search(r"(\d+) counted trainers", label)
+    if trainers:
+        return f"a door that opens once {trainers[1]} of its guards are beaten"
+    text = re.sub(r"\s*\([^()]*0x[^()]*\)|\s*(permission )?flag 0x[0-9A-Fa-f]+", "", label).strip()
+    if not text or text == "unknown" or "0x" in text:
+        return "something in the story has to happen first"
+    return text
+
+
 def _map_label(graph: NavigationGraph, map_key: tuple[int, int]) -> str:
     state = graph.state(map_key)
     if state is not None and state.identity.name:
@@ -104,10 +118,25 @@ class NavigationAdapter:
         ] = OrderedDict()
         self._closed_warp_cache: dict[tuple[object, ...], bool] = {}
         self._closed_warp_cache_map: tuple[int, int] | None = None
+        #: The route of the open field, which knows what an objective ends at and what comes first.
+        #: Screens between two steps of it, such as an elevator panel, follow the same one.
+        self.guide: Callable[[Any, Any], NavigationPlan | None] | None = None
+
+    @cached_property
+    def among_people(self) -> NavigationAdapter:
+        """The same routes with everybody who stands in the way as a gate (see :mod:`.story`)."""
+        from pokegent.navigation.story import PeopledGraph, PeopledPlanner, Story
+
+        graph: Any = PeopledGraph(self.graph, Story(self.graph))
+        adapter = NavigationAdapter(graph, visited=self.visited)
+        adapter.planner = PeopledPlanner(graph, events=self.planner.events)
+        return adapter
 
     def plan(
         self, snapshot, resolved: ResolvedObjective | None, *, objective_budget: int | None = None
     ) -> NavigationPlan | None:
+        if self.guide is not None:
+            return self.guide(snapshot, resolved)
         return self.plan_result(
             snapshot, resolved, objective_budget=objective_budget
         ).plan
@@ -394,6 +423,14 @@ class NavigationAdapter:
         self._plan_cache.move_to_end(key)
         while len(self._plan_cache) > self._plan_cache_size:
             self._plan_cache.popitem(last=False)
+
+    def plan_to_grass(self, snapshot, resolved: ResolvedObjective) -> NavigationPlan | None:
+        """The way to the nearest tile of this map where wild Pokémon appear."""
+        state = snapshot.map
+        here = state.identity.group, state.identity.number
+        start = self.graph.node(here, state.player.avatar_x, state.player.avatar_y)
+        capabilities = from_snapshot(snapshot, visited_maps=frozenset(self.visited.maps))
+        return self._train_target(start, NavigationTarget(*here), capabilities, state, resolved)[1]
 
     def _train_target(
         self, start, target, capabilities, live, resolved
@@ -1654,6 +1691,17 @@ class NavigationAdapter:
         """Append the readable missing badge or carrier of a proved unmet field-move edge."""
         fact = self._edge_field_move_fact(edge, snapshot)
         return text if fact is None else f"{text}; {self._field_move_text(fact)}"
+
+    def obstacle_text(self, plan: NavigationPlan, index: int, *, snapshot=None) -> str:
+        """What stands in the way at that edge, as a player would say it."""
+        edge = plan.route[index]
+        fact = self._edge_field_move_fact(edge, snapshot)
+        if fact is not None:
+            return self._field_move_text(fact)
+        obstacle = self._blocked_obstacle(plan, index)
+        if obstacle:
+            return f"{obstacle['obstacle']} at {obstacle['x']},{obstacle['y']}"
+        return "; ".join(dict.fromkeys(_plain_need(need) for need in edge.unmet))
 
     def blocked_route(self, plan: NavigationPlan, *, snapshot=None) -> str | None:
         """Return the ROM/RAM explanation for the first unmet edge in ``plan``.

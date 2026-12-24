@@ -119,6 +119,24 @@ def readable(snapshot: StateSnapshot, scene: SceneResult) -> bool:
     return snapshot.usable or (scene.core_invalid and not scene.is_invalid)
 
 
+class OncePerSnapshot:
+    """``fn(snapshot, extra)``, computed once for the detectors of a family that all ask it.
+
+    A snapshot is immutable, so the answer for the same object (and the same ``extra`` object)
+    cannot change. Only the newest answer is kept; an exception is not an answer.
+    """
+
+    def __init__(self, fn: Callable[[StateSnapshot, Any], Any]) -> None:
+        self._fn = fn
+        self._last: tuple[Any, Any, Any] | None = None
+
+    def __call__(self, snapshot: StateSnapshot, extra: Any = None) -> Any:
+        last = self._last
+        if last is None or last[0] is not snapshot or last[1] is not extra:
+            last = self._last = snapshot, extra, self._fn(snapshot, extra)
+        return last[2]
+
+
 class FunctionDetector:
     """Adapter: a plain function as a :class:`SceneDetector` (tests, small detectors)."""
 

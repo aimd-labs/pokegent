@@ -20,7 +20,6 @@ gets ``stale_revision``.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import logging
 import os
@@ -32,6 +31,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from pokegent.fsutil import fsync_dir, lock_file, unlock_file
 from pokegent.goals.models import INTERNAL_ID_RE, Objective
 from pokegent.goals.shop_admission import ShopObservation
 from pokegent.goals.validate import (
@@ -70,11 +70,7 @@ def atomic_write_json(path: str | Path, payload: Mapping[str, Any]) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
-    dir_fd = os.open(target.parent, os.O_RDONLY)
-    try:
-        os.fsync(dir_fd)
-    finally:
-        os.close(dir_fd)
+    fsync_dir(target.parent)
 
 
 @dataclass(frozen=True)
@@ -109,6 +105,15 @@ class Proposal:
             "revision": self.objective.revision if self.objective else None,
             "reasons": [r.as_dict() for r in self.reasons],
         }
+
+    def refusal(self) -> str:
+        """Why it was refused, for a reader: one sentence for each reason."""
+        said = dict.fromkeys(
+            f"{r.field}: {r.detail}" if r.code == "schema_invalid" else r.detail or r.code
+            for r in self.reasons
+        )
+        return " ".join(f"{text[:1].upper()}{text[1:]}".rstrip(".?") + (
+            "?" if text.endswith("?") else ".") for text in said)
 
 
 @dataclass
@@ -281,6 +286,7 @@ class ObjectiveStore:
             )
             self._log("warning", rev, data.get("objective_id"), verdict.reasons, data)
             return
+        verdict = self._count_from_now(verdict)
         new = verdict.objective
         if any(
             row.get("event") == "completion_cleared"
@@ -379,8 +385,10 @@ class ObjectiveStore:
         self._observation = observation
 
     def bind_snapshot(self, snapshot: Callable[[], Any | None] | None) -> None:
-        """Bind the fresh live snapshot used only for already-satisfied REACH admission."""
+        """Bind the fresh live snapshot: what is achieved already, and who a name means."""
         self._snapshot = snapshot
+        if hasattr(self.directory, "live"):
+            self.directory.live = snapshot
 
     def validate(self, data: Mapping[str, Any] | Objective) -> Validation:
         return validate(
@@ -389,6 +397,42 @@ class ObjectiveStore:
             directory=self.directory,
             observation=self._observation,
         )
+
+    def _count_from_now(self, verdict: Validation) -> Validation:
+        """``quantity`` of a shop is what to buy from now on: fix how many the bag has at the end.
+
+        The count is kept with the objective, so a restart does not begin again. While the bag
+        cannot be read, ``quantity`` alone is the number to have.
+        """
+        new, item = verdict.objective, verdict.resolved.target.item
+        if new.kind != "shop" or new.target.until is not None or item is None:
+            return verdict
+        until = next((
+            row["objective"]["target"].get("until") for row in reversed(self.history())
+            if row.get("event") in ("accepted", "external")
+            and row.get("objective_id") == new.objective_id and row.get("revision") == new.revision
+        ), None)  # fmt: skip
+        if until is None:
+            held = self._held_now(item)
+            if held is None:
+                return verdict
+            until = held + (new.target.quantity or 1)
+        target = new.target.model_copy(update={"until": until})
+        return self.validate(new.model_copy(update={"target": target}))
+
+    def _held_now(self, item: int) -> int | None:
+        for read in (self._observation, self._snapshot):
+            try:
+                seen = read() if read is not None else None
+                if seen is None or not seen.usable:
+                    continue
+                if read is self._observation:
+                    return seen.quantity(item)
+                return sum(entry.quantity for pocket in seen.bag for entry in pocket.items
+                           if entry.item_id == item)  # fmt: skip
+            except Exception:  # an optional fact: the objective is valid without it
+                continue
+        return None
 
     def _warn_forbid_drop(self, active: Objective | None, new: Objective) -> None:
         """Warn when a replacement omits hard policy before ownership rules reject or accept it."""
@@ -433,6 +477,7 @@ class ObjectiveStore:
                 rev = raw.get("revision") if isinstance(raw.get("revision"), int) else None
                 self._log("rejected", rev, raw.get("objective_id"), verdict.reasons, raw)
                 return Proposal(False, verdict.reasons, verdict.objective)
+            verdict = self._count_from_now(verdict)
             new = verdict.objective
             active = self._active.objective
             current_rev = max(active.revision if active else 0, self._revision_floor)
@@ -516,7 +561,7 @@ class ObjectiveStore:
         # reach (standing in the destination) and dex/collect (owned species / count).
         # A satisfied subset of a compound must never prove the whole objective is done,
         # so the full probe set is evaluated with the same AND semantics the tracker uses.
-        if kind == "reach":
+        if kind == "reach" or kind in ("fight", "talk") and all(p.derived for p in probes):
             pass
         elif kind in ("dex", "collect") and all(
             probe.kind in ("dex_owned", "dex_count", "item") for probe in probes
@@ -535,20 +580,12 @@ class ObjectiveStore:
         if not all(self._probe_satisfied(probe, snapshot, evaluate_probe) for probe in probes):
             return None
         target = resolved.target
-        if kind == "reach":
-            detail = f"current snapshot is already in reach map {target.group}:{target.number}"
-            if target.x is not None and target.y is not None:
-                detail += f" at tile ({target.x}, {target.y})"
-        else:
-            target_desc = (
-                f"item {target.item}"
-                if target.item is not None
-                else f"dex {target.species or target.count}"
-            )
-            detail = (
-                "current snapshot already satisfies the objective target "
-                f"{target_desc}"
-            )
+        detail = f"already done: {resolved.objective.summary(target.what)}"
+        if target.item is not None:
+            held = sum(entry.quantity for pocket in snapshot.bag for entry in pocket.items
+                       if entry.item_id == target.item)  # fmt: skip
+            detail = (f"you already have {held} {resolved.objective.target.item}; ask for a "
+                      "higher number, or in a shop for quantity=how many more to buy")  # fmt: skip
         return Reason("objective_already_satisfied", "target", detail)
 
     @staticmethod
@@ -627,11 +664,7 @@ class ObjectiveStore:
     def _remove_active(self) -> None:
         if self.path.exists():
             self.path.unlink()
-            dir_fd = os.open(self.path.parent, os.O_RDONLY)
-            try:
-                os.fsync(dir_fd)
-            finally:
-                os.close(dir_fd)
+            fsync_dir(self.path.parent)
         self._active = _Active()
         self._expired_file = None
         self._signature = None
@@ -795,13 +828,13 @@ class ObjectiveStore:
         lock_path = self.path.with_name(self.path.name + ".lock")
         fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT, 0o644)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            lock_file(fd)
             self._lock_depth = 1
             yield
         finally:
             self._lock_depth = 0
             try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                unlock_file(fd)
             finally:
                 os.close(fd)
 

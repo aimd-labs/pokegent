@@ -37,6 +37,7 @@ layouts:
           bagPocket_Berries:   {offset: 0x054C, size: 172, source: "global.h:782 struct ItemSlot[BAG_BERRIES_COUNT=43]"}
           flags:             {offset: 0x0EE0, size: 288,   source: "global.h:790 u8 flags[NUM_FLAG_BYTES=0x120] (FLAGS_COUNT 0x900)"}
           vars:              {offset: 0x1000, size: 512,   source: "global.h:791 u16 vars[VARS_COUNT=0x100] (VARS_START 0x4000)"}
+          rivalName:         {offset: 0x3A4C, size: 8,     source: "global.h u8 rivalName[PLAYER_NAME_LENGTH+1]; read by src/battle_message.c for the rival trainer classes; verified on a live save"}
       SaveBlock2:
         size: 0x0F24
         source: "include/global.h:327-359 struct SaveBlock2"
@@ -258,6 +259,11 @@ profiles:
         size: 4615
         source: "scan: the text POUND (move 1) at 0x082470A1, move 0 is '-' 13 bytes earlier; decomp: src/data/text/move_names.h gMoveNames[MOVES_COUNT][MOVE_NAME_LENGTH+1=13]"
         verified_by: ["rom_scan: historical local validation on the host ROM, 2026-10-08: ids 33 TACKLE, 165 STRUGGLE, 354 PSYCHO BOOST; names are non-empty for every id"]
+      gMoveDescriptionPointers:
+        address: 0x084886E8
+        size: 1416
+        source: "decomp: src/data/text/move_descriptions.h const u8 *const gMoveDescriptionPointers[MOVES_COUNT - 1], move 1 first; address and size from the pret/pokefirered symbols file"
+        verified_by: ["host ROM, 2026-12-24: all 354 pointers lie between gMoveDescription_Pound (0x08482834, move 1) and the table; move 78 -> 0x08483C5D gMoveDescription_StunSpore, move 354 -> 0x084886A1 gMoveDescription_PsychoBoost, as in the symbols file"]
       gSpeciesNames:
         address: 0x08245EE0
         size: 4532
@@ -510,6 +516,12 @@ profiles:
         verified_by:
           - "ui_survey: historical local validation over 1279 raw mGBA states of this ROM in local RAM fixtures (RAM images), 2026-10-08: first_battle flag only together with the Oak/Old Man controller (7 states), safari flag with the Safari controller (1 state), double flag with 4 battlers (45 states)"
           - "rom_pool_refs: historical local validation on the host ROM (read-only), literal pool of HandleInputChooseAction / HandleInputChooseMove / CB2_BattleMain holds 0x02022B4C"
+      gBattlePartyCurrentOrder:
+        address: 0x0203B0DC
+        size: 3
+        source: "pret pokefirered.sym; decomp: EWRAM_DATA u8 gBattlePartyCurrentOrder[PARTY_SIZE / 2] (src/party_menu.c)"
+        verified_by:
+          - "rom_pool_refs: the literal pools of GetPartyIdFromBattleSlot (0x08127F7C) on the host ROM hold 0x0203B0DC"
       gNumSafariBalls:
         address: 0x02039994
         size: 1
@@ -605,6 +617,12 @@ profiles:
         verified_by:
           - "ui_probe: historical local validation, real inputs on the real emulator via EmulatorActor, 2026-10-08, scenario party_summary: non-null from the summary set-up callback (0x08135C34) through the summary screen, null after leaving"
           - "rom_pool_refs: historical local validation on the host ROM (read-only), literal pool of the summary set-up function at 0x08135C34 holds 0x0203B140"
+      sMoveSelectionCursorPos:
+        address: 0x0203B16D
+        size: 1
+        source: "pret pokefirered.sym; decomp: static EWRAM_DATA u8 sMoveSelectionCursorPos (src/pokemon_summary_screen.c)"
+        verified_by:
+          - "rom_pool_refs: the literal pool of Task_InputHandler_SelectOrForgetMove at 0x081393D4 on the host ROM holds 0x0203B16D"
       sStartMenuCursorPos:
         address: 0x020370F4
         size: 1
@@ -755,6 +773,16 @@ profiles:
         source: "earlier AIMD Labs runtime reference: live pokemon-agent b49c8d9 firered/symbols.py CB2_POKEDEX_SCREEN (claims pret pokefirered.sym 338ec9d95); decomp: static void CB2_PokedexScreen (src/pokedex_screen.c)"
         verified_by:
           - "ui_survey: historical local validation over 1279 raw mGBA states of this ROM in local RAM fixtures (RAM images), 2026-10-08: seen as gMain.callback2 in 2 states"
+      CB2_TrainerCard:
+        address: 0x08089070
+        source: "observed live: callback2 while the player's own card is shown; pret pokefirered 037335f4 src/trainer_card.c static void CB2_TrainerCard"
+        verified_by:
+          - "live ROM START > PLAYER CARD: callback2 0x08089070 with Task_TrainerCard (0x080890C0) while the card is on the screen, 2026-12-24"
+      CB2_OptionMenu:
+        address: 0x0808835C
+        source: "observed live: callback2 while the options are shown; pret pokefirered 037335f4 src/option_menu.c static void CB2_OptionMenu"
+        verified_by:
+          - "live ROM START > OPTIONS: callback2 0x0808835C with Task_OptionMenu (0x08088780) while the option window is on the screen, 2026-12-24"
       sPokedexScreenData:
         address: 0x0203ACF0
         size: 4

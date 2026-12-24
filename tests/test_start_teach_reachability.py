@@ -42,6 +42,9 @@ class Tables:
     def move(self, move_id):
         return NS(name="authored move", power=40, type=1, pp=20)
 
+    def move_text(self, move_id):
+        return "Authored Move"
+
     def species_name(self, species):
         return "Authored species"
 

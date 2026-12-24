@@ -51,6 +51,7 @@ class MonView:
     stats: tuple[int, int, int, int, int] | None = None
     ability_num: int | None = None  # 0/1: which of the species' two abilities
     friendship: int | None = None
+    pp_missing: tuple[tuple[int, int, int, int], ...] = ()  # (move slot, move_id, pp, max pp)
 
     @property
     def fainted(self) -> bool:
@@ -168,7 +169,7 @@ def make_view(snapshot: StateSnapshot, block: S.BattleBlock) -> BattleView:
     def type_names(b: S.Battler) -> tuple[str, ...]:
         return tuple(RomTables.type_name(t) for t in b.types)
 
-    def pp_max(b: S.Battler, slot: int) -> int:
+    def pp_max(b: S.Battler | PartyMember, slot: int) -> int:
         move = b.moves[slot]
         data = tables.move_data(move.move_id) if tables else None
         if data is None:
@@ -204,13 +205,14 @@ def make_view(snapshot: StateSnapshot, block: S.BattleBlock) -> BattleView:
                 ),
                 ability_num=m.ability_num,
                 friendship=m.friendship,
+                pp_missing=tuple(
+                    (slot, mv.move_id, mv.pp, most) for slot, mv in enumerate(m.moves)
+                    if mv.move_id and mv.pp < (most := pp_max(m, slot))),
             )
         )
 
-    nick = None
-    for mon in party:
-        if mon.active:
-            nick = mon.name
+    nick = next((mon.name for mon in party if mon.active and mon.species == player.species
+                 and mon.personality == player.personality), None)
     pview = BattlerView(
         battler=player.battler,
         side="player",

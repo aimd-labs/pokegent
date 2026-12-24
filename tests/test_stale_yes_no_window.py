@@ -49,6 +49,7 @@ def _yes_no_ui(
     input_ready=None,
     message_task: bool | None = False,
     multichoice=None,
+    locked=False,
 ):
     """An overworld frame whose ``sYesNoWindowId`` names ``window_id``."""
     ui = _ui()
@@ -81,7 +82,8 @@ def _yes_no_ui(
     menu = ui.menu.model_copy(update={"yes_no": prompt, "menu": smenu, "multichoice": multichoice})
     text = ui.text.model_copy(update={"field_message_task": message_task})
     field = ui.field.model_copy(update={"forced_movement": False})
-    return ui.model_copy(update={"menu": menu, "text": text, "field": field})
+    script = ui.script.model_copy(update={"controls_locked": locked})
+    return ui.model_copy(update={"menu": menu, "text": text, "field": field, "script": script})
 
 
 def _claims(ui):
@@ -129,7 +131,7 @@ def test_recycled_pair_is_stale_and_the_frame_classifies_as_field_free():
 
 def test_drawn_prompt_keeps_the_gate_and_the_field_options_withheld():
     """Negative control: the owner is present, so the same window pair is a real prompt."""
-    ui = _yes_no_ui(task_active=True, input_ready=True, message_task=False)
+    ui = _yes_no_ui(task_active=True, input_ready=True, message_task=False, locked=True)
 
     claims, winner = _claims(ui)
 
@@ -143,7 +145,7 @@ def test_drawn_prompt_keeps_the_gate_and_the_field_options_withheld():
 
 @pytest.mark.parametrize("task_active", [None, True])
 def test_unknown_or_live_task_owner_never_proves_staleness(task_active):
-    ui = _yes_no_ui(task_active=task_active, message_task=False)
+    ui = _yes_no_ui(task_active=task_active, message_task=False, locked=True)
 
     assert stale_yes_no_window(ui) is False
     assert _gate(ui) is False
@@ -154,6 +156,7 @@ def test_another_live_menu_on_the_owner_window_blocks_staleness():
     ui = _yes_no_ui(
         task_active=False,
         message_task=False,
+        locked=True,
         multichoice=MultichoiceInfo(
             task_slot=1,
             window_id=1,

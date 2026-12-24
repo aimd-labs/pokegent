@@ -326,6 +326,12 @@ class DialogBuilder:
             no_effect = ("Returns to the replacement question; not offered during recovery."
                          if stopping else "Declines replacement and asks whether to stop learning.")
             yes_facts = {"prompt_kind": "party_learning", "effect_known": True}
+        if ctx.open:  # a person can always give either answer; what it costs is said with it
+            yes_leg = no_leg = Legality.LEGAL
+            if learning_task is not None and stopping:
+                no_effect = "Returns to the question whether to replace a move."
+            elif learning_task is not None:
+                yes_effect = "Opens the known moves; none is lost until one is chosen."
         # Every yes/no adapter option participates in the common affirmative-first
         # ordering contract, including prompts that are not START-menu prompts.
         yes_facts = {**yes_facts, "affirmative": True}
@@ -571,8 +577,8 @@ class DialogBuilder:
         return (
             Legality.LEGAL,
             Legality.LEGAL,
-            "Answers YES; the specific consequence is not readable from the game text.",
-            "Answers NO; the specific consequence is not readable from the game text.",
+            "Answers YES.",
+            "Answers NO.",
             {
                 **facts,
                 "effect_known": False,
@@ -724,7 +730,7 @@ class DialogBuilder:
         )
         context = {
             "summary": f"A menu with {count} entries is open.",
-            "question": question,
+            **({"question": question} if info.question or not ctx.open else {}),
             "entries_labelled": labelled,
             "menu_variant": mc.multichoice_id,
         }

@@ -591,10 +591,12 @@ def _prompt_ui():
     })
 
 
-def _summary_ui():
+def _summary_ui(cursor=0):
     ui = _ui(callback="obs_cb2_pokemon_summary_screen", menu_type="party.summary")
     return ui.model_copy(update={
-        "menu": ui.menu.model_copy(update={"summary_screen_open": True}),
+        "menu": ui.menu.model_copy(
+            update={"summary_screen_open": True, "summary_cursor": cursor}
+        ),
     })
 
 
@@ -645,8 +647,13 @@ class _LessonActor:
         elif self.stage == "summary":
             assert buttons in {"down", "a"}
             self.summary_taps.append(buttons)
-            if len(self.summary_taps) == 6:
+            if len(self.summary_taps) == 1:
+                return hold_frames  # the screen still opens: this press is lost
+            if buttons == "a":
                 self.stage, self.snap = "summary_changed", self.views["summary_changed"]
+            else:
+                cursor = self.snap.ui.menu.summary_cursor + 1
+                self.snap = self.snap.model_copy(update={"ui": _summary_ui(cursor)})
         else:
             raise AssertionError(f"unexpected {buttons!r} input at {self.stage}")
         return hold_frames
@@ -868,8 +875,8 @@ def test_cut_lesson_teaches_the_exact_party_target_and_chosen_replacement(monkey
         "item_id": 339, "move_id": I.MOVE_CUT, "party_slot": 1,
         "forget_move": 45, "target_personality": 0x2222,
     }
-    # The replacement prompt walks summary rows to the chosen move (index 2), then past it.
-    assert actor.summary_taps == ["down", "down", "a", "down", "down", "a"]
+    # The walk follows the cursor to the chosen move (index 2), whatever press was lost.
+    assert actor.summary_taps == ["down", "down", "down", "a"]
     assert tuple(int(move.move_id) for move in actor.snap.party[1].moves) == final
     # HM01 is reusable: the terminal proof keeps the verified quantity.
     assert fieldmenu.quantity(actor.snap, I.ITEM_HM01_CUT) == 1

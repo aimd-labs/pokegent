@@ -27,7 +27,7 @@ def test_buy_done_reports_goal_progress_and_points_to_quit_when_met():
     met = done(5, objective_item=13, objective_quantity=5)
     assert met.context["objective_goal_met"] is True
     assert option(met, "quit").facts["shop_serves_goal"] is True
-    assert "goal met" in met.context["summary"]
+    assert "goal is met" in met.context["summary"]
 
     short = done(2, objective_item=13, objective_quantity=5)
     assert short.context["objective_goal_met"] is False

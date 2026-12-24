@@ -54,6 +54,7 @@ OPTIONAL_SYMBOLS: tuple[str, ...] = (
     "sPokedexScreenData",
     "gTrainerBattleOpponent_A",
     "gNumSafariBalls",
+    "gBattlePartyCurrentOrder",
 )
 
 #: row stride and entry count of the ROM tables the family reads (decomp struct layouts: the
@@ -65,6 +66,7 @@ ROM_TABLE_LAYOUT: dict[str, tuple[int, int]] = {
     "gItems": (44, 375),  # struct Item (include/item.h), ITEMS_COUNT
     "gItemEffectTable": (4, 163),  # u8 *[]: ITEM_POTION (13) .. ITEM_ENIGMA_BERRY (175)
     "gBattleMoves": (12, 355),  # struct BattleMove padded to 12
+    "gMoveDescriptionPointers": (4, 354),  # u8 *[]: MOVE_POUND (1) .. MOVE_PSYCHO_BOOST (354)
     "gSpeciesInfo": (28, 412),  # struct SpeciesInfo; types are bytes 6 and 7
 }
 

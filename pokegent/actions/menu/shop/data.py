@@ -25,18 +25,6 @@ def sell_item(
 
 def item_facts(item: ItemData, *, owned: int, money: int, need: str | None) -> dict[str, Any]:
     effect = item.effect
-    effects: list[str] = []
-    if item.is_ball:
-        effects.append("catches wild Pokemon")
-    if effect is not None:
-        if effect.revive:
-            effects.append("revives a fainted Pokemon")
-        if effect.heals_hp:
-            effects.append("restores HP")
-        if effect.cures:
-            effects.append("cures " + ", ".join(sorted(effect.cures)))
-        if effect.heal_pp is not None:
-            effects.append("restores PP")
     return {
         "item_id": item.item_id,
         "name": item.name,
@@ -53,7 +41,6 @@ def item_facts(item: ItemData, *, owned: int, money: int, need: str | None) -> d
             if effect is not None and effect.cures
             else "other"
         ),
-        "battle_effect": "; ".join(effects),
         "need": need,
         "money": money,
         "money_sufficient": money >= item.price,

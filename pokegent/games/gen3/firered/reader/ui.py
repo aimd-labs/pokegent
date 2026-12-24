@@ -18,6 +18,7 @@ in ROM address space); a pointer without a profile symbol stays an unnamed ``FnR
 from __future__ import annotations
 
 import struct
+from typing import Any
 
 from pokegent.games.gen3.firered.reader import ui_symbols as U
 from pokegent.games.gen3.firered.reader.memory_port import (
@@ -52,6 +53,7 @@ from pokegent.games.gen3.firered.reader.ui_schemas import (
     YesNoInfo,
 )
 from pokegent.games.gen3.firered.rom.rom_data import RomProfile
+from pokegent.games.gen3.firered.rom.text import decode_gen3_text
 
 ROM_START = 0x0800_0000
 ROM_END = 0x0A00_0000
@@ -368,10 +370,7 @@ class UiEvidenceReader:
         valid, conf, errs = self._finish(sec)
         oak_has_name = None
         oak_page = None
-        naming_state = None
-        naming_page = None
-        naming_cursor_x = None
-        naming_cursor_y = None
+        naming: dict[str, Any] = {}
         oak_symbol = self._sym(sec, "sOakSpeechResources", required=False)
         if oak_symbol is not None:
             try:
@@ -388,17 +387,29 @@ class UiEvidenceReader:
         if naming_symbol is not None:
             try:
                 naming_ptr = struct.unpack("<I", self._port.read_range(naming_symbol, 4))[0]
-                if EWRAM_START <= naming_ptr and naming_ptr + 0x1E24 <= EWRAM_END:
-                    naming_raw = self._port.read_range(naming_ptr + 0x1E10, 0x14)
-                    candidate = naming_raw[0]
-                    if candidate <= 9:
-                        naming_state = candidate
-                        naming_page = naming_raw[0x12]
-                        sprite_id = naming_raw[0x13]
+                if EWRAM_START <= naming_ptr and naming_ptr + 0x1E34 <= EWRAM_END:
+                    raw_name = self._port.read_range(naming_ptr + 0x1E10, 0x24)
+                    if raw_name[0] <= 9:
+                        naming["naming_screen_state"] = raw_name[0]
+                        naming["naming_screen_page"] = raw_name[0x12]
+                        sprite_id = raw_name[0x13]
                         sprites = self._sym(sec, "gSprites", required=False)
                         if sprites is not None and sprite_id < 64:
                             cursor = self._port.read_range(sprites + sprite_id * 0x44 + 0x2E, 4)
-                            naming_cursor_x, naming_cursor_y = struct.unpack("<hh", cursor)
+                            naming["naming_cursor_x"], naming["naming_cursor_y"] = struct.unpack(
+                                "<hh", cursor
+                            )
+                        template, kind, stored = struct.unpack_from("<IB3xI", raw_name, 0x18)
+                        limit = self._port.read_range(template, 2)[1]
+                        if 0 < limit <= 15:
+                            naming["naming_text"] = decode_gen3_text(
+                                self._port.read_range(naming_ptr + 0x1800, limit + 1)
+                            )
+                            naming["naming_stored"] = decode_gen3_text(
+                                self._port.read_range(stored, limit + 1)
+                            )
+                            naming["naming_max_chars"] = limit
+                            naming["naming_kind"] = kind
             except MemoryReadError:
                 pass
         main = MainEvidence(
@@ -414,10 +425,7 @@ class UiEvidenceReader:
             in_battle=bool(raw[U.MAIN_FLAGS] & U.MAIN_IN_BATTLE_BIT),
             oak_speech_has_player_name=oak_has_name,
             oak_speech_page=oak_page,
-            naming_screen_state=naming_state,
-            naming_screen_page=naming_page,
-            naming_cursor_x=naming_cursor_x,
-            naming_cursor_y=naming_cursor_y,
+            **naming,
         )
         return main, cb2
 
@@ -656,7 +664,7 @@ class UiEvidenceReader:
         main: MainEvidence,
     ) -> MenuEvidence:
         menu_info = yes_no = multichoice = list_menu = start_menu = party = bag = None
-        summary_open = quest_log = None
+        summary_open = summary_cursor = quest_log = None
 
         def task_with_kind(kind: str) -> list[TaskInfo]:
             if not tasks.valid:
@@ -873,6 +881,10 @@ class UiEvidenceReader:
             if raw is not None:
                 ptr = struct.unpack("<I", raw)[0]
                 summary_open = EWRAM_START <= ptr < EWRAM_END
+        cur_a = self._sym(sec, "sMoveSelectionCursorPos", required=False)
+        if summary_open and cur_a is not None:
+            raw = self._read(sec, cur_a, 1, "sMoveSelectionCursorPos")
+            summary_cursor = raw[0] if raw else None
         ql_a = self._sym(sec, "gQuestLogState", required=False)
         if ql_a is not None:
             raw = self._read(sec, ql_a, 1, "gQuestLogState")
@@ -892,6 +904,7 @@ class UiEvidenceReader:
             party=party,
             bag=bag,
             summary_screen_open=summary_open,
+            summary_cursor=summary_cursor,
             quest_log_state=quest_log,
         )
 
@@ -1105,6 +1118,8 @@ class UiEvidenceReader:
             "naming",
             "region_map",
             "summary",
+            "trainer_card",
+            "options",
         }:
             return cb2_kind, None
         if not menu.valid:

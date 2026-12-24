@@ -13,14 +13,14 @@ Every probe is evaluated against the current usable frame; an unreadable frame i
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.goals.models import Objective
 from pokegent.goals.store import ObjectiveStore
-from pokegent.goals.validate import ResolvedObjective, ResolvedProbe
+from pokegent.goals.validate import TRAINER_FLAGS_START, ResolvedObjective, ResolvedProbe
 
 GOAL_CHANGED = "progress.goal_changed"
 MILESTONE_COMPLETED = "progress.milestone_completed"
@@ -77,20 +77,55 @@ def _party_healed(snapshot: StateSnapshot, tables: Any) -> bool:
     return True
 
 
-def evaluate_probe(probe: ResolvedProbe, snapshot: StateSnapshot, *, tables: Any = None) -> bool:
-    """One probe against one snapshot (False when the snapshot cannot say)."""
+def person_in_script(snapshot: StateSnapshot) -> tuple[tuple[int, int], int] | None:
+    """``(map, local id)`` of the person the player faces while a field script runs: a dialog."""
+    ui, state = snapshot.ui, snapshot.map
+    if ui is None or ui.script.running is not True or state is None or state.player is None:
+        return None
+    player = state.player
+    step = {"N": (0, -1), "S": (0, 1), "W": (-1, 0), "E": (1, 0)}.get(player.facing or "")
+    for distance in (1, 2) if step else ():  # two: across the counter of a shop
+        spot = player.x + distance * step[0], player.y + distance * step[1]
+        for person in state.objects:
+            if (person.x, person.y) == spot and person.hidden_flag_set is not True:
+                return (state.identity.group, state.identity.number), person.local_id
+        if not state.collision(*spot):
+            break
+    return None
+
+
+def _trainer_flags(snapshot: StateSnapshot) -> frozenset[int]:
+    first = TRAINER_FLAGS_START
+    return frozenset(flag for flag in snapshot.flags.set_ids if first < flag < first + 0x300)
+
+
+def evaluate_probe(
+    probe: ResolvedProbe, snapshot: StateSnapshot, *, tables: Any = None,
+    met: Collection[tuple[str, tuple[int, int], int]] = (),
+) -> bool:
+    """One probe against one snapshot (False when the snapshot cannot say).
+
+    ``met`` holds what no saved fact records: ``(talked or fought, map, local id)``."""
     if not snapshot.usable:
         return False
+    if probe.kind in ("talked", "fought"):
+        return (probe.kind, probe.map_key, probe.npc) in met
     if probe.kind == "event":
         return bool(probe.children) and all(
-            evaluate_probe(child, snapshot, tables=tables) for child in probe.children
+            evaluate_probe(child, snapshot, tables=tables, met=met) for child in probe.children
         )
     if probe.kind == "any_of":
-        return any(evaluate_probe(child, snapshot, tables=tables) for child in probe.children)
+        return any(
+            evaluate_probe(child, snapshot, tables=tables, met=met) for child in probe.children
+        )
     if probe.kind == "var_at_least":
         if snapshot.vars is None or probe.var is None or probe.value is None:
             return False
         return snapshot.vars.get(probe.var) >= probe.value
+    if probe.kind == "gone":  # the script takes a Pokémon off the map before the battle starts
+        battle = getattr(snapshot, "battle", None)
+        return (snapshot.flags is not None and snapshot.flags.is_set(probe.flag)
+                and not (battle is not None and battle.active))  # fmt: skip
     if probe.kind == "flag":
         assert probe.flag is not None and snapshot.flags is not None
         return snapshot.flags.is_set(probe.flag) == probe.expected
@@ -173,6 +208,9 @@ class ObjectiveTracker:
     _revision: int = 0
     _resolved: ResolvedObjective | None = None
     _completed: bool = False
+    _met: set[tuple[str, tuple[int, int], int]] = field(default_factory=set)
+    _last_met: tuple[tuple[int, int], int] | None = None
+    _beaten: frozenset[int] | None = None
     _churn_frame: int | None = None
     _churn_changes: int = 0
     _churn_reported: bool = False
@@ -218,6 +256,8 @@ class ObjectiveTracker:
         self._idle, self._flags_seen, self._satisfied_count = 0, -1, 0
         self._stuck_reported = False
         self._cells.clear()
+        self._met.clear()
+        self._last_met = self._beaten = None
         details = {
             "from_objective": old.objective.objective_id if old else None,
             "from_revision": old.objective.revision if old else None,
@@ -251,11 +291,10 @@ class ObjectiveTracker:
             return tuple(events)
 
         probes = resolved.probes
-        satisfied = 0
-        for probe in probes:
-            ok = evaluate_probe(probe, snapshot, tables=self.tables)
-            if ok:
-                satisfied += 1
+        if any(one.kind in ("talked", "fought") for probe in probes
+               for one in (probe, *probe.children)):  # fmt: skip
+            self._note_people(snapshot)
+        satisfied = self._satisfied(probes, snapshot)
         was_completed = self._completed
         self._completed = bool(probes) and satisfied == len(probes)
         if self._completed and not was_completed:
@@ -289,6 +328,29 @@ class ObjectiveTracker:
         else:
             self._idle = 0
         return tuple(events)
+
+    def _satisfied(self, probes: Collection[ResolvedProbe], snapshot: StateSnapshot) -> int:
+        return sum(evaluate_probe(probe, snapshot, tables=self.tables, met=self._met)
+                   for probe in probes)  # fmt: skip
+
+    def met_in(self, snapshot: StateSnapshot) -> bool:
+        """Whether this snapshot already shows the objective achieved; changes nothing."""
+        probes = self._resolved.probes if self._resolved is not None else ()
+        return bool(probes) and self._satisfied(probes, snapshot) == len(probes)
+
+    def talked_to(self, map_key: tuple[int, int], local_id: int) -> None:
+        """A dialog with that person was seen, or opened by a verified action."""
+        self._last_met = (map_key, local_id)
+        self._met.add(("talked", *self._last_met))
+
+    def _note_people(self, snapshot: StateSnapshot) -> None:
+        person = person_in_script(snapshot)
+        if person is not None:
+            self.talked_to(*person)
+        beaten = _trainer_flags(snapshot)
+        if self._beaten is not None and beaten - self._beaten and self._last_met is not None:
+            self._met.add(("fought", *self._last_met))
+        self._beaten = beaten
 
     def _reset_churn(self) -> None:
         self._churn_frame, self._churn_changes, self._churn_reported = None, 0, False

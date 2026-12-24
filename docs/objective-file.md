@@ -87,15 +87,29 @@ route assist or story successor is supplied by this feature.
 | `kind` | allowed target | derived success probe when probes are empty |
 |---|---|---|
 | `reach` | `map`, optionally `warp` or `x`+`y` | map arrival, or the target tile; a warp requires an explicit destination probe |
-| `talk` | `map` + `npc` | none; provide a flag, var, or other probe |
-| `fight` | `map` + `npc` | none; provide a probe |
+| `talk` | `map` + `npc` | a dialog with that person was held since the objective was set |
+| `fight` | `map` + `npc` | that trainer's own flag, or the won battle when the script names no trainer |
 | `collect` | exactly one of `item` or gift-Pokémon `species`, optional `map` and `quantity` | item quantity, or Pokédex ownership for a gift species |
-| `shop` | required `item`, optional `map` and `quantity` | item quantity |
+| `shop` | required `item`, optional `map` and either `quantity` or `until` | item quantity |
 | `heal` | optional `map` | every non-egg party member has full HP, no major status, and every known move at max PP (ROM base PP plus PP Ups) |
 | `dex` | exactly one of National Dex `species` (1..386) or caught `count`, optional `map` | dex ownership or count |
-| `train` | optional `map` | none; provide `party_level` and/or `party_healthy` |
+| `train` | `level`, optional `map` | the first Pokémon of the party has that level; without `level` provide `party_level` and/or `party_healthy` |
 | `hold` | none | none |
 | `team-prep` | none | none; provide a `party_species` probe |
+
+Names are read as a person writes them: case, spaces, underscores, accents and the prefixes
+`ITEM_`, `SPECIES_` and `MAP_` do not matter, a number works too, and `npc` takes the local id or
+a name ("Misty"). A refusal is one sentence with the closest names, or with the keys the kind takes.
+
+`target` may be the bare name of the thing the kind is about, or have it under `name`: the person of
+`talk` and `fight`, the item of `collect` and `shop`, the map of `reach`, `heal` and `train`. A
+person needs no map. A map means everything behind its doors, so Brock is found in "Pewter City";
+whoever is not there is looked for elsewhere, the nearest first. With the game running, only people
+who are there now count, and without a map the nearest to the player is meant.
+
+For `shop`, `quantity` is how many more to buy, 1 by default. It is counted when the objective is
+set and kept as `until`, the number in the bag at the end, which can also be written directly. For
+`collect`, `quantity` is the number in the bag at the end.
 
 Map names are the labels in the local index the run loads (pret names for a named index; numeric
 tokens for the diagnostics-only numeric index); case, `MAP_`, and separators are normalized.
@@ -107,8 +121,8 @@ python -c 'from pokegent.games.gen3.firered.maps import map_names; print(*(n for
 ```
 
 Check a proposed objective with `pokegent objective validate --file objective.json`. An unlisted
-label returns `unknown_map` on `target.map`; no nearest-name, suffix or floor-number match will
-admit it. A missing index fails with an explicit local-data error and does not become an empty
+label returns `unknown_map` on `target.map` with the closest names. Only a name that means exactly
+one place is completed: "Pewter Gym", or a building without its floor for the ground floor. A missing index fails with an explicit local-data error and does not become an empty
 table. Deep ROM checks can reject an unknown warp, NPC, or out-of-bounds coordinate.
 
 A `collect` objective with `target.species` is an NPC gift objective. The game indexes non-trade
@@ -569,7 +583,7 @@ closure before presentation truncation, excluding the challenge itself. Complete
 story has no next challenge and an empty closure. Labels have at most 80 characters;
 at most six prerequisites and one challenge fit within 1536 JSON bytes, with
 `truncated: true` when detail is removed. Unsafe labels omit the whole optional
-facts unit with a redacted diagnostic. Provider reduction and the 6144-byte briefing
+facts unit with a redacted diagnostic. Provider reduction and the 16384-byte briefing
 budget may drop the whole unit; provider reductions and briefing diagnostics record
 that drop. Facts do not enter action fingerprints or history context differences.
 Pending goal refresh rebuilds from the same held snapshot and preserves its facts;

@@ -37,6 +37,7 @@ import logging
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from pokegent.actions._exec.contracts import ActionContract, ExpectedState
@@ -54,6 +55,8 @@ from pokegent.actions.field.attempts import (
 from pokegent.actions.field.boulder_options import PUSH_BOULDERS, BoulderPlans, boulder_options
 from pokegent.actions.field.capabilities import field_capability
 from pokegent.actions.field.league import heal_advice, league_readiness
+from pokegent.actions.field.open import Route
+from pokegent.actions.field.open import draft as draft_open_field
 from pokegent.actions.field.surf.options import surf_options
 from pokegent.actions.field.surf.rules import surf_capability
 from pokegent.actions.field.surf.targets import movement_tiles
@@ -584,7 +587,11 @@ class FieldBuilder:
         navigation: NavigationAdapter | None = None,
         world: WorldAdapter | None = None,
         planner: bool = True,
+        open_field: bool = False,
     ) -> None:
+        #: The whole map is offered and the objective only marks options (see :mod:`.open`).
+        self.open_field = open_field
+        self.route = Route()
         #: False = core mode (#673): no precomputed planner options, only the core controls.
         self.planner = planner
         env_menu = os.environ.get("POKEGENT_FIELD_MENU")
@@ -595,6 +602,7 @@ class FieldBuilder:
         )
         self.plans = plans if plans is not None else BoulderPlans()
         self.ledger = ledger if ledger is not None else AttemptLedger()
+        self.route.looked_at = self.ledger.looked_at
         self.objectives = objectives
         self.graph = graph
         self.visited = visited if visited is not None else VisitedMaps()
@@ -602,6 +610,8 @@ class FieldBuilder:
         self.tables = tables
         self.item_options = ItemOptionBuilder(item_catalog) if item_catalog is not None else None
         self.navigation = navigation
+        if open_field and navigation is not None:
+            navigation.guide = partial(self.route.guide, self)
         self.world = world
         #: Battle-cut warp whose retry is pending the next field.free build (Refs #653/#654).
         self._interrupted_attempt: tuple[str, str | None, int | None] | None = None
@@ -619,8 +629,62 @@ class FieldBuilder:
             return FrameDraft(options=(), state_fingerprint=fingerprint(scene_id))
         # Core controls (#673) are appended whatever the planner produced, so a missing or
         # truncated planner option never leaves a controllable avatar without a legal action.
-        draft = self._free(ctx) if self.planner else self._core(ctx)
+        if self.open_field:
+            draft = self._open(ctx)
+        else:
+            draft = self._free(ctx) if self.planner else self._core(ctx)
         return controls.with_controls(draft, ctx, start=self.field_menu)
+
+    def _open(self, ctx: BuildContext) -> FrameDraft:
+        state = ctx.snapshot.map
+        if state is None or state.player is None or state.player.underwater:
+            return self._core(ctx)
+        self.ledger.settle_obstacle_checks(ctx.snapshot)
+        self.visited.note((state.identity.group, state.identity.number))
+        return draft_open_field(self, ctx)
+
+    def on_the_way(self, ctx: BuildContext) -> dict[str, Any] | None:
+        """What the route was about when this menu opened: which floor, which answer."""
+        objective, _resolved = self._objective(ctx)
+        goal, route = self.route.told
+        if objective is None or goal != (objective.objective_id, objective.revision):
+            return None
+        kept = {"before_this": route.get("next"), "then": route.get("then")}
+        return {key: value for key, value in kept.items() if value} or None
+
+    # -- what the open field is made of (:mod:`.open`) ---------------------------------------------
+
+    def current_objective(
+        self, ctx: BuildContext
+    ) -> tuple[Objective | None, ResolvedObjective | None]:
+        objective, resolved = self._objective(ctx)
+        resolved, _sources = resolve_collect_navigation(ctx.snapshot, resolved, self.world)
+        return objective, resolved
+
+    def target_options(
+        self, ctx: BuildContext, targets, nav: N.Navigator, search: N.Search, signature: str
+    ) -> list[Option]:
+        state = ctx.snapshot.map
+        relaxed = _Relaxed(state)
+        return [
+            self._option(ctx, state, target, nav, search, relaxed, signature, None, None)
+            for target in targets
+        ]
+
+    def name_options(self, options: list[Option], snapshot: StateSnapshot) -> list[Option]:
+        """Names of people, items, wares and wild Pokémon, read from the ROM."""
+        return self._world_options(
+            options, self.world.view(snapshot), None, snapshot=snapshot, tables=self.tables
+        )
+
+    def travel_options(self, ctx: BuildContext, state: MapState) -> list[Option]:
+        return [
+            *self._tool_options(ctx, state, None),
+            *self._escape_options(state, ctx.snapshot),
+        ]
+
+    def route_step_label(self, edge) -> str:
+        return self._navigation_step_label(edge)
 
     def _core(self, ctx: BuildContext) -> FrameDraft:
         """Core mode: the frame identity and map facts, without route search or planner options.
@@ -1310,39 +1374,7 @@ class FieldBuilder:
                                 objective=objective, resolved=resolved, graph=self.graph, tiles=tiles,  # noqa: E501
                                 caps=self._planning_caps(snap))  # fmt: skip
         options += self._tool_options(ctx, state, resolved, navigation_plan)
-        for move_id, move_name, party_slot in _usable_escape_moves(state, snap.party):
-            is_dig = move_id == I.MOVE_DIG
-            options.append(
-                Option(
-                    id=f"move:{move_id}:heal",
-                    label=(
-                        "Use Dig to exit the current area"
-                        if is_dig
-                        else "Use Teleport to return to the last healing location"
-                    ),
-                    description=(
-                        "Use Dig to leave this area."
-                        if is_dig
-                        else "Use Teleport to return to the last healing location."
-                    ),
-                    legality=Legality.LEGAL,
-                    facts={
-                        "field_action": "dig" if is_dig else "teleport",
-                        "move_id": move_id,
-                        "move_name": move_name,
-                        "pp_available": True,
-                        "outcome": (
-                            "exits the current area"
-                            if is_dig
-                            else "returns to the last healing location"
-                        ),
-                    },
-                    executor_ref=USE_DIG_TELEPORT,
-                    executor_args={"party_slot": party_slot, "move_id": move_id},
-                    postcondition_ref=PC_DIG_TELEPORT,
-                    verb="USE_FIELD_MOVE",
-                )
-            )
+        options += self._escape_options(state, snap)
         field_items = (
             self.item_options.build(snap, context="field") if self.item_options is not None else []
         )
@@ -2148,7 +2180,10 @@ class FieldBuilder:
         destination = (
             self.navigation.graph.state(edge.destination.map_key) if self.navigation else None
         )
-        name = destination.identity.name if destination is not None else "the next area"
+        name = (
+            T.pretty_map_name(destination.identity.name) if destination is not None
+            else "the next area"
+        )
         labels = {
             "warp": "door to",
             "connection": "path to",
@@ -3092,6 +3127,44 @@ class FieldBuilder:
                         for hole in puzzle.holes:
                             caps.add(f"boulder_plan:{name}:hole:{hole.tile[0]}:{hole.tile[1]}")
         return frozenset(caps)
+
+    @staticmethod
+    def _escape_options(state: MapState, snapshot: StateSnapshot) -> list[Option]:
+        options: list[Option] = []
+        for move_id, move_name, party_slot in _usable_escape_moves(state, snapshot.party):
+            is_dig = move_id == I.MOVE_DIG
+            options.append(
+                Option(
+                    id=f"move:{move_id}:heal",
+                    label=(
+                        "Use Dig to exit the current area"
+                        if is_dig
+                        else "Use Teleport to return to the last healing location"
+                    ),
+                    description=(
+                        "Use Dig to leave this area."
+                        if is_dig
+                        else "Use Teleport to return to the last healing location."
+                    ),
+                    legality=Legality.LEGAL,
+                    facts={
+                        "field_action": "dig" if is_dig else "teleport",
+                        "move_id": move_id,
+                        "move_name": move_name,
+                        "pp_available": True,
+                        "outcome": (
+                            "exits the current area"
+                            if is_dig
+                            else "returns to the last healing location"
+                        ),
+                    },
+                    executor_ref=USE_DIG_TELEPORT,
+                    executor_args={"party_slot": party_slot, "move_id": move_id},
+                    postcondition_ref=PC_DIG_TELEPORT,
+                    verb="USE_FIELD_MOVE",
+                )
+            )
+        return options
 
     def _tool_options(
         self,

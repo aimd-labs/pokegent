@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from pokegent.actions.battle import refs as R
 from pokegent.actions.battle.builder import BattleBuilder
 from pokegent.actions.battle.domain import BattleDomainState
+from pokegent.actions.battle.lines import span
 from pokegent.actions.battle.reader import battle_of
 from pokegent.actions.battle.view import make_view
 from pokegent.games.gen3 import mechanics_constants as K
@@ -84,15 +87,17 @@ class CompleteBattleBuilder(BattleBuilder):
         catch.pop("quantity", None)
         balls = {"balls_left": block.safari_balls} if block.safari_balls is not None else {}
         ball_facts = {**catch, **balls}
-        tactic_facts = {
-            key: value for key, value in ball_facts.items() if key != "catch_chance_pct"
-        }
+        chance = catch.get("catch_chance_pct")
+        odds = "; ".join(filter(None, (
+            f"catch chance {span(chance, '%')}" if chance else "",
+            f"{block.safari_balls} balls left" if block.safari_balls is not None else "",
+        )))
         balls_known = block.safari_balls is not None
         options = (
             Option(
                 id="safari_ball",
                 label="Throw a Safari Ball",
-                description="Throw one Safari Ball; the catch can fail and the Pokemon may flee.",
+                description=f"{odds or 'the catch can fail'}; the Pokemon may flee afterwards.",
                 legality=(
                     Legality.UNAVAILABLE
                     if block.safari_balls == 0
@@ -100,7 +105,7 @@ class CompleteBattleBuilder(BattleBuilder):
                     if balls_known
                     else Legality.UNKNOWN
                 ),
-                facts={**ball_facts, "action": "ball", "uses_turn": True},
+                facts={**ball_facts, "action": "ball"},
                 executor_ref=R.SAFARI_ACTION if balls_known and block.safari_balls != 0 else None,
                 executor_args={"entry": 0},
                 postcondition_ref=R.PC_SAFARI if balls_known and block.safari_balls != 0 else None,
@@ -113,7 +118,7 @@ class CompleteBattleBuilder(BattleBuilder):
                     "Bait lowers the catch factor and makes fleeing less likely for a few turns."
                 ),
                 legality=Legality.CONDITIONAL,
-                facts={**tactic_facts, "action": "bait", "uses_turn": True},
+                facts={"action": "bait"},
                 executor_ref=R.SAFARI_ACTION,
                 executor_args={"entry": 1},
                 postcondition_ref=R.PC_SAFARI,
@@ -126,7 +131,7 @@ class CompleteBattleBuilder(BattleBuilder):
                     "A rock raises the catch factor and makes fleeing more likely for a few turns."
                 ),
                 legality=Legality.CONDITIONAL,
-                facts={**tactic_facts, "action": "rock", "uses_turn": True},
+                facts={"action": "rock"},
                 executor_ref=R.SAFARI_ACTION,
                 executor_args={"entry": 2},
                 postcondition_ref=R.PC_SAFARI,
@@ -137,7 +142,7 @@ class CompleteBattleBuilder(BattleBuilder):
                 label="Run away",
                 description="Leave the Safari encounter immediately.",
                 legality=Legality.LEGAL,
-                facts={**tactic_facts, "action": "run", "escape_chance_pct": 100},
+                facts={"action": "run", "escape_chance_pct": 100},
                 executor_ref=R.SAFARI_ACTION,
                 executor_args={"entry": 3},
                 postcondition_ref=R.PC_SAFARI,
@@ -198,8 +203,8 @@ class CompleteBattleBuilder(BattleBuilder):
             "battle.bag": self._bag,
         }
         draft = handlers.get(inner, self._action)(ctx, view, domain.decision.phase)
-        return FrameDraft(
-            options=draft.options,
+        return replace(
+            draft,
             state_fingerprint=fingerprint(
                 ctx.scene.scene_id,
                 battler=domain.decision.battler,
@@ -215,7 +220,11 @@ class CompleteBattleBuilder(BattleBuilder):
         options = []
         chooser = domain.decision.battler
         chosen = domain.block.battler_at(chooser) if chooser is not None else None
-        move = chosen.chosen_move if chosen is not None else 0
+        # gChosenMoveByBattler still holds last turn's move here: the cursor says which it is.
+        cursor = getattr(getattr(ctx.snapshot.ui, "battle", None), "move_cursor", ())
+        slot = cursor[chooser] if chosen is not None and chooser < len(cursor) else None
+        moves = chosen.moves if chosen is not None else ()
+        move = next((one.move_id for one in moves if one.slot == slot), 0)
         move_info = domain.block.lookups.moves.get(move)
         target_mask = move_info.target if move_info is not None else 0
         allow_self = bool(target_mask & (K.MOVE_TARGET_USER_OR_SELECTED | K.MOVE_TARGET_USER))

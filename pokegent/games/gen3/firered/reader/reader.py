@@ -440,7 +440,8 @@ class FireRedReader:
             return value
 
         player = self._parse_player(collector, sb1, sb2, avatar, callback2)
-        allow_empty = storage_box_option == 1
+        # DEPOSIT and MOVE take a member out; the party closes ranks only when it is put down.
+        allow_empty = storage_box_option in (1, 2)
         if self._party_source == "live":
             assert live_party is not None
             party_raw = live_party[1]
@@ -643,6 +644,14 @@ class FireRedReader:
 
     # -- parsers -----------------------------------------------------------------------
 
+    def _rival(self, sb1: bytes) -> str:
+        """The rival's name; empty when the profile or the save does not have it."""
+        try:
+            offset, size = self._field("rivalName")
+            return decode_gen3_text(sb1[offset : offset + size])
+        except (ProfileError, ValueError):
+            return ""
+
     def _parse_player(
         self,
         collector: _Collector,
@@ -701,6 +710,7 @@ class FireRedReader:
             return None
         return Player(
             name=decode_gen3_text(sb2[name_off : name_off + name_size]),
+            rival=self._rival(sb1),
             play_time=self._parse_play_time(sb2),
             gender="female" if gender_byte else "male",
             tid=tid,

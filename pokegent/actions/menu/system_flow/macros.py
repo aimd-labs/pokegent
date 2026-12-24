@@ -20,6 +20,7 @@ from __future__ import annotations
 from pokegent.actions._exec.menu_executor import grid_cursor_button, select_menu_entry
 from pokegent.actions._exec.models import Advance, ExecutionKind, Tap, WaitUntil
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext
+from pokegent.actions.menu import amount
 from pokegent.actions.menu.dialog import evidence as dialog_evidence
 from pokegent.actions.menu.dialog.macros import (
     _navigate,
@@ -27,6 +28,7 @@ from pokegent.actions.menu.dialog.macros import (
     menu_cursor,
     quantity_bounds,
 )
+from pokegent.actions.menu.system_flow import box, forget, item_pc, naming, tm_case
 from pokegent.actions.menu.system_flow import evidence as E
 from pokegent.actions.menu.system_flow import evidence_endgame as EG
 from pokegent.actions.menu.system_flow import moves as M
@@ -36,24 +38,17 @@ from pokegent.games.gen3.firered.reader.menu_decoders import (
     decode_cursor_menu,
     decode_storage_menu,
 )
-from pokegent.games.gen3.moves.learn import replace_move
+from pokegent.games.gen3.moves.learn import (
+    SUMMARY_MAX_FRAMES,
+    SUMMARY_MAX_INPUTS,
+    replace_move,
+)
 
 HOLD, RELEASE = 4, 4  # a real press: title, menus and credits poll the keys once per frame
 CHECK_EVERY = 4
 #: the long phases (the credits) have nothing to catch within a few frames: look less often
 LONG_CHECK_EVERY = 16
 LONG_WAIT_FRAMES = 2000
-SUMMARY_READY_FRAMES = 240
-SUMMARY_SETTLE_FRAMES = 600
-SUMMARY_INPUT_WAIT = 30
-SUMMARY_MOVE_ROWS = 4  # last known slot index; the appended move-to-learn row is index 4
-SUMMARY_MAX_INPUTS = SUMMARY_MOVE_ROWS + 2
-SUMMARY_MAX_FRAMES = (
-    SUMMARY_READY_FRAMES
-    + SUMMARY_SETTLE_FRAMES
-    + SUMMARY_MAX_INPUTS * (HOLD + SUMMARY_INPUT_WAIT)
-    + 900
-)
 #: after the A of the Hall of Fame the game fades, warps and plays the walk-out scene (input locked,
 #: ~2,000 frames) before the credits: the post-step busy wait has to cover all of it
 HOF_EXIT_SETTLE = 6000
@@ -164,43 +159,26 @@ _SUPPORTED_FOREIGN_CALLBACKS = frozenset(
 )
 
 
+FOREIGN_PAGES = 6
+FOREIGN_ANSWER = 120  # frames in which a page of such a screen has turned
+
+
 def _foreign_screen_back(ctx: StepContext):
-    """Unwind a screen not owned by a family, checking RAM after every B."""
-    obs = ctx
-    for _ in range(4):
+    """Press B until the screen is left. A page of the screen itself takes one B as well."""
+
+    own = E.callback_name(ctx.snapshot.ui)
+    for _ in range(FOREIGN_PAGES):
         obs = yield _tap("b")
-        ui = obs.snapshot.ui
-        callback = (
-            ui.main.callback2.name
-            if ui is not None and ui.valid and ui.main.callback2 is not None
-            else None
-        )
-        if callback in _SUPPORTED_FOREIGN_CALLBACKS:
-            return obs
-        previous = callback
-        obs = yield WaitUntil(
-            lambda current: (
-                current.snapshot.ui is not None
-                and current.snapshot.ui.valid
-                and current.snapshot.ui.main.callback2 is not None
-                and (
-                    current.snapshot.ui.main.callback2.name in _SUPPORTED_FOREIGN_CALLBACKS
-                    or current.snapshot.ui.main.callback2.name != previous
-                )
-            ),
-            max_frames=900,
-            max_wall_s=60.0,
-            check_every=4,
-        )
-        ui = obs.snapshot.ui
-        if (
-            ui is not None
-            and ui.valid
-            and ui.main.callback2 is not None
-            and ui.main.callback2.name in _SUPPORTED_FOREIGN_CALLBACKS
-        ):
-            return obs
-    raise CursorMismatch("foreign screen did not reach a supported callback within 4 B presses")
+        for _ in range(FOREIGN_ANSWER // CHECK_EVERY):
+            if E.callback_name(obs.snapshot.ui) != own:
+                yield WaitUntil(
+                    lambda current: E.callback_name(current.snapshot.ui)
+                    in _SUPPORTED_FOREIGN_CALLBACKS,
+                    max_frames=900, max_wall_s=60.0, check_every=CHECK_EVERY,
+                )  # fmt: skip
+                return
+            obs = yield Advance(CHECK_EVERY)
+    raise CursorMismatch(f"the screen did not close within {FOREIGN_PAGES} B presses")
 
 
 def _wait_for(foreign: frozenset[str]):
@@ -256,39 +234,17 @@ def _new_game(ctx: StepContext):
 
 
 def _select_name_preset(ctx: StepContext):
-    want = int(ctx.args["index"])
-    if want != 0:
-        raise CursorMismatch("only the first preset name is supported")
     # Oak's list starts on NEW NAME (cursor 0); the first preset is cursor 1.
-    obs = yield _tap("down")
-    menu = obs.snapshot.ui.menu.menu if obs.snapshot.ui is not None else None
-    if menu is None or not menu.consistent or menu.cursor_pos != 1:
-        raise CursorMismatch("the first preset cursor was not read back at row 1; A not pressed")
+    want, snapshot = int(ctx.args["index"]) + 1, ctx.snapshot
+    menu = snapshot.ui.menu.menu
+    for _ in range(abs(want - menu.cursor_pos) if menu is not None else 0):
+        snapshot = (yield _tap("down" if menu.cursor_pos < want else "up")).snapshot
+        menu = snapshot.ui.menu.menu
+        if menu is None:
+            break
+    if menu is None or not menu.consistent or menu.cursor_pos != want:
+        raise CursorMismatch(f"the name list's cursor is not on row {want}; A not pressed")
     yield _tap("a")
-
-
-def _accept_name_preset(ctx: StepContext):
-    """Move the naming keyboard cursor to OK, then accept its prefilled game preset."""
-    yield _tap("start")
-    yield WaitUntil(
-        lambda current: bool(
-            current.scene.scene_id == R.NAMING
-            and current.snapshot.ui is not None
-            and current.snapshot.ui.main.naming_cursor_x
-            == (6 if current.snapshot.ui.main.naming_screen_page == 0 else 8)
-            and current.snapshot.ui.main.naming_cursor_y == 2
-        ),
-        max_frames=300,
-        max_wall_s=30.0,
-        check_every=2,
-    )
-    yield _tap("a")
-    yield WaitUntil(
-        lambda current: current.scene.scene_id != R.NAMING,
-        max_frames=900,
-        max_wall_s=60.0,
-        check_every=4,
-    )
 
 
 def _menu_answer(ctx: StepContext):
@@ -447,12 +403,13 @@ def _move_to_box(obs, target_box: int):
     storage = obs.snapshot.storage
     if storage is None:
         raise CursorMismatch("MOVE box navigation requires readable storage")
+    mode = int(storage.box_option)
     if int(storage.cursor_area) == 1:
         current_box = int(storage.current_box)
         yield Tap("b", hold_frames=HOLD, wait_frames=12)
         obs = yield WaitUntil(
             lambda current: bool(
-                _ready_move_cursor_state(current.snapshot, 2) is not None
+                _ready_move_cursor_state(current.snapshot, mode) is not None
                 and int(current.snapshot.storage.current_box) == current_box
                 and int(current.snapshot.storage.cursor_area) == 0
             ),
@@ -472,7 +429,7 @@ def _move_to_box(obs, target_box: int):
         yield Tap("up", hold_frames=HOLD, wait_frames=12)
         obs = yield WaitUntil(
             lambda current: bool(
-                _ready_move_cursor_state(current.snapshot, 2) is not None
+                _ready_move_cursor_state(current.snapshot, mode) is not None
                 and (
                     int(current.snapshot.storage.cursor_area),
                     int(current.snapshot.storage.cursor_position),
@@ -493,7 +450,7 @@ def _move_to_box(obs, target_box: int):
         yield Tap(button, hold_frames=HOLD, wait_frames=12)
         obs = yield WaitUntil(
             lambda current: bool(
-                _ready_move_cursor_state(current.snapshot, 2) is not None
+                _ready_move_cursor_state(current.snapshot, mode) is not None
                 and int(current.snapshot.storage.current_box) != current_box
                 and (button_mode == 1 or int(current.snapshot.storage.cursor_area) == 2)
             ),
@@ -506,7 +463,7 @@ def _move_to_box(obs, target_box: int):
         yield Tap("down", hold_frames=HOLD, wait_frames=12)
         obs = yield WaitUntil(
             lambda current: bool(
-                _ready_move_cursor_state(current.snapshot, 2) is not None
+                _ready_move_cursor_state(current.snapshot, mode) is not None
                 and int(current.snapshot.storage.current_box) == target_box
                 and int(current.snapshot.storage.cursor_area) == 0
             ),
@@ -518,15 +475,23 @@ def _move_to_box(obs, target_box: int):
     return obs
 
 
+def _on_the_grid(obs):
+    """From the box's name or the buttons, where a menu of the box leaves the cursor, back down."""
+    storage = obs.snapshot.storage
+    if storage is None or int(storage.cursor_area) not in (2, 3):
+        return obs
+    return (yield from _move_to_box(obs, int(storage.current_box)))
+
+
 def _move_to_party(obs):
     """Open the party panel from the box grid, verifying each cursor transition in RAM."""
     storage = obs.snapshot.storage
     if storage is None:
         raise CursorMismatch("MOVE party navigation requires readable storage")
+    mode = int(storage.box_option)
     if int(storage.cursor_area) == 1:
         return obs
-    if int(storage.cursor_area) != 0:
-        raise CursorMismatch("MOVE party navigation must start on the box grid")
+    obs = yield from _on_the_grid(obs)
     while int(obs.snapshot.storage.cursor_area) == 0:
         old_cursor = (
             int(obs.snapshot.storage.cursor_area),
@@ -535,7 +500,7 @@ def _move_to_party(obs):
         yield Tap("down", hold_frames=HOLD, wait_frames=12)
         obs = yield WaitUntil(
             lambda current: bool(
-                _ready_move_cursor_state(current.snapshot, 2) is not None
+                _ready_move_cursor_state(current.snapshot, mode) is not None
                 and (
                     int(current.snapshot.storage.cursor_area),
                     int(current.snapshot.storage.cursor_position),
@@ -555,7 +520,7 @@ def _move_to_party(obs):
         yield Tap("left", hold_frames=HOLD, wait_frames=12)
         obs = yield WaitUntil(
             lambda current: bool(
-                _ready_move_cursor_state(current.snapshot, 2) is not None
+                _ready_move_cursor_state(current.snapshot, mode) is not None
                 and int(current.snapshot.storage.cursor_area) == 3
                 and int(current.snapshot.storage.cursor_position) == 0
             ),
@@ -568,7 +533,7 @@ def _move_to_party(obs):
     return (
         yield WaitUntil(
             lambda current: bool(
-                _ready_storage_cursor(current.snapshot, 2) is not None
+                _ready_storage_cursor(current.snapshot, mode) is not None
                 and int(current.snapshot.storage.cursor_area) == 1
             ),
             max_frames=120,
@@ -582,6 +547,7 @@ def _move_to_party(obs):
 def _pc_move(ctx: StepContext):
     """Select a RAM-identified Pokémon in MOVE mode and hand the next prompt to the decider."""
     target_pid = int(ctx.args["pid"])
+    yield from _on_the_grid(ctx)
     obs = yield WaitUntil(
         lambda current: _ready_storage_cursor(current.snapshot, 2) is not None,
         max_frames=120,
@@ -867,6 +833,8 @@ def _pc_storage(ctx: StepContext):
     target_pid = int(ctx.args["pid"])
     target_key = f"pokemon:{target_pid}"
     obs = ctx
+    if operation == 0:
+        obs = yield from _on_the_grid(obs)
     obs = yield WaitUntil(
         lambda current: bool(
             (
@@ -1372,6 +1340,11 @@ def _pc_item_result(snapshot, ctx: StepContext) -> bool:
 
 def executor_specs(foreign: frozenset[str] = frozenset(), menus=None) -> tuple[ExecutorSpec, ...]:
     return (
+        *amount.EXECUTORS,
+        *box.EXECUTORS,
+        *item_pc.executor_specs(menus),
+        tm_case.EXECUTOR,
+        forget.EXECUTOR,
         ExecutorSpec(
             R.REF_WAIT,
             ExecutionKind.DETERMINISTIC,
@@ -1397,6 +1370,7 @@ def executor_specs(foreign: frozenset[str] = frozenset(), menus=None) -> tuple[E
             R.REF_ADVANCE_INTRO,
             ExecutionKind.MACRO,
             _advance_intro,
+            autoplay_safe=True,
             allowed_scenes=frozenset(
                 {R.PROFESSOR_TEXT, R.SCRIPT_MOVEMENT, R.GENDER, R.NAMING, R.RIVAL_NAME}
             ),
@@ -1433,7 +1407,7 @@ def executor_specs(foreign: frozenset[str] = frozenset(), menus=None) -> tuple[E
                     "pc.main",
                 }
             ),
-            max_inputs=4,
+            max_inputs=FOREIGN_PAGES,
             max_frames=3600,
             settle_frames=120,
             settle_wall_s=120.0,
@@ -1462,7 +1436,7 @@ def executor_specs(foreign: frozenset[str] = frozenset(), menus=None) -> tuple[E
         ),
         ExecutorSpec(
             R.REF_CLOSE_MENU,
-            ExecutionKind.DETERMINISTIC,
+            ExecutionKind.MACRO,
             _close_menu,
             settle_frames=900,
             settle_wall_s=60.0,
@@ -1505,20 +1479,32 @@ def executor_specs(foreign: frozenset[str] = frozenset(), menus=None) -> tuple[E
             R.REF_SELECT_PRESET,
             ExecutionKind.MACRO,
             _select_name_preset,
-            args={"index": Arg(int, min=0, max=0)},
+            args={"index": Arg(int, min=-1, max=3)},
             allowed_scenes=frozenset({R.RIVAL_NAME}),
-            max_inputs=2,
-            max_frames=60,
+            max_inputs=6,
+            max_frames=120,
             settle_frames=2400,
             settle_wall_s=180.0,
         ),
         ExecutorSpec(
             R.REF_ACCEPT_PRESET,
             ExecutionKind.MACRO,
-            _accept_name_preset,
+            naming.accept,
             allowed_scenes=frozenset({R.NAMING, R.SCRIPT_MOVEMENT}),
             max_inputs=2,
             max_frames=1208,
+            settle_frames=2400,
+            settle_wall_s=180.0,
+            macro_manages_busy=True,
+        ),
+        ExecutorSpec(
+            R.REF_TYPE_NAME,
+            ExecutionKind.MACRO,
+            naming.type_name,
+            args={"name": Arg(str)},
+            allowed_scenes=frozenset({R.NAMING, R.SCRIPT_MOVEMENT, R.FIELD_SCRIPTED_MOVEMENT}),
+            max_inputs=250,
+            max_frames=6000,
             settle_frames=2400,
             settle_wall_s=180.0,
             macro_manages_busy=True,
@@ -1645,7 +1631,7 @@ def executor_specs(foreign: frozenset[str] = frozenset(), menus=None) -> tuple[E
                 "target_slot": Arg(int, min=0, max=29),
             },
             max_inputs=129,
-            max_frames=600,
+            max_frames=3600,
             settle_frames=120,
             settle_wall_s=8.0,
         ),

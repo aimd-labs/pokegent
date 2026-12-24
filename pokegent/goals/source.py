@@ -217,6 +217,7 @@ class ObjectiveSession:
         self._started = False
         self._hold_waiting_reason: str | None = None
         self._rejection: str | None = None
+        self._achieved: str | None = None
         self.revisions_seen: list[int] = []
 
     # -- the GoalSource the Perceiver reads ----------------------------------------------
@@ -297,6 +298,7 @@ class ObjectiveSession:
         if resolved is not None:
             self._story_complete_revision = None
             self.fallback_error = None
+            self._achieved = None
         return Refreshed(warnings, tuple(events), changed=bool(events))
 
     def _switch(self, resolved: ResolvedObjective | None) -> list[ProgressEvent]:
@@ -324,14 +326,23 @@ class ObjectiveSession:
             self.revisions_seen.append(new_rev)
         return events
 
-    def _make_view(self) -> GoalView | None:
+    def current_for(self, snapshot: StateSnapshot) -> GoalView | None:
+        """The view for a frame built from ``snapshot``: achieved is said at once."""
+        if self._view is None or self.done or not self.tracker.met_in(snapshot):
+            return self._view
+        return self._make_view(done=True)
+
+    def _make_view(self, done: bool = False) -> GoalView | None:
         resolved = self._held.resolved
         if resolved is None:
-            return GoalView("", self._rejection) if self._rejection else None
+            note = self._rejection or self._achieved
+            return GoalView("", note) if note else None
         obj = resolved.objective
-        summary = obj.summary()
-        if self.done:
+        summary = obj.summary(resolved.target.what)
+        if done or self.done:
+            # Without kind and item: nothing is missing any more and nothing serves it.
             summary = f"Objective achieved, waiting for the next one. Was: {summary}"
+            return GoalView(obj.goal_id, summary, obj.revision, obj.forbid)
         return GoalView(
             obj.goal_id,
             summary,
@@ -339,7 +350,7 @@ class ObjectiveSession:
             obj.forbid,
             kind=obj.kind,
             target_item=resolved.target.item,
-            target_quantity=resolved.target.quantity,
+            target_quantity=resolved.target.until or resolved.target.quantity,
             level_goals=tuple(
                 (getattr(p, "personality", None), getattr(p, "slot", None), p.min_level)
                 for p in obj.success_probes
@@ -350,6 +361,11 @@ class ObjectiveSession:
     # -- after a perception --------------------------------------------------------------
 
     def record_dex_action(self, frame, option, result) -> None:
+        """Called after every action."""
+        if self._achieved and result.inputs_applied and frame.scene_id.startswith("field."):
+            # That decision has said it. Pages of text before it are turned without being read.
+            self._achieved = None
+        self._note_talk(option, result)
         obj = self.objective
         if (
             not isinstance(self.fallback, DexFallback) or obj is None
@@ -374,6 +390,16 @@ class ObjectiveSession:
             and result.verified_outcome is True
         ):
             self._dex_attempts.rock_used = True
+
+    def _note_talk(self, option, result) -> None:
+        """A verified talk counts at once: a short dialog may be over before the next perception."""
+        target = option.facts.get("target") if option is not None else None
+        if (not isinstance(target, Mapping) or target.get("kind") != "npc"
+                or result.verified_outcome is not True or self._last_snapshot is None):
+            return
+        player, who = self._last_snapshot.player, target.get("local_id")
+        if player is not None and isinstance(who, int):
+            self.tracker.talked_to((player.map_group, player.map_num), who)
 
     def _exhausted_dex(self, snapshot: StateSnapshot) -> Objective | None:
         obj = self.objective
@@ -449,6 +475,8 @@ class ObjectiveSession:
                     clear_completed=clear_completed,
                 )
                 if committed and clear_completed:
+                    what = self._held.resolved.target.what
+                    self._achieved = f"none set (achieved: {objective.summary(what)})"
                     events += self.refresh().events
                 elif not committed and clear_completed and self.fallback is not None:
                     current = self.store.current()

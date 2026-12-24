@@ -123,6 +123,10 @@ SUMMARY_SETUP_CALLBACK = "CB2_SetUpPSS"  # loads the summary screen (the move-to
 PC_STORAGE_CALLBACK = "CB2_PokeStorage"
 PC_STORAGE_TASK = "Task_PokeStorageMain"
 PC_STORAGE_SELECTED_MON_TASK = "Task_OnSelectedMon"
+#: Tasks of the storage screen without a name in the profile (Thumb address, FireRed Rev0).
+PC_STORAGE_RELEASE, PC_STORAGE_WALLPAPER = "0x808decc", "0x808e83c"
+ITEM_PC_OPENS = "fn:0x0810D4A0"  # item_pc.c, the screen is being built
+PC_STORAGE_MOVES = ("0x808d020", "0x808d26c", "0x808e688")  # only something being drawn
 PC_MENU_TASK = "Task_PCMainMenu"
 PLAYER_PC_MENU_TASK = "Task_TopMenuHandleInput"
 PLAYER_PC_ITEM_MENU_TASK = "Task_TopMenu_ItemStorageSubmenu_HandleInput"
