@@ -203,3 +203,42 @@ def test_the_attempt_bound_is_three_and_reported(tmp_path):
 
     assert rc._bounded_profile_attempt(settles) == "built"
     assert len(calls) == 5
+
+
+def test_unchanged_bytes_are_parsed_once_and_an_edit_is_parsed_again(tmp_path, monkeypatch):
+    from pokegent.games.gen3.firered.rom import profile_input as pi
+
+    path = _copy_profiles(tmp_path)
+    parses = []
+    real = pi.yaml.safe_load
+    monkeypatch.setattr(pi.yaml, "safe_load", lambda raw: parses.append(1) or real(raw))
+    pi._parse.cache_clear()
+    # A field frame asks for the cache path many times; only the first reading pays for YAML.
+    digests = {pi.load_profile_input(path).sha256 for _ in range(5)}
+    assert len(digests) == 1 and len(parses) == 1
+    _touch(path)
+    assert pi.load_profile_input(path).sha256 not in digests
+    assert len(parses) == 2
+
+
+def test_a_shared_document_is_read_only_at_every_level(tmp_path):
+    _, snapshot = _snapshot(tmp_path)
+
+    def walk(value):
+        assert not isinstance(value, (dict, list)), type(value)
+        for item in value.values() if hasattr(value, "values") else (
+            value if isinstance(value, tuple) else ()
+        ):
+            walk(item)
+
+    walk(snapshot.document)
+
+
+def test_an_unreadable_document_is_refused_every_time(tmp_path):
+    from pokegent.games.gen3.firered.rom import profile_input as pi
+
+    path = _copy_profiles(tmp_path)
+    path.write_text("- not a mapping\n", encoding="utf-8")
+    for _ in range(2):
+        with pytest.raises(rom_data.ProfileError):
+            pi.load_profile_input(path)
