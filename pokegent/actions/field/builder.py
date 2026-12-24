@@ -787,6 +787,18 @@ class FieldBuilder:
             result.error_code if failed and not interrupted and not clear_typed else None,
             clear=clear_typed, window=window,
         )
+        # A terminal APPLIED outcome (the executor's destination verifier is satisfied) retires
+        # the shared option/map/capability failure row.  The field macro no longer pre-pops on
+        # warp map-key match, so a rejected arrival (UNCERTAIN) keeps its prior failures and
+        # the option stays demotable until a landing is actually verified (Refs #719).
+        if state is not None and not interrupted and result.status is ActionStatus.APPLIED:
+            self.ledger.record_success(
+                self.ledger.key(
+                    option_id,
+                    (state.identity.group, state.identity.number),
+                    capability_signature(snapshot),
+                )
+            )
 
     def _fly_map(self, ctx: BuildContext) -> FrameDraft:
         """Recover a Fly map left open across restart, using only typed RAM evidence."""

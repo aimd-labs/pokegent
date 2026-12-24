@@ -3759,13 +3759,16 @@ class FieldMacros:
                         return
                     continue
                 if outcome == "left_map":
-                    # a planned warp / edge, or an unplanned map change: the walk is over either way
-                    planned = expect_map is not None and (
-                        expect_map == (-1, -1) or _map_key(walk.state) == expect_map
-                    )
-                    if planned:
-                        self.ledger.record_success(key)
-                    else:
+                    # a planned warp / edge, or an unplanned map change: the walk is over either
+                    # way.  The map key matching the destination is only the macro's *first*
+                    # evidence: the executor's destination-tile verifier can still reject the
+                    # arrival (``arrival_tile_mismatch``), in which case this attempt must NOT
+                    # retire prior failures.  Success is the runner's verdict (APPLIED) -- the
+                    # builder's ``record_action_result`` pops the shared row then (Refs #719).
+                    if not (
+                        expect_map is not None
+                        and (expect_map == (-1, -1) or _map_key(walk.state) == expect_map)
+                    ):
                         reason = "unexpected_map"
                     return
                 if outcome == "failed":
@@ -3918,7 +3921,9 @@ class FieldMacros:
                 return
             if not _left(walk.obs, start_map):
                 walk.obs = yield WaitUntil(lambda o: _left(o, start_map), max_frames=60)
-            self.ledger.record_success(key)
+            # The map key changing is not proof of the destination tile: the executor's
+            # destination verifier still runs after this macro.  Do not pre-retire the shared
+            # failure row here -- a rejected arrival must keep prior failures (Refs #719).
         except GeneratorExit:
             # the executor dropped the macro: a bound ran out while we waited for the effect
             dropped = True
