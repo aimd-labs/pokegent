@@ -12,7 +12,7 @@ import yaml
 
 from pokegent.env import get_system1_env
 
-_EXTERNAL_KEYS = frozenset({"port", "walk_step_limit", "free_actions"})
+_EXTERNAL_KEYS = frozenset({"port", "walk_step_limit", "free_actions", "wait_liveness_interval"})
 _CONSUMED_KEYS = {
     # Canonical names are forwarded to SystemOneConfig; these user-config aliases are
     # translated by to_legacy_config below.
@@ -257,6 +257,13 @@ def load_user_config(
         raise ValueError("external.free_actions must be a boolean")
     if free_actions and result["decider"] not in {"agent", "external"}:
         raise ValueError("external.free_actions requires decider: agent")
+    wait_liveness_interval = result["external"].get("wait_liveness_interval", 60.0)
+    if (
+        not isinstance(wait_liveness_interval, (int, float))
+        or isinstance(wait_liveness_interval, bool)
+        or wait_liveness_interval < 0
+    ):
+        raise ValueError("external.wait_liveness_interval must be a non-negative number")
     hybrid = result["hybrid"]
     threshold = hybrid["escalate_below_confidence"]
     if isinstance(threshold, Mapping):

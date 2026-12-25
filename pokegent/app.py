@@ -324,7 +324,7 @@ _SECTIONS = {
     "emulator": {"realtime_idle_while_deciding"},
     "schema_version": None,
     "autoplay": None,
-    "external": {"walk_step_limit", "free_actions"},
+    "external": {"walk_step_limit", "free_actions", "wait_liveness_interval"},
     "run": {
         "max_steps",
         "deadline_s",
@@ -1217,6 +1217,19 @@ def build_decider(
     if free_actions and kind != "agent":
         # Free mode is the plain agent bridge only; System One and hybrid stay unchanged (#690).
         raise AppError("external.free_actions requires --decider agent")
+    wait_liveness_interval = (
+        external_raw.get("wait_liveness_interval")
+        if isinstance(external_raw, Mapping)
+        else None
+    )
+    if wait_liveness_interval is None:
+        wait_liveness_interval = 60.0
+    if (
+        not isinstance(wait_liveness_interval, (int, float))
+        or isinstance(wait_liveness_interval, bool)
+        or wait_liveness_interval < 0
+    ):
+        raise AppError("external.wait_liveness_interval must be a non-negative number")
     if kind == "first":
         return FirstLegalDecider(), [], None
     if kind == "forced":
@@ -1230,6 +1243,7 @@ def build_decider(
                 external_timeout,
                 autoplay=autoplay or "off",
                 free_actions=free_actions,
+                wait_liveness_interval=wait_liveness_interval,
             )
         except (OSError, ValueError) as exc:
             raise AppError(f"agent decider: {exc}") from None

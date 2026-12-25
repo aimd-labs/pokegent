@@ -410,9 +410,12 @@ class ExternalDecider:
         *,
         autoplay: str = "off",
         free_actions: bool = False,
+        wait_liveness_interval: float = 60.0,
     ) -> None:
         if not isinstance(free_actions, bool):
             raise ValueError("free_actions must be a boolean")
+        if wait_liveness_interval and wait_liveness_interval < 1.0:
+            raise ValueError("wait_liveness_interval must be >= 1.0 (or 0 to disable)")
         #: Free mode (#690): the agent may also answer ``press(direction, duration)``.
         self.free_actions = free_actions
         self._direct_request: dict[str, Any] | None = None
@@ -454,6 +457,7 @@ class ExternalDecider:
         self._capture_identity: dict[str, Any] | None = None
         self._server = ThreadingHTTPServer(("127.0.0.1", port), self._handler())
         self.port = self._server.server_address[1]
+        self._wait_liveness_interval = wait_liveness_interval
         self._briefing: dict[str, Any] = {"schema": "briefing/1", "summary": "No game frame yet."}
         self._objective_store: Any = None
         self._objective_status: Any = None
@@ -466,6 +470,8 @@ class ExternalDecider:
         self._rejected_choice_option: str | None = None
         self._rejected_choice_repeats = 0
         self._agent_request_observer: Any = None
+        self._wait_liveness_observer: Any = None
+        self._last_liveness_at: float | None = None
         self._planning_lock = threading.RLock()
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
@@ -860,6 +866,7 @@ class ExternalDecider:
                 )
             self._frame = served_frame
             self._frame_published_at = time.monotonic()
+            self._last_liveness_at = self._frame_published_at
             self._interrupt_requested.clear()
             self._macro_running = False
             self._choice = None
@@ -928,6 +935,25 @@ class ExternalDecider:
                     raise DeciderTimeout(self._stop_reason)
                 refresh = self._pending_frame_refresh
                 served_frame_id = self._frame["frame_id"] if self._frame is not None else None
+                liveness = self._wait_liveness_observer
+                if (
+                    callable(liveness)
+                    and self._wait_liveness_interval > 0
+                    and self._last_liveness_at is not None
+                    and time.monotonic() - self._last_liveness_at >= self._wait_liveness_interval
+                ):
+                    now = time.monotonic()
+                    self._last_liveness_at = now
+                    frame_id_now = self._frame["frame_id"] if self._frame is not None else None
+                    # Telemetry only: never retire the frame, never mutate state. A concurrent
+                    # choice must still win, so the observer runs outside the condition.
+                    self._condition.release()
+                    try:
+                        self._notify_wait_liveness(
+                            liveness, frame_id_now, served_frame_id, now - self._frame_published_at
+                        )
+                    finally:
+                        self._condition.acquire()
                 if callable(refresh):
                     # Rebuilding may re-plan a route and take seconds. Never hold the condition
                     # while invoking runner-owned refresh code; a concurrent choice wins.
@@ -978,6 +1004,7 @@ class ExternalDecider:
                         self._capture_identity = _capture_identity(frame)
                         self._frame["frame_id"] = f"external-{self._sequence}"
                         self._frame_published_at = time.monotonic()
+                        self._last_liveness_at = self._frame_published_at
                         self._frame[_CAPTURE_IDENTITY_KEY] = dict(self._capture_identity)
                         self._frame.pop(_CAPTURE_EVIDENCE_KEY, None)
                         self._frame["objective"] = updated_payload["state"].get("objective")
@@ -1077,6 +1104,10 @@ class ExternalDecider:
     def bind_agent_request(self, observer: Any) -> None:
         """Observe an agent frame after it is published, before waiting for its choice."""
         self._agent_request_observer = observer
+
+    def bind_wait_liveness(self, observer: Any) -> None:
+        """Observe long external waits for telemetry (never retires or mutates the frame)."""
+        self._wait_liveness_observer = observer
 
     def take_decided_frame(self) -> DecisionFrame | None:
         """Return the frame atomically paired with the most recent accepted choice."""
@@ -1391,6 +1422,16 @@ class ExternalDecider:
             observer(frame_id, frame)
         except Exception:
             logging.getLogger(__name__).debug("agent request observer failed", exc_info=True)
+
+    @staticmethod
+    def _notify_wait_liveness(
+        observer: Any, frame_id: str | None, since_frame_id: str | None, elapsed_s: float
+    ) -> None:
+        """Best-effort telemetry for a still-open external wait; never retires the frame."""
+        try:
+            observer(frame_id, since_frame_id, elapsed_s)
+        except Exception:
+            logging.getLogger(__name__).debug("wait liveness observer failed", exc_info=True)
 
     def choose(self, body: Any) -> dict[str, Any]:
         if isinstance(body, dict) and "press" in body:
