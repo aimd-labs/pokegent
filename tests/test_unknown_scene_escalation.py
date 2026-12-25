@@ -287,17 +287,23 @@ def test_uncertain_firered_text_cannot_confirm(harness, field_message_ram, case)
     h = harness(ui_from_ram=ram, choices=("tap:a",), typed_choice="tap:a")
     frame = h.perceiver.perceive("before").frame
     assert frame.scene_id == "scene.unknown"
+    # owner policy (issue #934): with live text on an unknown screen B is withheld too, so
+    # no tap of any kind may be offered; the run pauses for review without pressing anything
+    assert not any(oid.startswith("tap:") for oid in frame.chooseable_ids())
     result = h.executor.execute(frame, "tap:a")
     assert h.runner.run().status is RunStatus.SAFE_PAUSE
     assert result.error_code is ErrorCode.E_UNKNOWN_OPTION
     assert not result.input_trace and not h.buttons_pressed
-    assert h.offers
-    assert all("tap:a" not in offer.chooseable_ids() for offer, _ in h.offers)
+    assert not any(oid.startswith("tap:") for f, _ in h.offers for oid in f.chooseable_ids())
 
 
 def test_callback_change_discards_pending_unknown_input(harness, field_message_ram):
     ram = field_message_ram
-    ram.task(1, "Task_ShopMenu")
+    # a clean unknown screen: no live message text, no message box task, no active script
+    # -> B is offerable
+    ram.port.poke(ram.addr("sTextPrinters") + U.TP_ACTIVE, b"\x00")
+    ram.port.poke(ram.addr("gTasks") + U.TASK_IS_ACTIVE, b"\x00")
+    ram.port.poke(ram.addr("sGlobalScriptContextStatus"), b"\x02")  # shutdown -> not running
     h = harness(ui_from_ram=ram)
     frame = h.perceiver.perceive("before").frame
     assert frame.scene_id == "scene.unknown" and "tap:b" in frame.chooseable_ids()
@@ -350,14 +356,18 @@ def test_unknown_offered_to_agent_with_bounded_real_execution(harness):
     assert not h.calls
     for frame, request in h.offers:
         assert frame.scene_id == "scene.unknown"
-        assert set(frame.chooseable_ids()) == {
-            "wait:30", "tap:b", "tap:up", "tap:down", "tap:left", "tap:right",
-        }
+        assert set(frame.chooseable_ids()) == {"wait:30", "tap:b"}
         assert request["metadata"]["escalation_reason"] == "unknown_scene"
         assert request["wait_timeout"] == 300.0 and request["interruptible_wait"]
         assert "screenshot" in str(to_system_one_payload(frame))
     assert all(r.verified_outcome is True and r.progressed is False for r in h.results)
-    assert all(r.elapsed_frames == 3 and len(r.input_trace) == 1 for r in h.results)
+    # the stability-gated macro waits ~2 s (120 frames) before the single B tap (3+8 frames);
+    # the trace records the advance step and the one tap step (a single B input)
+    assert all(
+        r.elapsed_frames == 120 + 3 + 8
+        and [s.kind for s in r.input_trace] == ["advance", "tap"]
+        for r in h.results
+    )
     assert len(h.events.of_type(EventType.DECISION_AGENT_COMPLETED)) == 3
     assert all(e.details["escalation_reason"] == "unknown_scene" for e in
                h.events.of_type(EventType.DECISION_AGENT_REQUESTED))
@@ -410,7 +420,7 @@ def test_wait_only_and_independent_opt_in_remain_agent_bounded(harness, kwargs):
 
 
 def test_alternating_options_and_position_changes_cannot_renew_window(harness):
-    h = harness(choices=("tap:left", "tap:right", "tap:b"), oscillate=True)
+    h = harness(choices=("tap:b", "wait:30"), oscillate=True)
     assert h.runner.run().status is RunStatus.SAFE_PAUSE
     assert len(h.offers) == 3
 

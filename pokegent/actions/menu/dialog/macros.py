@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 
-from pokegent.actions._exec.models import ExecutionKind, Step, Tap, WaitUntil
+from pokegent.actions._exec.models import Advance, ExecutionKind, Step, Tap, WaitUntil
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext
 from pokegent.actions.menu.dialog import builder as B
 from pokegent.actions.menu.dialog import evidence as E
@@ -240,6 +240,15 @@ def executor_specs(
 ) -> tuple[ExecutorSpec, ...]:
     yes_no_scenes = frozenset({E.YES_NO, E.HEAL_OFFER})
     return (
+        ExecutorSpec(
+            B.REF_DIALOG_TAP, ExecutionKind.ATOMIC, _press("b"),
+            autoplay_safe=True, settle_frames=60, settle_wall_s=4.0,
+        ),
+        ExecutorSpec(
+            B.REF_DIALOG_WAIT, ExecutionKind.DETERMINISTIC,
+            lambda ctx: Advance(B.DIALOG_WAIT_FRAMES), max_frames=B.DIALOG_WAIT_FRAMES,
+            settle_frames=30, settle_wall_s=2.0,
+        ),
         ExecutorSpec(
             B.REF_WAIT_TEXT,
             ExecutionKind.DETERMINISTIC,

@@ -84,9 +84,11 @@ def test_slot_machine_screen_offers_leave_and_wait_only():
     draft = DialogBuilder().build(_ctx(_snap(ui=_slot_ui()), D.SLOT_MACHINE))
     assert [option.id for option in draft.options] == ["leave_slot", "wait"]
     leave = draft.options[0]
-    assert leave.executor_ref == "keys.tap"
+    # dialog-local primitives, not the field-aware keys (issue #934 portability: the slot
+    # screen must stay playable in assemblies without an open field).
+    assert leave.executor_ref == "dialog.tap"
     assert leave.executor_args == {"button": "B"}
-    assert leave.postcondition_ref == "keys.pressed"
+    assert leave.postcondition_ref == "dialog.advanced"
     # A bets Coins on this screen: no option may press it.
     assert not any(option.executor_args.get("button") == "A" for option in draft.options)
     assert draft.context.get("slot_machine") is True

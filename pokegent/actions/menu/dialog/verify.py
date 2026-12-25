@@ -122,12 +122,21 @@ def _list_moved(v: VerifyContext) -> bool:
     return now is not None and now != list_position(v.before)
 
 
+def _dialog_advanced(v: VerifyContext) -> bool:
+    """The dialog-local tap/wait advanced the game; not a guessed screen outcome."""
+    before, after = v.before.emulator_frame, v.after.emulator_frame
+    return (v.after.usable and before is not None and after is not None and after > before)
+
+
 def verifier_specs(sidecar: TextSidecar | None = None) -> tuple[VerifierSpec, ...]:
     return (
         VerifierSpec(
             B.POST_TEXT_SETTLED, _text_settled_for(sidecar), max_frames=60, max_wall_s=5.0
         ),
         VerifierSpec(B.POST_BOX_MOVED_ON, _box_moved_on, max_frames=120, max_wall_s=8.0),
+        VerifierSpec(
+            B.POST_DIALOG_ADVANCED, _dialog_advanced, max_frames=180, max_wall_s=8.0,
+        ),
         VerifierSpec(
             B.POST_FALLBACK_PROGRESS,
             _fallback_progressed_for(sidecar),

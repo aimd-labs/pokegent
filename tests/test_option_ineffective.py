@@ -82,14 +82,14 @@ def test_signature_change_resets_count(harness, monkeypatch, change):
 
 def test_different_options_have_independent_counts(harness):
     h = harness(amount=999)
-    for oid in ("tap:b", "tap:up", "tap:b", "tap:up"):
+    for oid in ("tap:b", "wait:30", "tap:b", "wait:30"):
         frame = _step(h, oid)
         assert all("ineffective" not in o.facts for o in frame.options)
     frame = _step(h, "tap:b")
     assert frame.get("tap:b").facts["ineffective_count"] == 3
-    assert "ineffective" not in frame.get("tap:up").facts
-    frame = _step(h, "tap:up")
-    assert frame.get("tap:up").facts["ineffective_count"] == 3
+    assert "ineffective" not in frame.get("wait:30").facts
+    frame = _step(h, "wait:30")
+    assert frame.get("wait:30").facts["ineffective_count"] == 3
     assert len(_events(h)) == 2
 
 

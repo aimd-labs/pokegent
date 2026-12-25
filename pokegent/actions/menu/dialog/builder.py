@@ -20,7 +20,6 @@ Rules this file enforces (each has a test):
 from __future__ import annotations
 
 from pokegent.actions._exec.contracts import ActionContract, ExpectedState
-from pokegent.actions.keys import POST_PRESSED, REF_TAP, REF_WAIT
 from pokegent.actions.menu.dialog import evidence as E
 from pokegent.actions.menu.dialog.prompts import (
     PromptInfo,
@@ -51,9 +50,16 @@ REF_CANCEL_LIST = "dialog.cancel_list"
 REF_CANCEL_CHOICE = "dialog.cancel_choice"
 REF_SCROLL_LIST = "dialog.scroll_list"
 REF_PC_STORAGE_ERROR = "dialog.dismiss_pc_storage_error"
+# dialog-local primitives for the slot machine screen. They must NOT depend on the field-aware
+# keys executors (keys.tap/keys.wait are only registered when the field is open): the slot screen
+# is a dialog-family scene and must stay playable in any assembly that registers this family.
+REF_DIALOG_TAP = "dialog.tap"
+REF_DIALOG_WAIT = "dialog.wait"
+DIALOG_WAIT_FRAMES = 90
 
 POST_TEXT_SETTLED = "dialog.text_settled"
 POST_BOX_MOVED_ON = "dialog.box_moved_on"
+POST_DIALOG_ADVANCED = "dialog.advanced"
 POST_FALLBACK_PROGRESS = "dialog.fallback_progressed"
 POST_PROMPT_CLOSED = "dialog.prompt_closed"
 WATERFALL_POSTCONDITION = "field.waterfall_done"
@@ -158,20 +164,20 @@ class DialogBuilder:
             label="Leave the game machine",
             description="Press B to quit the slot machine; the game asks for confirmation first.",
             legality=Legality.LEGAL,
-            executor_ref=REF_TAP,
+            executor_ref=REF_DIALOG_TAP,
             executor_args={"button": "B"},
-            postcondition_ref=POST_PRESSED,
+            postcondition_ref=POST_DIALOG_ADVANCED,
             risk=Risk.LOW,
             verb="LEAVE_SLOT",
             facts={"inputs": 1, "coin_spend": False},
         )
         wait = Option(
             id="wait",
-            label="Wait half a second",
+            label="Wait a moment",
             description="Let the slot machine run without pressing a button.",
             legality=Legality.LEGAL,
-            executor_ref=REF_WAIT,
-            postcondition_ref=POST_PRESSED,
+            executor_ref=REF_DIALOG_WAIT,
+            postcondition_ref=POST_DIALOG_ADVANCED,
             risk=Risk.LOW,
             verb="WAIT_FOR_TEXT",
             facts={"inputs": 0},
