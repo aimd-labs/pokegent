@@ -233,7 +233,26 @@ class NavigationAdapter:
                         blocked_choice_step=decision.blocked_choice_step,
                     )
         elif target is not None:
-            plan = train_plan or self.planner.plan(start, target, capabilities, live=state)
+            if (
+                getattr(resolved.objective, "kind", None) in {"dex", "collect"}
+                and getattr(resolved.target, "species", None) is None
+                and target.map_key == current
+            ):
+                # #901: a sealed Safari Zone map hides its exits from the option legality, so a
+                # map-level plan for a count/hunt-all goal standing on its target map returns a
+                # cost-0 empty route and the agent bashes the border. Reuse the training
+                # resolution: route to the nearest reachable encounter tile inside the zone (or
+                # a typed blocked reason when the map has none).
+                _tile_target, _tile_plan = self._train_target(
+                    start, target, capabilities, state, resolved,
+                )
+                if objective_frame_budget_exhausted():
+                    return self._abandon(cache_key, OBJECTIVE_FRAME_BUDGET_FACT)
+                plan = _tile_plan
+            else:
+                plan = train_plan or self.planner.plan(
+                    start, target, capabilities, live=state,
+                )
             if objective_frame_budget_exhausted():
                 return self._abandon(cache_key, OBJECTIVE_FRAME_BUDGET_FACT)
         else:
