@@ -37,6 +37,7 @@ import json
 import os
 import struct
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -222,6 +223,36 @@ class EvolutionData:
     method: int
     parameter: int
     target_species: int
+
+
+#: evolution methods the engine can actually drive (FRLG layout).  Level-up (1/4),
+#: item/stone (7) and friendship (2/3) evolutions are driveable; trade (5) and
+#: trade-with-item (6, e.g. Porygon->Porygon2 with Upgrade) are not.
+DRIVEABLE_EVOLUTION_METHODS = frozenset({1, 2, 3, 4, 7})
+
+
+@lru_cache(maxsize=1)
+def load_evolution_table(path: str | Path | None = None) -> tuple[tuple[EvolutionData, ...], ...]:
+    """Return the decoded ``gEvolutionTable`` as one tuple of rows per species id.
+
+    Reads ``runtime_tables.json`` from the verified ROM data cache, the same
+    artifact ``GameTables.from_cache`` rehydrates; exists so admission facts can
+    compute an engine-reachable species closure without decoding the whole table.
+    """
+    if path is None:
+        from pokegent.games.gen3.firered.rom.rom_cache import ensure
+
+        source = ensure(None) / "runtime_tables.json"
+    else:
+        source = Path(path)
+    document = json.loads(source.read_text(encoding="utf-8"))
+    rows = document.get("evolutions")
+    if not isinstance(rows, list):
+        raise ValueError(f"generated evolution table is not a list: {source}")
+    return tuple(
+        tuple(EvolutionData(**entry) for entry in species_rows if entry.get("target_species"))
+        for species_rows in rows
+    )
 
 
 @dataclass(frozen=True)
