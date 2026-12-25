@@ -381,11 +381,13 @@ class Route:
         # A species goal plans to its wild maps; a count/hunt-all goal standing on its target map
         # (issue #901: a sealed Safari Zone has no reachable exit) must still route to a wild tile
         # inside the zone instead of serving a cost-0 empty plan the agent then bashes borders on.
+        # Dex-only: a collect-with-item goal on its target map must keep the item plan, not grass
+        # (#917 item 3).
         to_grass = (
             resolved.target.species is not None
             and map_key in resolved.navigation_map_keys
         ) or (
-            getattr(resolved.objective, "kind", None) in {"dex", "collect"}
+            getattr(resolved.objective, "kind", None) == "dex"
             and resolved.target.species is None
             and resolved.target.map_key is not None
             and map_key == resolved.target.map_key

@@ -373,6 +373,35 @@ def test_a_count_goal_on_another_map_still_uses_the_plain_plan(monkeypatch):
     assert plain_calls[0] is goal
 
 
+def test_a_collect_item_goal_on_its_target_map_keeps_the_item_plan(monkeypatch):
+    """#917 item 3: a collect-with-item goal standing on its target map must
+    NOT be rerouted to grass -- it keeps the item plan; only dex count goals
+    on their target map walk to grass."""
+    monkeypatch.setattr("pokegent.navigation.capabilities.from_snapshot",
+                        lambda _snap: facts(flags=[HIDES]))
+    story = Told(room(TOWN), room(HOUSE))
+    monkeypatch.setattr(story, "errand", lambda deed, _goal: deed)
+    grass_calls, plain_calls = [], []
+    step = NavigationEdge("step", NavigationNode(*TOWN, 3, 2), NavigationNode(*TOWN, 3, 1),
+                          "walk", 1)  # fmt: skip
+    people = SimpleNamespace(
+        graph=SimpleNamespace(story=story, asked=lambda: frozenset(),
+                              hopeless=frozenset()),
+        plan_to_grass=lambda _snap, goal: grass_calls.append(goal) or plan(step),
+        plan=lambda _snap, goal: plain_calls.append(goal) or plan(step),
+        _plan_cache={})
+    target_ns = SimpleNamespace(
+        species=None, item=1, quantity=1, map_key=TOWN, npc=None)
+    goal = SimpleNamespace(
+        objective=SimpleNamespace(objective_id="goal", revision=1, kind="collect"),
+        navigation_target=None, navigation_map_keys=frozenset(),
+        target=target_ns)
+    route = open_field.Route()
+    route.plan(SimpleNamespace(among_people=people), snapshot(), goal, 0)
+    assert plain_calls and not grass_calls
+    assert plain_calls[0] is goal
+
+
 def test_a_species_goal_in_its_wild_map_walks_to_grass(monkeypatch):
     """The established path stays: species goals on a wild map already plan to tiles."""
     monkeypatch.setattr("pokegent.navigation.capabilities.from_snapshot",
