@@ -4,14 +4,16 @@
 
 - **Using Pokegent:** start with [SETUP.md](SETUP.md), including the user's explicit
   contribution preference. Play-only users are not contributors by default.
-- **Contributing:** read [CONTEXT.md](CONTEXT.md), [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Contributing:** read [the working agreement](docs/working-agreement.md) first: what we are
+  building, the one branch, and what counts as a fix. Then read [CONTEXT.md](CONTEXT.md), [CONTRIBUTING.md](CONTRIBUTING.md)
   and [ROADMAP.md](ROADMAP.md) before changing code. Runtime contracts are in
   [docs/contracts.md](docs/contracts.md), configuration in [docs/configuration.md](docs/configuration.md),
   and objectives in [docs/objective-file.md](docs/objective-file.md).
 
 Use synthetic tests, preserve fail-closed legality, and keep private inputs and generated game data
-outside the repository. Every PR requires maintainer review. Maintainers merge after an
-independent exact-head review and green CI. Contributor or third-party bots never merge.
+outside the repository. Who reviews and merges is in
+[Review and merge policy](CONTRIBUTING.md#review-and-merge-policy). Contributor or third-party bots
+never merge.
 
 For contributors: search existing issues and PRs, use a separate branch/fork, keep changes focused,
 add a meaningful regression test for behavior changes, and record actual checks and limitations.

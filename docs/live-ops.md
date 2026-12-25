@@ -35,6 +35,10 @@ checks and does not provide the production launch guarantee.
 
 ## One game code home
 
+The live game runs a commit of `main`; there is no separate live branch
+([working agreement](working-agreement.md)). Check it before every switch:
+`git fetch origin && git merge-base --is-ancestor <commit> origin/main`.
+
 Use one standalone public clone at the reviewed release and one environment containing its installed
 package. Install the console entry with that environment's installer, for example
 `/opt/pokegent-env/bin/python -m pip install /srv/pokegent`. Inside the sandbox, `pokegent` resolves

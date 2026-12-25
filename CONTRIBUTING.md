@@ -3,6 +3,9 @@
 Humans and agents are welcome under the same evidence and review standards. If you only
 want to play, use [SETUP.md](SETUP.md); contributing is optional.
 
+Read [the working agreement](docs/working-agreement.md) first. It says what we are building, why
+`main` is the only long-lived branch, and what counts as a fix.
+
 ## Contribution workflow (human or agent)
 
 1. Obtain the user's authorization to act under the intended GitHub identity. Search open and
@@ -218,8 +221,9 @@ governance discussion and its receipts).
 (`pokejev-coach[bot]`) owns maintainer merge authority for the repository: it reviews and merges
 PRs onto `main`, its own included, as soon as the `public-checks` suite is green on the exact
 head. No second human review is required in this lane; the acceptance step is the Player's
-in-game test against the merged head. If the Player reports a regression, it is reverted at once
-via a PR. Urgent live hotfixes to `next` follow the same lane with the `next` branch as base.
+in-game test against the merged head, so the live game runs a commit of `main`. If the Player
+reports a regression, it is reverted at once via a PR. Urgent live fixes take the same way: there
+is no second branch for them and there are no backports.
 This decision supersedes the older blanket "never self-merge" wording for the maintainer
 identity; it does not extend merge permission to other bots or contributors.
 

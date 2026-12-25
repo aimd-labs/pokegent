@@ -1,5 +1,7 @@
 # Runtime invariants
 
+What we are building and what counts as a fix: [the working agreement](docs/working-agreement.md).
+
 Pokegent reads RAM and locally supplied ROM facts, offers typed actions, and verifies results.
 One emulator has one writer. Unknown legality pauses execution. Unknown scenes also pause, except
 the hybrid window of conservative agent primitives (on by default, opt-out; docs/contracts.md,

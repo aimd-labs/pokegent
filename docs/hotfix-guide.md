@@ -1,9 +1,18 @@
 # Hotfix guide
 
 For a short-lived coding agent fixing a live blocker with no prior knowledge of the repo. The aim is the
-shortest path from a symptom in a run log to a failing synthetic test to a small diff. Read
-[CONTEXT.md](../CONTEXT.md) first: legality fails closed, so the fix teaches the classifier a callback or
-scene. It never loosens a legality check.
+shortest path from a symptom in a run log to the rule that is wrong, a failing synthetic test and a small
+diff. Read [the working agreement](working-agreement.md) and [CONTEXT.md](../CONTEXT.md) first.
+
+Check these before you touch code:
+
+- **Does it happen on current `main` in open play?** If not, stop and report that with the commit.
+- **Can the agent go on with the buttons (`key:*`) or another choice?** Then it is not a blocker. Report the
+  missing option instead of patching it in a hurry.
+- **Is this the second fix in the same family?** Then the rule is wrong. Stop and report the rule.
+
+The fix makes something readable or possible. It never refuses a goal or hides a choice, and it never skips
+the RAM check of an action.
 
 ## Where things live
 
@@ -110,9 +119,8 @@ asserting on `events.of_type(EventType.RUNTIME_BLOCKED)` and the action counters
 ## Deliverable
 
 A diff and the exact pytest output twice: RED on the unmodified code, green after the fix. Paste both into the
-PR. Name the branch `hotfix/<slug>`, cut from the tag of the release that is actually running, not from main.
-Install that release into its own release directory and add a restart note to `OPS.md` there; never restart the
-live process yourself, and follow [live-ops.md](live-ops.md). Open the PR as `aimd-freelancer` with the RED test
+PR. Name the branch `fix/<issue>-<slug>` and cut it from current `main`; the PR goes to `main`. After the merge
+the live game moves to that commit. Never restart the live process yourself, and follow [live-ops.md](live-ops.md). Open the PR as `aimd-freelancer` with the RED test
 included. Never push to main and never merge; maintainers merge after review (CONTRIBUTING.md).
 
 ## Coach brief template
@@ -120,9 +128,10 @@ included. Never push to main and never merge; maintainers merge after review (CO
 Hand the child one of these. Fill every field; the child has no other context.
 
 ```text
+Reproduced on main: <commit, and what happened there in open play>
 Symptom: <one line, e.g. runner stuck on scene.unknown for N steps at map [g, n]>
 Evidence: <absolute path to events.jsonl and summary.json; the jq line that shows it>
-Hypothesis: <callback X is not claimed by any detector; or option Y is offered but verification fails>
+Hypothesis: <which general rule is wrong, not which place needs an exception>
 Files: <2-4 paths from docs/hotfix-guide.md that apply>
 Box: 15 minutes, 80 iterations. Report at minute 12 even if unfinished.
 Role: diagnosis child | implement child
