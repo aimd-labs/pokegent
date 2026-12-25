@@ -15,7 +15,7 @@ from pokegent.options.models import ChoiceResult, Legality, Option, Risk
 
 
 class FakeExternal:
-    def __init__(self, port, timeout, *, autoplay="off"):
+    def __init__(self, port, timeout, *, autoplay="off", **kwargs):
         self.port = port
         self.offers = []
         self.results = []

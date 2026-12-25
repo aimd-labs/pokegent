@@ -209,9 +209,12 @@ class HybridDecider:
         events: EventSink | None = None,
         shadow: bool = False,
         visual_diagnosis: bool = False,
+        unknown_screenshot_dir: str | None = None,
     ) -> None:
         if not isinstance(shadow, bool):
             raise ValueError("hybrid.shadow must be a boolean")
+        if unknown_screenshot_dir is not None and not isinstance(unknown_screenshot_dir, str):
+            raise ValueError("hybrid.unknown_screenshot_dir must be a string")
         self.shadow = shadow
         if not isinstance(visual_diagnosis, bool):
             raise ValueError("hybrid.visual_diagnosis must be a boolean")
@@ -244,7 +247,10 @@ class HybridDecider:
         self._repeat_count = 0
         self._decision_id: str | None = None
         self.system1 = system1
-        self.agent = ExternalDecider(port, external_timeout, autoplay=autoplay)
+        self.agent = ExternalDecider(
+            port, external_timeout, autoplay=autoplay,
+            unknown_screenshot_dir=unknown_screenshot_dir,
+        )
         # Compatibility attribute; the bridge module is now server.
         self.external = self.agent
         self.escalate_below_confidence = escalate_below_confidence

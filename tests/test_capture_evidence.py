@@ -362,6 +362,44 @@ def test_capture_endpoint_binds_pixels_to_the_pending_decision_and_not_to_a_late
                                            "application/json")
 
 
+def test_unknown_decision_screenshot_is_persisted_once(tmp_path):
+    # Owner review 2026-12-25 (issue #934): every unknown-screen case is logged with the
+    # picture the player saw; the run receives <run>/unknown-<snapshot_seq>.png.
+    source = Source(pair(11, taken_at=time.monotonic()))
+    frame = served()
+    frame["scene"] = "scene.unknown"
+    instance = bridge(source=source, frame=frame)
+    instance.unknown_screenshot_dir = tmp_path
+    code, body, mime = instance.capture_response(instance._frame, png=True)
+    assert (code, mime) == (200, "image/png")
+    assert (tmp_path / "unknown-11.png").read_bytes() == pixel(11)
+    assert len(list(tmp_path.iterdir())) == 1
+    # serving the same decision again does not duplicate or rewrite the log entry
+    code, body, mime = instance.capture_response(instance._frame, png=True)
+    assert (code, mime) == (200, "image/png")
+    assert len(list(tmp_path.iterdir())) == 1
+
+
+def test_unknown_screenshot_not_persisted_for_known_scenes(tmp_path):
+    source = Source(pair(11, taken_at=time.monotonic()))
+    frame = served()
+    frame["scene"] = "scene.text"
+    instance = bridge(source=source, frame=frame)
+    instance.unknown_screenshot_dir = tmp_path
+    code, body, mime = instance.capture_response(instance._frame, png=True)
+    assert (code, mime) == (200, "image/png")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_unknown_screenshot_dir_is_optional_and_fails_open_in_the_serve_path():
+    source = Source(pair(11, taken_at=time.monotonic()))
+    frame = served()
+    frame["scene"] = "scene.unknown"
+    instance = bridge(source=source, frame=frame)
+    code, body, mime = instance.capture_response(instance._frame, png=True)
+    assert (code, mime) == (200, "image/png")
+
+
 def test_capture_rechecks_the_pending_decision_after_the_asynchronous_read():
     """A refresh during the backend read must not serve the older decision's bytes."""
     instance = bridge()

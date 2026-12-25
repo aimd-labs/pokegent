@@ -68,8 +68,8 @@ def test_a_route_step_is_logged_as_the_routes_decision(monkeypatch):
 class _CountingExternal(FakeExternal):
     """The existing fake agent lane, recording whether it was ever offered a choice."""
 
-    def __init__(self, port, timeout, *, autoplay="off"):
-        super().__init__(port, timeout, autoplay=autoplay)
+    def __init__(self, port, timeout, *, autoplay="off", **kwargs):
+        super().__init__(port, timeout, autoplay=autoplay, **kwargs)
         self.offers = []
 
     def offer(self, frame, **kwargs):

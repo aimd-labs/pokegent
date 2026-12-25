@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -421,6 +422,7 @@ class ExternalDecider:
         autoplay: str = "off",
         free_actions: bool = False,
         wait_liveness_interval: float = 60.0,
+        unknown_screenshot_dir: str | None = None,
     ) -> None:
         if not isinstance(free_actions, bool):
             raise ValueError("free_actions must be a boolean")
@@ -428,6 +430,12 @@ class ExternalDecider:
             raise ValueError("wait_liveness_interval must be >= 1.0 (or 0 to disable)")
         #: Free mode (#690): the agent may also answer ``press(direction, duration)``.
         self.free_actions = free_actions
+        #: Where the bound screenshot of every served scene.unknown decision is persisted, so
+        #: the incident can be named afterwards (issue #934, owner review 2026-12-25).
+        self.unknown_screenshot_dir = (
+            Path(unknown_screenshot_dir) if unknown_screenshot_dir else None
+        )
+        self._unknown_screenshot_written: set[int] = set()
         self._direct_request: dict[str, Any] | None = None
         self._forms: tuple[Form, ...] = ()
         if port and not 19700 <= port <= 19799:  # 0 takes any free port
@@ -1319,6 +1327,33 @@ class ExternalDecider:
             "application/json",
         )
 
+    def _persist_unknown_screenshot(self, evidence: Any, identity: Mapping[str, Any]) -> None:
+        """Write the decision screenshot of a scene.unknown decision once per snapshot.
+
+        Requirement from the #934 owner review (2026-12-25): every unknown-screen case is
+        logged with the picture the player saw, so the screen can be named afterwards. The
+        capture layer binds the pixels; this writes them next to the run. Refused or
+        superseded evidence is never persisted.
+        """
+        if getattr(self, "unknown_screenshot_dir", None) is None or not evidence.usable():
+            return
+        sequence = identity.get("snapshot_seq")
+        written = getattr(self, "_unknown_screenshot_written", None)
+        if written is None:
+            written = set()
+            self._unknown_screenshot_written = written
+        if type(sequence) is not int or sequence in written:
+            return
+        if self._frame is None or self._frame.get("scene") != "scene.unknown":
+            return
+        try:
+            self.unknown_screenshot_dir.mkdir(parents=True, exist_ok=True)
+            target = self.unknown_screenshot_dir / f"unknown-{sequence}.png"
+            target.write_bytes(evidence.png)
+            written.add(sequence)
+        except OSError:
+            return
+
     def capture_response(
         self,
         pending: Mapping[str, Any],
@@ -1369,6 +1404,7 @@ class ExternalDecider:
             )
         if png:
             evidence = evidence.scaled(scale)
+        self._persist_unknown_screenshot(evidence, identity)
         with self._condition:
             if not self._pending_capture_current(token, identity):
                 return self._capture_superseded()

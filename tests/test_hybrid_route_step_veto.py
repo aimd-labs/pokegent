@@ -142,7 +142,7 @@ def _decider(
     """A hybrid decider whose agent lane is a recording fake (no HTTP port)."""
 
     class FakeExternal:
-        def __init__(self, port: int, timeout: float, *, autoplay: str = "off") -> None:
+        def __init__(self, port: int, timeout: float, *, autoplay: str = "off", **kwargs) -> None:
             self.port = port
             self.offers: list[dict] = []
 

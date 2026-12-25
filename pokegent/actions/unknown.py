@@ -36,9 +36,24 @@ STABILITY_FRAMES = 120
 TAP_FRAMES = 3
 BUTTONS = ("B",)  # recovery input is B only (owner decision)
 
-#: callbacks that must never receive a blind B even if nothing claimed them. Name entry is
-#: normally claimed by system_flow; the set stays as a hard insurance layer.
+#: callbacks that must never receive a blind B even if nothing claimed them. Name entry and
+#: the evolution scene are normally claimed by system_flow; the set stays as a hard insurance
+#: layer (raw pointers, thumb bit included).
 DENY_CALLBACKS: frozenset[int] = frozenset()
+
+#: task signatures that mean "evolution in progress": a blind B could confirm/advance it
+DENY_TASK_TOKENS: tuple[str, ...] = ("evolution",)
+#: same for saving: only the explicit dialog text and the busy/task gates normally cover it
+DENY_SAVE_TOKENS: tuple[str, ...] = ("save",)
+#: callback labels that mean "evolution / name entry / saving machinery is running"
+DENY_CALLBACK_TOKENS: tuple[str, ...] = ("evolution", "naming", "name_", "save")
+#: UiEvidence sections that must have been READ before a blind B may go out. A missing section
+#: means "not read", which is never safe; ``valid=False`` means unreadable, also never safe
+#: (owner review 2026-12-25: "nur anbieten, wenn Text, Skript, Menü und Tasks wirklich gelesen
+#: wurden"). battle is excluded: None is the legitimate "no battle" state.
+REQUIRED_SECTIONS = ("text", "tasks", "script", "menu", "main")
+#: sections that are optional but, once present, must be readable
+_OPTIONAL_SECTIONS = ("battle",)
 
 
 class UnknownIncidentState:
@@ -70,17 +85,34 @@ def _b_press_is_risky(snapshot: StateSnapshot, ctx: BuildContext) -> bool:
 
     Implements Carlos's exceptions: battle, evolution, saving and name entry are all ruled out
     from RAM evidence (an active battle block, printing text, a running script, locked controls,
-    a busy scene or an open menu). If any check cannot be satisfied, ``True`` is returned so the
-    press is withheld.
+    a busy scene or an open menu). If any check cannot be satisfied or any UiEvidence section is
+    unreadable (``valid=False``), ``True`` is returned so the press is withheld.
     """
+    return _b_press_risky(snapshot, getattr(ctx.scene, "busy", False))
+
+
+def _b_press_risky(snapshot: StateSnapshot, busy: bool) -> bool:
+    """The gate implementation; ``busy`` is the scene's busy flag so the stability macro can
+    re-check a post-wait snapshot without a full BuildContext."""
     ui = snapshot.ui
     if ui is None or not ui.valid:
         return True
-    if ctx.scene.busy:
+    # A section that was not read (missing) or that is unreadable (valid=False) is unknown,
+    # never safe (owner review 2026-12-25). Required sections must be present and readable;
+    # optional sections (battle) must be readable once present.
+    for name in REQUIRED_SECTIONS:
+        section = getattr(ui, name, None)
+        if section is None or getattr(section, "valid", True) is False:
+            return True
+    for name in _OPTIONAL_SECTIONS:
+        section = getattr(ui, name, None)
+        if section is not None and getattr(section, "valid", True) is False:
+            return True
+    if busy:
         return True
     if ui.controls_locked is True:
         return True
-    if getattr(snapshot, "battle", None) is not None:
+    if getattr(snapshot, "battle", None) is not None or ui.main.in_battle is True:
         return True
     if ui.text_printer is not None:
         # live text (printing or waiting for a button): B could act on unread text
@@ -90,7 +122,46 @@ def _b_press_is_risky(snapshot: StateSnapshot, ctx: BuildContext) -> bool:
     sm = ui.menu.menu if ui is not None and ui.valid else None
     if sm is not None and getattr(sm, "window_in_use", False):
         return True
-    return main_callback(snapshot) in DENY_CALLBACKS
+    # Naming screen: any naming field set means the name entry owns the screen (owner review).
+    if (getattr(ui.main, "naming_kind", None) is not None
+            or getattr(ui.main, "naming_screen_state", None) is not None
+            or getattr(ui.main, "naming_text", None) is not None):
+        return True
+    cb = main_callback(snapshot)
+    cb_name = _callback_label(snapshot)
+    if any(token in (cb_name or "").lower() for token in DENY_CALLBACK_TOKENS):
+        return True
+    signatures = tuple(getattr(ui, "task_signatures", ()))
+    if any(token in sig.lower() for sig in signatures for token in DENY_TASK_TOKENS):
+        return True
+    if any(token in sig.lower() for sig in signatures for token in DENY_SAVE_TOKENS):
+        return True
+    return cb in DENY_CALLBACKS
+
+
+def _callback_label(snapshot: StateSnapshot) -> str | None:
+    """The resolved label of callback2 (``None`` when the profile cannot name the pointer)."""
+    ui = snapshot.ui
+    if ui is None or not ui.valid:
+        return None
+    main = getattr(ui, "main", None)
+    cb = getattr(main, "callback2", None) if main is not None else None
+    return getattr(cb, "name", None)
+
+
+def _ui_digest(snapshot: StateSnapshot) -> str | None:
+    """Stable RAM-level fingerprint of the UI the stability gate compares across the wait.
+
+    ``UiEvidence.scene_digest`` covers the stable scene facts only (no I/O counters), so an
+    open dialog, an animation or a changing printer state shows up, while ``state_hash`` noise
+    (counters, timers) does not. This is the closest RAM proxy to "the picture did not change";
+    the real pixels are bound to the decision by the capture layer, never to the executor.
+    """
+    ui = snapshot.ui
+    if ui is None or not getattr(ui, "valid", False):
+        return None
+    digest = getattr(ui, "scene_digest", None)
+    return None if not callable(digest) else digest()
 
 
 class UnknownBuilder:
@@ -153,16 +224,32 @@ class UnknownBuilder:
 def _tap_b_stable(
     ctx, state: UnknownIncidentState
 ) -> Generator[Step, object, None]:
-    """Stability gate + one B: wait ~2 s, re-check the callback is unchanged, then tap B."""
+    """Stability gate + one B: wait ~2 s, verify the UI did not change, re-check every lock,
+    mark the incident BEFORE the press, then tap B exactly once."""
     before = ctx.snapshot
     before_cb = main_callback(before)
+    before_digest = _ui_digest(before)
     after_obs = yield Advance(STABILITY_FRAMES)
     after = getattr(after_obs, "snapshot", None)
-    if after is None or not after.usable or main_callback(after) != before_cb:
+    if after is None or not after.usable:
+        yield Terminal("the screen became unreadable during the stability wait; no B pressed")
+        return
+    if main_callback(after) != before_cb or _ui_digest(after) != before_digest:
         yield Terminal("the screen changed during the stability wait; no B pressed")
         return
-    yield Tap("B", hold_frames=3, wait_frames=8)
+    # Re-check every lock against the post-wait snapshot, exactly like the frame builder:
+    # a screen that MAY have become risky (live text started, a menu opened, controls locked)
+    # must not receive B, and the incident must stay untried so a later clean frame can retry.
+    if not _macro_safe_after(after, ctx.scene):
+        yield Terminal("the screen became risky during the stability wait; no B pressed")
+        return
     state.mark(before_cb)
+    yield Tap("B", hold_frames=3, wait_frames=8)
+
+
+def _macro_safe_after(snapshot: StateSnapshot, scene) -> bool:
+    """``_b_press_is_risky`` for the macro's post-wait snapshot (no BuildContext at hand)."""
+    return not _b_press_risky(snapshot, getattr(scene, "busy", False))
 
 
 def register_unknown_recovery(registries: Registries) -> None:

@@ -154,6 +154,66 @@ def test_b_withheld_when_ui_invalid():
     assert [o.id for o in _draft(ui=invalid_ui).options] == ["wait:30"]
 
 
+@pytest.mark.parametrize("section", ["text", "tasks", "script", "menu", "main", "battle"])
+def test_b_withheld_when_a_ui_section_is_unreadable(section):
+    # An unreadable section means *unknown*, never safe (owner review 2026-12-25)
+    ui_data = _unknown_ui().model_dump(mode="json")
+    if section == "battle":
+        ui_data["battle"] = {"valid": False, "confidence": 0.0, "read_errors": []}
+    else:
+        ui_data[section]["valid"] = False
+    ui = UiEvidence.model_validate(ui_data)
+    snap = _snap(ui=ui)
+    assert _b_press_is_risky(snap, _ctx(snap)) is True
+    assert [o.id for o in _draft(ui=ui).options] == ["wait:30"]
+
+
+@pytest.mark.parametrize("section", ["text", "tasks", "script", "menu", "main"])
+def test_b_withheld_when_a_required_section_was_not_read(section):
+    # A missing section means the reader could not read it: B may not go out (owner review:
+    # "nur anbieten, wenn Text, Skript, Menü und Tasks wirklich gelesen wurden"). Real reader
+    # data always carries every section (valid=False when unreadable), so this exercises the
+    # defensive None branch through the plain fake.
+    ui = _nui()
+    delattr(ui, section)
+    snap = _nsnap(ui=ui)
+    assert _b_press_is_risky(snap, _ctx(snap)) is True
+
+
+def test_b_withheld_during_name_entry():
+    ui_data = _unknown_ui().model_dump(mode="json")
+    ui_data["main"]["naming_kind"] = 1
+    ui_data["main"]["naming_screen_state"] = 2
+    ui = UiEvidence.model_validate(ui_data)
+    snap = _snap(ui=ui)
+    assert _b_press_is_risky(snap, _ctx(snap)) is True
+
+
+def test_b_withheld_on_evolution_task_signature():
+    ui_data = _unknown_ui().model_dump(mode="json")
+    ui_data["task_signatures"] = ("Task_EvolutionScene",)
+    ui = UiEvidence.model_validate(ui_data)
+    snap = _snap(ui=ui)
+    assert _b_press_is_risky(snap, _ctx(snap)) is True
+
+
+def test_b_withheld_on_save_task_signature():
+    ui_data = _unknown_ui().model_dump(mode="json")
+    ui_data["task_signatures"] = ("Task_HandleSaveDialog",)
+    ui = UiEvidence.model_validate(ui_data)
+    snap = _snap(ui=ui)
+    assert _b_press_is_risky(snap, _ctx(snap)) is True
+
+
+def test_b_withheld_on_evolution_callback_label():
+    ui_data = _unknown_ui().model_dump(mode="json")
+    ui_data["main"]["callback2"] = {"ptr": 0x080CDD18, "name": "CB2_EvolutionSceneUpdate",
+                                    "verified": True}
+    ui = UiEvidence.model_validate(ui_data)
+    snap = _snap(ui=ui)
+    assert _b_press_is_risky(snap, _ctx(snap)) is True
+
+
 def test_clean_unknown_is_not_risky():
     snap = _nsnap()
     assert _b_press_is_risky(snap, _ctx(snap)) is False
@@ -182,15 +242,16 @@ def test_one_b_per_incident():
 def test_macro_waits_then_taps_b_when_screen_stable():
     snap = _nsnap()
     state = UnknownIncidentState()
-    gen = _tap_b_stable(SimpleNamespace(snapshot=snap), state)
+    gen = _tap_b_stable(SimpleNamespace(snapshot=snap, scene=_ctx(snap).scene), state)
     step1 = next(gen)
     assert isinstance(step1, Advance)
     # push back an observation with the SAME callback (unchanged screen for ~2 s)
     obs = SimpleNamespace(snapshot=_nsnap())
     step2 = gen.send(obs)
     assert isinstance(step2, Tap) and step2.buttons == "B"
-    # the generator marks the incident after the tap step returns; finish it like the
-    # executor does by sending the tap observation
+    # the incident is marked BEFORE the press, so a tap that fails still prevents a
+    # second B against the same screen
+    assert state.already_tried(UNKNOWN_CALLBACK)
     with pytest.raises(StopIteration):
         gen.send(SimpleNamespace(snapshot=_nsnap()))
     assert state.already_tried(UNKNOWN_CALLBACK)
@@ -199,7 +260,7 @@ def test_macro_waits_then_taps_b_when_screen_stable():
 def test_macro_aborts_when_screen_changes_during_stability_wait():
     snap = _nsnap()
     state = UnknownIncidentState()
-    gen = _tap_b_stable(SimpleNamespace(snapshot=snap), state)
+    gen = _tap_b_stable(SimpleNamespace(snapshot=snap, scene=_ctx(snap).scene), state)
     next(gen)
     changed = _nui()
     changed.main.callback2.ptr = 0x0819CA41
@@ -207,6 +268,37 @@ def test_macro_aborts_when_screen_changes_during_stability_wait():
     step2 = gen.send(obs)
     assert isinstance(step2, Terminal)
     assert "stability" in step2.reason
+    assert not state.already_tried(UNKNOWN_CALLBACK)
+
+
+def test_macro_aborts_when_ui_digest_changes_during_wait():
+    snap = _nsnap()
+    state = UnknownIncidentState()
+    gen = _tap_b_stable(SimpleNamespace(snapshot=snap, scene=_ctx(snap).scene), state)
+    next(gen)
+    # Same callback, but the UI digest moved (dialog/animation appeared): the RAM-level
+    # picture changed, so the blind B must not go out.
+    changed = _nui()
+    changed.scene_digest = lambda: "changed"
+    step2 = gen.send(SimpleNamespace(snapshot=_nsnap(ui=changed)))
+    assert isinstance(step2, Terminal)
+    assert "stability" in step2.reason
+    assert not state.already_tried(UNKNOWN_CALLBACK)
+
+
+def test_macro_rechecks_locks_and_aborts_when_risky_after_wait():
+    snap = _nsnap()
+    state = UnknownIncidentState()
+    gen = _tap_b_stable(SimpleNamespace(snapshot=snap, scene=_ctx(snap).scene), state)
+    next(gen)
+    # Nothing changed on the surface, but between the two reads a printer started: the
+    # post-wait re-check must refuse the press and leave the incident untried so a later
+    # clean frame can retry it.
+    risky = _nui()
+    risky.text_printer = object()
+    step2 = gen.send(SimpleNamespace(snapshot=_nsnap(ui=risky)))
+    assert isinstance(step2, Terminal)
+    assert "risky" in step2.reason
     assert not state.already_tried(UNKNOWN_CALLBACK)
 
 

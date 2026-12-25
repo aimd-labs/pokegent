@@ -1216,6 +1216,7 @@ def build_decider(
                 autoplay=autoplay or "off",
                 free_actions=free_actions,
                 wait_liveness_interval=wait_liveness_interval,
+                unknown_screenshot_dir=str(out_dir) if out_dir else None,
             )
         except (OSError, ValueError) as exc:
             raise AppError(f"agent decider: {exc}") from None
@@ -1309,6 +1310,7 @@ def build_decider(
                 events=events,
                 shadow=shadow,
                 visual_diagnosis=visual_diagnosis,
+                unknown_screenshot_dir=str(out_dir) if out_dir else None,
             )
         except (OSError, ValueError) as exc:
             if system1_close:

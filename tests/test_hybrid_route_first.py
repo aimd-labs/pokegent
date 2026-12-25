@@ -211,7 +211,7 @@ class FakeSystem1:
 
 
 class FakeExternal:
-    def __init__(self, port, timeout, *, autoplay="off"):
+    def __init__(self, port, timeout, *, autoplay="off", **kwargs):
         self.port = port
         self.results = []
 
