@@ -23,12 +23,32 @@ from pokegent.games.gen3.firered.rom.rom_tables import EvolutionData
 from pokegent.games.gen3.firered.rom.wild import Encounter
 
 
+@pytest.fixture()
+def map_resolution(monkeypatch):
+    validate_module = importlib.import_module("pokegent.goals.validate")
+    monkeypatch.setattr(
+        validate_module, "resolve_map", lambda name: None if name == "Nowhere" else (3, 7)
+    )
+    monkeypatch.setattr(
+        validate_module.map_names, "map_name", lambda group, number: "MAP_PEWTER_CITY"
+    )
+
+
 def dex_species(revision, species, objective_id=None):
     return {
         "objective_id": objective_id or f"dex{revision}",
         "revision": revision,
         "kind": "dex",
         "target": {"species": species},
+    }
+
+
+def dex_count(revision, count, objective_id=None):
+    return {
+        "objective_id": objective_id or f"dex{revision}",
+        "revision": revision,
+        "kind": "dex",
+        "target": {"count": count},
     }
 
 
@@ -149,6 +169,70 @@ def test_missing_evolution_table_keeps_historical_acceptance(tmp_path, monkeypat
     store = store_with_active(tmp_path)
 
     result = store.propose(dex_species(2, species=137))
+
+    assert result.accepted is True
+    assert store.current().revision == 2
+
+
+def test_count_objective_over_reachable_cap_is_rejected(tmp_path, monkeypatch, reachable_tables):
+    # The fixture graph reaches 4 species (wild 16/19/63 + level-up 64).
+    # A "catch every Kanto species" total like 151 can never finish.
+    patch_wild_table(monkeypatch, WILD)
+    patch_evolution_table(monkeypatch, EVOLUTIONS)
+    store = store_with_active(tmp_path)
+
+    result = store.propose(dex_count(2, count=151))
+
+    assert result.accepted is False
+    assert [reason.code for reason in result.reasons] == ["dex_count_beyond_reachable"]
+    assert store.current().objective_id == "hold1"
+    assert store.revision() == 1
+
+
+def test_count_objective_within_reachable_cap_is_accepted(tmp_path, reachable_tables):
+    store = store_with_active(tmp_path)
+
+    result = store.propose(dex_count(2, count=4))
+
+    assert result.accepted is True
+    assert store.current().revision == 2
+
+
+def test_count_objective_map_scoped_over_cap_is_rejected(
+    tmp_path, monkeypatch, reachable_tables, map_resolution
+):
+    patch_wild_table(monkeypatch, WILD)
+    patch_evolution_table(monkeypatch, EVOLUTIONS)
+    store = store_with_active(tmp_path)
+
+    result = store.propose(
+        {
+            "objective_id": "dex151safari",
+            "revision": 2,
+            "kind": "dex",
+            "target": {"count": 151, "map": MAP},
+        }
+    )
+
+    assert result.accepted is False
+    assert [reason.code for reason in result.reasons] == ["dex_count_beyond_reachable"]
+    assert store.revision() == 1
+
+
+def test_count_objective_missing_evolution_table_keeps_historical_acceptance(
+    tmp_path, monkeypatch
+):
+    # No ROM evolution table locally: fail open for counts too.
+    patch_wild_table(monkeypatch, WILD)
+    rom_tables = importlib.import_module("pokegent.games.gen3.firered.rom.rom_tables")
+
+    def _fail(*args, **kwargs):
+        raise RuntimeError("no ROM data cache")
+
+    monkeypatch.setattr(rom_tables, "load_evolution_table", _fail)
+    store = store_with_active(tmp_path)
+
+    result = store.propose(dex_count(2, count=151))
 
     assert result.accepted is True
     assert store.current().revision == 2

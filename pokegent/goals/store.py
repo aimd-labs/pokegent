@@ -492,6 +492,10 @@ class ObjectiveStore:
                         unobtainable = self._dex_species_unobtainable(verdict)
                         if unobtainable is not None:
                             problems.append(unobtainable)
+                        else:
+                            beyond = self._dex_count_beyond_reachable(verdict)
+                            if beyond is not None:
+                                problems.append(beyond)
             if problems:
                 self._log("rejected", new.revision, new.objective_id, problems, raw)
                 return Proposal(False, tuple(problems), new)
@@ -636,6 +640,71 @@ class ObjectiveStore:
         target = resolved.target
         if target.species is None or resolved.objective.kind != "dex":
             return None
+        reachable = self._engine_reachable_species()
+        if reachable is None:
+            return None  # no ROM table locally: keep historical acceptance
+        if target.species in reachable:
+            return None
+        return Reason(
+            "dex_species_unobtainable",
+            "target.species",
+            f"#{target.species} is not obtainable by the engine: it is neither a wild "
+            "encounter nor a level-up/stone/friendship evolution of one, but a "
+            "scripted gift/prize/trade path that cannot be driven - pick a species "
+            "that appears in the wild or evolves from one",
+        )
+
+    def _dex_count_beyond_reachable(self, verdict: Validation) -> Reason | None:
+        """Reject a dex *count* objective that asks for more species than the
+        engine can ever reach.
+
+        Issue #904 live: the planner set ``dex count=151`` (catch every Kanto
+        species) and the store accepted it although the engine can only reach
+        the wild table plus its driveable evolutions (~137 in FireRed: the
+        starters, Eevee, Hitmons, fossils, trade evolutions and event species
+        require scripted gift/prize/trade paths that cannot be driven), so the
+        objective could never advance and the player ground Safari grass for
+        days.  Count objectives below the cap stay allowed (a grindy but
+        honest goal); only totals that are impossible by construction are
+        rejected.
+
+        Optional admission fact: it only looks at count-carrying dex
+        objectives and needs the ROM wild + evolution tables; when either is
+        missing it fails open (accepts), like ``_dex_map_without_unowned``.
+        """
+        resolved = verdict.resolved
+        if resolved is None:
+            return None
+        target = resolved.target
+        if target.count is None or resolved.objective.kind != "dex":
+            return None
+        reachable = self._engine_reachable_species()
+        if reachable is None:
+            return None
+        if target.count <= len(reachable):
+            return None
+        what = (
+            f"caught-count {target.count}"
+            if target.map_key is None
+            else f"caught-count {target.count} on {target.map_name or target.map_key}"
+        )
+        return Reason(
+            "dex_count_beyond_reachable",
+            "target.count",
+            f"{what} can never finish: the engine can obtain at most "
+            f"{len(reachable)} species (wild encounters plus level-up/stone/"
+            f"friendship evolutions); anything above that needs scripted "
+            "gift/prize/trade events it cannot drive - pick a lower count or "
+            "a species objective with a reachable target",
+        )
+
+    @staticmethod
+    def _engine_reachable_species() -> set[int] | None:
+        """All species the engine can ever obtain: the wild table plus the
+        transitive closure of driveable evolutions (level-up, stone/item,
+        friendship).  Trade / trade-with-item are excluded.  ``None`` when the
+        ROM tables are unavailable locally (callers fail open).
+        """
         try:
             from pokegent.games.gen3.firered.rom.rom_tables import (
                 DRIVEABLE_EVOLUTION_METHODS,
@@ -660,16 +729,7 @@ class ObjectiveStore:
                 if child not in reachable:
                     reachable.add(child)
                     frontier.append(child)
-        if target.species in reachable:
-            return None
-        return Reason(
-            "dex_species_unobtainable",
-            "target.species",
-            f"#{target.species} is not obtainable by the engine: it is neither a wild "
-            "encounter nor a level-up/stone/friendship evolution of one, but a "
-            "scripted gift/prize/trade path that cannot be driven - pick a species "
-            "that appears in the wild or evolves from one",
-        )
+        return reachable
 
     @staticmethod
     def _probe_satisfied(probe, snapshot, evaluate_probe) -> bool:
