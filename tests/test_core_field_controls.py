@@ -548,6 +548,28 @@ def test_core_mode_builds_no_planner_options_and_never_plans(monkeypatch):
     assert draft.state_fingerprint.startswith("sha256:")
 
 
+def test_core_mode_attaches_the_same_map_info_observation():
+    """#863 handoff parity: core mode must carry the #827 bounded map observation,
+    not just the pretty map name, and it must equal the planner frame's facts."""
+    snap = _populated()
+    core = FieldBuilder(field_menu=True, planner=False).build(
+        BuildContext(snapshot=snap, scene=FREE))
+    planner = FieldBuilder(field_menu=True, planner=True).build(
+        BuildContext(snapshot=snap, scene=FREE))
+    assert "map_info" in core.context
+    assert "map_info" in planner.context
+    # Same bounded, policy-approved observation in both modes (no route search in core).
+    assert core.context["map_info"] == planner.context["map_info"]
+    info = core.context["map_info"]
+    assert info["avatar"] == {"x": 20, "y": 30}
+    assert {"tile", "neighbours", "avatar"} <= set(info)
+    # #827/#690: only warp footprints, never destination knowledge.
+    assert "dest" not in str(info)
+    assert "dynamic" not in str(info)
+    # Controls still ride along in core mode.
+    assert any(controls.is_control(o) for o in core.options)
+
+
 def test_core_mode_fingerprint_follows_position_and_facing():
     snap = _start()
     turned = snap.model_copy(update={"map": snap.map.model_copy(update={

@@ -703,6 +703,14 @@ class FieldBuilder:
         map_key = (ident.group, ident.number)
         self.visited.note(map_key)
         objective, _resolved = self._objective(ctx)
+        # Same bounded observation as the planner frame (#827/#673 parity): the map's
+        # visible, policy-approved facts. Built from the live map state alone, so core
+        # mode never touches route search or loses the distinct observation.
+        world_view = self.world.view(snap) if self.world is not None else None
+        context: dict[str, Any] = {"map": T.pretty_map_name(ident.name)}
+        map_info = map_info_observation(state, p, world_view)
+        if map_info:
+            context["map_info"] = map_info
         return FrameDraft(
             options=(),
             state_fingerprint=fingerprint(
@@ -714,7 +722,7 @@ class FieldBuilder:
                 cap=capability_signature(snap),
                 mode="core",
             ),
-            context={"map": T.pretty_map_name(ident.name)},
+            context=context,
         )
 
     def record_action_result(
