@@ -196,6 +196,8 @@ def switch_line(f: Mapping[str, Any], foe: str) -> str:
         gap = f["training_level_gap_vs_foe"]
         sign = "+" if gap >= 0 else ""
         parts.append(f"{sign}{gap} Lv vs foe Lv{f.get('foe_level')}")
+    if f.get("exp_share_held"):
+        parts.append("EXP Share")
     return "; ".join(part for part in parts if part)
 
 

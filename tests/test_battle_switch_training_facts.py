@@ -81,3 +81,14 @@ def test_no_training_target_without_a_level_goal(monkeypatch):
     party = [_mon(0, 0x10, 28, 18, 76), _mon(1, 0x20, 4, 5, 17)]
     options = _switch_facts(monkeypatch, party, ())
     assert "is_training_target" not in options["switch:1"].facts
+
+
+def test_exp_share_holder_named_on_switch_option(monkeypatch):
+    holder = _mon(1, 0x20, 4, 5, 17)
+    holder.held_item = 182  # EXP Share
+    party = [_mon(0, 0x10, 28, 18, 76), holder]
+    options = _switch_facts(monkeypatch, party, ())
+    assert options["switch:1"].facts["exp_share_held"] is True
+    assert "EXP Share" in options["switch:1"].description
+    assert options["switch:0"].facts["exp_share_held"] is False
+    assert "EXP Share" not in options["switch:0"].description

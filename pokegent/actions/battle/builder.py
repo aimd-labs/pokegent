@@ -560,6 +560,7 @@ class BattleBuilder:
             facts.setdefault("max_hp", mon.max_hp)
             facts.setdefault("hp_percent", mon.hp_percent)
             facts.setdefault("foe_level", view.opponent.level)
+            facts["exp_share_held"] = getattr(mon, "held_item", None) == 182
             facts.update(self._training_switch_facts(mon, targets))
             if facts.get("is_training_target") and facts.get("foe_level") is not None:
                 facts["training_level_gap_vs_foe"] = mon.level - facts["foe_level"]
