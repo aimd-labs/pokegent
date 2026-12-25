@@ -2655,6 +2655,15 @@ class FieldMacros:
         # handoff here, then return only after the destination map is readable.
         if record.capability.field_action == "escape_rope":
             yield from self._escape_rope_transition(before_snapshot, obs)
+        elif record.capability.consumable:
+            # The Repel family applies at the bag decrement, but the item-use
+            # message and the START menu layer that the macro opened are still up.
+            # Returning here hands the decider a frame from those leftover layers,
+            # which the engine serves as the generic ``menu.open`` confirm/cancel
+            # pair; neither branch can verify because the real UI is a message box
+            # over the bag/START menus (#915).  Drive the layers closed to the free
+            # field, exactly like ``cancel_teach_tm`` unwinds a party flow.
+            yield from self._settle_field_item_use(obs)
         return obs
 
     def _escape_rope_transition(self, before_snapshot, obs):
@@ -2675,6 +2684,36 @@ class FieldMacros:
             if _map_changed(before_snapshot, obs):
                 return obs
         raise RuntimeError("Escape Rope transition did not change maps")
+
+    def _settle_field_item_use(self, obs):
+        """Close the message box and every field-menu layer a field item use left up.
+
+        The Repel family consumes at the bag decrement, but the game keeps the
+        item-use message box open and the START menu layer the macro opened is
+        still in RAM.  The executor must not hand the decider a frame from those
+        leftover layers: the engine serves them as the generic ``menu.open``
+        confirm/cancel pair and neither branch can verify.  Press A on message
+        boxes, B on list/menu screens, advance through fades, bounded, until the
+        free-field observation is proven; fail closed instead of returning the
+        unsorted layers.
+        """
+        presses = 0
+        for _ in range(240):
+            if _free_field_observation(obs):
+                return obs
+            ui = obs.snapshot.ui
+            if ui is None or not ui.valid or ui.field.fade_active:
+                obs = yield Advance(frames=4)
+                continue
+            if ui.text is not None and ui.text.waiting_for_button:
+                press = "a"
+            else:
+                press = "b"
+            obs = yield Tap(press, hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
+            presses += 1
+        raise RuntimeError(
+            f"field item use did not return to the free field after {presses} inputs"
+        )
 
     def use_item(self, ctx):
         """Dispatch generic item options to the verified field menu paths."""
