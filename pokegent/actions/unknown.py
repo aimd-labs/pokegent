@@ -26,9 +26,9 @@ from collections.abc import Generator
 from pokegent.actions import Registries
 from pokegent.actions._exec.models import Advance, ExecutionKind, Step, Tap, Terminal
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, VerifierSpec
+from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.options.models import Legality, Option, fingerprint
 from pokegent.options.registry import BuildContext, FrameDraft
-from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 
 WAIT_FRAMES = 30
 #: the screen must be unchanged this long (game frames, ~2 s) before B may be pressed

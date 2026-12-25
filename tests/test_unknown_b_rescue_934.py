@@ -12,9 +12,9 @@ Synthetic RAM only: no ROM, no save.
 from types import SimpleNamespace
 
 import pytest
-
 from test_field_start_menu_entry import _snap
 
+from pokegent.actions._exec.models import Advance, Tap, Terminal
 from pokegent.actions.unknown import (
     UnknownBuilder,
     UnknownIncidentState,
@@ -22,7 +22,6 @@ from pokegent.actions.unknown import (
     _tap_b_stable,
     main_callback,
 )
-from pokegent.actions._exec.models import Advance, Tap, Terminal
 from pokegent.games.gen3.firered.reader.ui_schemas import UiEvidence
 from pokegent.options.registry import BuildContext
 from pokegent.state.scenes import SceneResult
