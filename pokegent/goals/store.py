@@ -484,6 +484,10 @@ class ObjectiveStore:
                 already = self._already_satisfied(verdict)
                 if already is not None:
                     problems.append(already)
+                else:
+                    wasted = self._dex_map_without_unowned(verdict)
+                    if wasted is not None:
+                        problems.append(wasted)
             if problems:
                 self._log("rejected", new.revision, new.objective_id, problems, raw)
                 return Proposal(False, tuple(problems), new)
@@ -550,6 +554,58 @@ class ObjectiveStore:
                 f"{target_desc}"
             )
         return Reason("objective_already_satisfied", "target", detail)
+
+    def _dex_map_without_unowned(self, verdict: Validation) -> Reason | None:
+        """Reject a dex-count objective whose target map carries no unowned wild
+        species.
+
+        Issue #902: the dex planner proposes objectives like ``dex_route_11``
+        ("caught count 151" on Route 11) and the store accepts them even though
+        every wild species on that map is already owned, so the objective can
+        never advance and the player grinds already-seen grass.  This is an
+        optional admission fact: it only looks at count-carrying dex objectives
+        with a concrete map, and it needs a usable snapshot plus the ROM wild
+        table.  When either is missing the check fails open (accepts), exactly
+        like ``_already_satisfied``.
+        """
+        resolved = verdict.resolved
+        if resolved is None or self._snapshot is None:
+            return None
+        kind = resolved.objective.kind
+        target = resolved.target
+        if kind != "dex" or target.count is None or target.map_key is None:
+            return None
+        try:
+            snapshot = self._snapshot()
+        except Exception:  # optional admission fact: never suppress ordinary validation
+            return None
+        if snapshot is None or not getattr(snapshot, "usable", False):
+            return None
+        owned = set(getattr(snapshot.pokedex, "owned", ())) if snapshot.pokedex else set()
+        try:
+            from pokegent.games.gen3.firered.rom.wild import load_wild_table
+            from pokegent.goals.validate import resolve_map
+
+            table = load_wild_table()
+        except Exception:  # no ROM table locally: keep historical acceptance
+            return None
+        unowned_on_map: set[int] = set()
+        for row in table:
+            key = resolve_map(row.map)
+            if key != target.map_key:
+                continue
+            if row.species not in owned:
+                unowned_on_map.add(row.species)
+        if unowned_on_map:
+            return None
+        what = target.map_name or f"map {target.map_key[0]}:{target.map_key[1]}"
+        return Reason(
+            "dex_map_no_unowned_species",
+            "target.map",
+            f"every wild species on {what} is already in your pokedex; a caught-count "
+            f"objective there ({target.count}) can never finish - pick a map with a "
+            "species you do not own yet",
+        )
 
     @staticmethod
     def _probe_satisfied(probe, snapshot, evaluate_probe) -> bool:
