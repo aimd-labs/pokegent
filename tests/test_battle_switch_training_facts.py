@@ -65,6 +65,18 @@ def test_training_target_names_its_goal_level(monkeypatch):
     assert "training" not in options["switch:0"].description
 
 
+def test_training_target_names_level_gap_vs_foe(monkeypatch):
+    party = [_mon(0, 0x10, 28, 18, 76), _mon(1, 0x20, 4, 5, 17)]
+    options = _switch_facts(monkeypatch, party, ((0x20, None, 14),))
+    facts = options["switch:1"].facts
+    assert facts["foe_level"] == 12
+    assert facts["training_level_gap_vs_foe"] == -8
+    assert "-8 Lv vs foe Lv12" in options["switch:1"].description
+    # non-targets still carry the foe level but never the gap
+    assert "training_level_gap_vs_foe" not in options["switch:0"].facts
+    assert options["switch:0"].facts["foe_level"] == 12
+
+
 def test_no_training_target_without_a_level_goal(monkeypatch):
     party = [_mon(0, 0x10, 28, 18, 76), _mon(1, 0x20, 4, 5, 17)]
     options = _switch_facts(monkeypatch, party, ())

@@ -192,6 +192,10 @@ def switch_line(f: Mapping[str, Any], foe: str) -> str:
         parts.append(order_text(f.get("order")).replace("you act", "it acts"))
     if f.get("training_target_goal_level"):
         parts.append(f"training goal Lv{f['training_target_goal_level']}")
+    if f.get("is_training_target") and f.get("training_level_gap_vs_foe") is not None:
+        gap = f["training_level_gap_vs_foe"]
+        sign = "+" if gap >= 0 else ""
+        parts.append(f"{sign}{gap} Lv vs foe Lv{f.get('foe_level')}")
     return "; ".join(part for part in parts if part)
 
 
