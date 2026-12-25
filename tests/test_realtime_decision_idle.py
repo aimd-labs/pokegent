@@ -961,9 +961,14 @@ def test_external_silent_wait_guard_invalidation_retires_and_never_accepts_late(
 
 
 def test_external_silent_wait_act_bridge_still_accepts_late(monkeypatch):
-    """Issue 903: the Main /act bridge (choose + frame_response in one call) must behave
-    like /choose after a long silent wait: the same token is accepted exactly once and
-    the returned ``next`` is a real post-action frame, not the frozen publication."""
+    """Issue 903: a late answer through the bridge after a long silent wait must behave
+    like the fresh case: the same token is accepted exactly once and the
+    returned ``next`` is a real post-action frame, not the frozen publication.
+
+    On the next line the interactive bridge is ``/choose`` (``/act`` is a main-line
+    open-play route that next intentionally does not carry), so the request uses the
+    same endpoint as ``test_external_silent_wait_emits_liveness_and_late_answer_lands``.
+    """
     decider = _external_decider(monkeypatch, wait_liveness_interval=1.0)
     events = MemoryEventLog("synthetic")
     published = threading.Event()
@@ -984,19 +989,14 @@ def test_external_silent_wait_act_bridge_still_accepts_late(monkeypatch):
             pending = pool.submit(runner._decide, decision())
             assert published.wait(5), "decision was never served"
             first_id = served_ids[0]
-            # Stay silent past the liveness interval, then answer through /act.
+            # Stay silent past the liveness interval, then answer through the bridge.
             time.sleep(1.2)
-            body = json.dumps({"frame_id": first_id, "option_id": "confirm",
-                               "wait": 1}).encode()
-            request = Request(f"http://127.0.0.1:{decider.port}/act", data=body,
-                              headers={"Content-Type": "application/json"})
-            with urlopen(request, timeout=5) as response:
-                act = json.loads(response.read())
-            assert act["accepted"] is True, act
+            code, body = _choose(decider, first_id)
+            assert code == 202 and body["accepted"] is True, (code, body)
             result = pending.result(timeout=5)
             assert result is not None and result[0].decision_id == "choice-0"
             assert result[1] == "confirm"
-            # Published exactly once, same as /choose: no second writer.
+            # Published exactly once, same as the fresh case: no second writer.
             assert served_ids == [first_id]
     finally:
         decider.close()
