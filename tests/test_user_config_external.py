@@ -125,3 +125,38 @@ def test_cli_rejects_bad_external_config_without_runtime(tmp_path, monkeypatch, 
     captured = capsys.readouterr()
     assert "unknown external settings" in captured.err and "prot" in captured.err
     assert "Traceback" not in captured.err and "19761" not in captured.err
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("-1", "external.wait_liveness_interval must be a non-negative number"),
+        ('"60"', "external.wait_liveness_interval must be a non-negative number"),
+        ("true", "external.wait_liveness_interval must be a non-negative number"),
+        ("abc", "external.wait_liveness_interval must be a non-negative number"),
+    ],
+)
+def test_invalid_wait_liveness_interval_is_rejected_without_echo(tmp_path, value, expected):
+    path = write_config(tmp_path, f"external:\n  wait_liveness_interval: {value}\n")
+    with pytest.raises(ValueError) as error:
+        load_user_config(path, environ={})
+    message = str(error.value)
+    assert message == expected
+    assert value.strip('"') not in message
+
+
+def test_wait_liveness_interval_defaults_and_valid_values_pass_through(tmp_path):
+    defaults = load_user_config(tmp_path / "absent.yaml", environ={})
+    assert defaults["external"].get("wait_liveness_interval", 60.0) == 60.0
+    configured = load_user_config(
+        write_config(tmp_path, "external: {wait_liveness_interval: 30}\n"), environ={}
+    )
+    assert configured["external"]["wait_liveness_interval"] == 30
+    fractional = load_user_config(
+        write_config(tmp_path, "external: {wait_liveness_interval: 1.5}\n"), environ={}
+    )
+    assert fractional["external"]["wait_liveness_interval"] == 1.5
+    zero = load_user_config(
+        write_config(tmp_path, "external: {wait_liveness_interval: 0}\n"), environ={}
+    )
+    assert zero["external"]["wait_liveness_interval"] == 0

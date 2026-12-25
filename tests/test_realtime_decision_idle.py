@@ -835,3 +835,168 @@ def test_real_decoder_prefilter_never_hides_core_changes(field):
     if field == "flags":
         offset += 1  # flag zero is reserved and intentionally absent from decoded flags
     assert not guard(ram_change(atomic, 0x02004000 + offset, b"\x01"))
+
+
+def test_external_silent_wait_emits_liveness_and_late_answer_lands(monkeypatch):
+    """Issue 903 incident shape through the real HTTP bridge.
+
+    A stable, still-valid frame is published and the AGENT DOES NOT ANSWER for longer
+    than one liveness interval. The engine must not look frozen: it emits typed
+    DECISION_SYSTEMONE_WAITING telemetry marked provider=agent while keeping the very
+    same served frame id (no retirement, no second writer, no identity relaxation).
+    A late answer on the ORIGINAL token is then still accepted once and both the
+    decision and the RAM verifier see real progress.
+    """
+    decider = _external_decider(monkeypatch, wait_liveness_interval=1.0)
+    events = MemoryEventLog("synthetic")
+    published = threading.Event()
+    served_ids = []
+
+    def _served(*_args):
+        published.set()
+        served_ids.append(decider._frame["frame_id"])
+
+    decider.bind_agent_request(_served)
+    runner = Runner(decider=decider,
+                    executor=SimpleNamespace(actor=object(), perceiver=True),
+                    events=events,
+                    perceiver=SimpleNamespace(source=None),
+                    config=RunnerConfig())
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(runner._decide, decision())
+            assert published.wait(5), "decision was never served"
+            first_id = served_ids[0]
+            # The agent stays silent for more than the interval: repeated GETs keep
+            # returning the SAME publication (by contract) ...
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                assert decider._frame is not None
+                assert decider._frame["frame_id"] == first_id
+                time.sleep(0.05)
+            # ... and the waiter emitted typed liveness telemetry for that exact id.
+            waiting = [e for e in events.of_type(EventType.DECISION_SYSTEMONE_WAITING)
+                       if e.provider == "agent"]
+            assert waiting, [e.type for e in events.events]
+            assert any(w.details.get("frame_id") == first_id for w in waiting)
+            assert any(w.details.get("elapsed_s", 0) >= 1.0 for w in waiting)
+            # The late answer on the SAME token is accepted once, resolves the decision,
+            # and the decided frame is handed to the executor (RAM-verified progress).
+            code, body = _choose(decider, first_id)
+            assert code == 202 and body["accepted"] is True, (code, body)
+            result = pending.result(timeout=5)
+            assert result is not None and result[0].decision_id == "choice-0"
+            assert result[1] == "confirm"  # the accepted option reaches the executor
+            # The decision was published exactly once: no second writer.
+            assert served_ids == [first_id]
+    finally:
+        decider.close()
+
+
+def test_external_silent_wait_guard_invalidation_retires_and_never_accepts_late(actor, monkeypatch):
+    """Issue 903: once the guard invalidates, the same token must be withdrawn with zero
+    input and a FRESH decision must be served; a late answer on the withdrawn token is
+    rejected 409, never accepted as if the wait were still valid."""
+    actor, backend = actor
+    source = synthetic_source(actor, monkeypatch)
+    source._last_atomic = actor.read_atomic_snapshot()
+    source.build(source._last_atomic)
+    # The guard stays fresh for the first ~40 idle frames, then latches.
+    def decision_guard(*args, **kwargs):
+        base = actor.frames_run
+
+        def guard(sample):
+            return actor.frames_run - base < 40
+
+        return guard
+
+    source.decision_guard = decision_guard
+    decider = _external_decider(monkeypatch, wait_liveness_interval=0)
+    events = MemoryEventLog("synthetic")
+    published = threading.Event()
+    served_ids = []
+
+    def _served(*_args):
+        published.set()
+        served_ids.append(decider._frame["frame_id"])
+
+    decider.bind_agent_request(_served)
+    runner = Runner(decider=decider,
+                    executor=SimpleNamespace(actor=actor, perceiver=True),
+                    events=events,
+                    perceiver=SimpleNamespace(source=source),
+                    config=RunnerConfig())
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(runner._decide, decision(scene="menu.start"))
+            assert published.wait(5), "decision was never served"
+            first_id = served_ids[0]
+            # The observable state changes while the agent is silent: the guard latches.
+            wait_frames(actor, 40)
+            deadline = time.monotonic() + 5
+            withdrawn = None
+            while time.monotonic() < deadline:
+                if decider._frame is None:
+                    withdrawn = True
+                    break
+                time.sleep(0.02)
+            assert withdrawn, "stale decision was never retired"
+            assert pending.result(timeout=5) is None  # stale: no input, no decision
+            # Late answer on the withdrawn token: rejected, zero input.
+            code, body = _choose(decider, first_id)
+            assert code == 409, (code, body)
+            assert not backend.pressed_keys()
+            # The runner then serves a FRESH decision for the fresh state.
+            published.clear()
+            second = pool.submit(runner._decide, decision(n=1, scene="menu.start"))
+            assert published.wait(5), "fresh decision was never served"
+            fresh_id = served_ids[-1]
+            assert fresh_id != first_id
+            code, body = _choose(decider, fresh_id)
+            assert code == 202 and body["accepted"] is True, (code, body)
+            result = second.result(timeout=5)
+            assert result is not None and result[0].decision_id == "choice-1"
+    finally:
+        decider.close()
+
+
+def test_external_silent_wait_act_bridge_still_accepts_late(monkeypatch):
+    """Issue 903: the Main /act bridge (choose + frame_response in one call) must behave
+    like /choose after a long silent wait: the same token is accepted exactly once and
+    the returned ``next`` is a real post-action frame, not the frozen publication."""
+    decider = _external_decider(monkeypatch, wait_liveness_interval=1.0)
+    events = MemoryEventLog("synthetic")
+    published = threading.Event()
+    served_ids = []
+
+    def _served(*_args):
+        published.set()
+        served_ids.append(decider._frame["frame_id"])
+
+    decider.bind_agent_request(_served)
+    runner = Runner(decider=decider,
+                    executor=SimpleNamespace(actor=object(), perceiver=True),
+                    events=events,
+                    perceiver=SimpleNamespace(source=None),
+                    config=RunnerConfig())
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(runner._decide, decision())
+            assert published.wait(5), "decision was never served"
+            first_id = served_ids[0]
+            # Stay silent past the liveness interval, then answer through /act.
+            time.sleep(1.2)
+            body = json.dumps({"frame_id": first_id, "option_id": "confirm",
+                               "wait": 1}).encode()
+            request = Request(f"http://127.0.0.1:{decider.port}/act", data=body,
+                              headers={"Content-Type": "application/json"})
+            with urlopen(request, timeout=5) as response:
+                act = json.loads(response.read())
+            assert act["accepted"] is True, act
+            result = pending.result(timeout=5)
+            assert result is not None and result[0].decision_id == "choice-0"
+            assert result[1] == "confirm"
+            # Published exactly once, same as /choose: no second writer.
+            assert served_ids == [first_id]
+    finally:
+        decider.close()

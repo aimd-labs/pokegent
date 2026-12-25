@@ -701,6 +701,9 @@ class Runner:
             bind_valid(
                 lambda: self._decision_idle is None or not self._decision_idle.changed.is_set()
             )
+        bind_liveness = getattr(self.decider, "bind_wait_liveness", None)
+        if callable(bind_liveness):
+            bind_liveness(self._agent_wait_liveness)
         refresh_pending = getattr(self.decider, "bind_pending_frame", None)
         if callable(refresh_pending):
             refresh_pending(self._refresh_pending_frame)
@@ -3423,6 +3426,30 @@ class Runner:
         if self._holding:
             self._holding = False
             self._emit(EventType.RUNTIME_RESUMED, details={"reason": "objective_changed"})
+
+    def _agent_wait_liveness(
+        self, frame_id: str | None, since_frame_id: str | None, elapsed_s: float
+    ) -> None:
+        """Typed telemetry for an agent decision wait that is still open after one interval.
+
+        The external decider keeps the published frame and keeps waiting for the agent's
+        choice (a late answer is accepted). This observer only makes the long wait visible;
+        it never retires the frame, never emits a choice, and never relaxes the identity.
+        """
+        details: dict[str, Any] = {
+            "elapsed_s": round(elapsed_s, 3),
+            "frame_id": frame_id,
+        }
+        if since_frame_id is not None:
+            details["since_frame_id"] = since_frame_id
+        self._emit(
+            EventType.DECISION_SYSTEMONE_WAITING,
+            provider="agent",
+            outcome="waiting",
+            request_id=frame_id,
+            public_visibility=True,
+            details=details,
+        )
 
     # -- events -----------------------------------------------------------------------------------
 
