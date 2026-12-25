@@ -237,6 +237,18 @@ class BuilderRegistry:
             if isinstance(unmet_reason, str) and unmet_reason:
                 objective = _bounded(f"{objective} (unmet: {unmet_reason})")
             context["objective"] = objective
+        # #904: expose bag inventory (item_id -> total count) in frame context so
+        # hold-objective item gates can verify against observed bag contents instead of
+        # failing closed when no bag inspection is available.
+        if ctx.snapshot is not None:
+            bag = getattr(ctx.snapshot, "bag", ())
+            counts: dict[str, int] = {}
+            for pocket in bag:
+                for item in pocket.items:
+                    key = str(item.item_id)
+                    counts[key] = counts.get(key, 0) + item.quantity
+            if counts:
+                context["inventory"] = dict(sorted(counts.items()))
         diagnostic_ids = {option.id for option in options}
         forbidden_hidden = tuple(
             option for option in forbidden_hidden if option.id not in diagnostic_ids
