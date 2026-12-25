@@ -132,14 +132,15 @@ def test_dex_count_with_unreadable_or_missing_snapshot_stays_accepted(
 
 def test_dex_species_objective_is_not_affected(tmp_path, monkeypatch, unowned_elsewhere_table):
     # Species-only objectives (no count) are governed by the already-satisfied
-    # rule, not by the wild-table rule.
+    # rule, not by the wild-table rule.  Species 25 (Pikachu) is in the patched
+    # wild table on Route11, so it is also obtainable and thus accepted.
     from test_objective_already_satisfied import dex as make_dex
 
     store = store_with_active(tmp_path)
     store.bind_snapshot(lambda: snapshot(owned=(16,)))
     patch_wild_table(monkeypatch, unowned_elsewhere_table)
 
-    result = store.propose(make_dex(2, species=63))
+    result = store.propose(make_dex(2, species=25))
 
     assert result.accepted is True
     assert store.current().revision == 2

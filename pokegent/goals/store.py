@@ -488,6 +488,10 @@ class ObjectiveStore:
                     wasted = self._dex_map_without_unowned(verdict)
                     if wasted is not None:
                         problems.append(wasted)
+                    else:
+                        unobtainable = self._dex_species_unobtainable(verdict)
+                        if unobtainable is not None:
+                            problems.append(unobtainable)
             if problems:
                 self._log("rejected", new.revision, new.objective_id, problems, raw)
                 return Proposal(False, tuple(problems), new)
@@ -605,6 +609,66 @@ class ObjectiveStore:
             f"every wild species on {what} is already in your pokedex; a caught-count "
             f"objective there ({target.count}) can never finish - pick a map with a "
             "species you do not own yet",
+        )
+
+    def _dex_species_unobtainable(self, verdict: Validation) -> Reason | None:
+        """Reject a species-level dex objective with no engine-drivable acquisition.
+
+        Issue #904: the planner keeps targeting species that only exist behind a
+        scripted gift/prize/trade (Porygon - Game Corner prize, Eevee - Celadon
+        gift, Hitmonlee/-chan - Dojo gift, fossils, trade evolutions) and the
+        store accepts them even though the engine can never fire those events,
+        so the objective can never advance and the player walks every shop and
+        gift NPC searching for a path that does not exist.
+
+        A species is reachable when it appears in the wild table anywhere
+        (land/water/rod/rock smash) or is the (transitive) target of a driveable
+        evolution (level-up, stone/item, friendship) from a wild species.  Trade
+        and trade-with-item evolutions are excluded: the engine cannot trade.
+        This is an optional admission fact: it only looks at species-carrying
+        dex objectives, and it needs the ROM wild + evolution tables.  When
+        either is missing the check fails open (accepts), like
+        ``_dex_map_without_unowned``.
+        """
+        resolved = verdict.resolved
+        if resolved is None:
+            return None
+        target = resolved.target
+        if target.species is None or resolved.objective.kind != "dex":
+            return None
+        try:
+            from pokegent.games.gen3.firered.rom.rom_tables import (
+                DRIVEABLE_EVOLUTION_METHODS,
+                load_evolution_table,
+            )
+            from pokegent.games.gen3.firered.rom.wild import load_wild_table
+
+            wild_species = {row.species for row in load_wild_table()}
+            evolution_rows = load_evolution_table()
+        except Exception:  # no ROM table locally: keep historical acceptance
+            return None
+        reachable = set(wild_species)
+        frontier = list(wild_species)
+        while frontier:
+            species = frontier.pop()
+            if not 0 <= species < len(evolution_rows):
+                continue
+            for evolution in evolution_rows[species]:
+                if evolution.method not in DRIVEABLE_EVOLUTION_METHODS:
+                    continue  # trade (5) / trade-with-item (6) are not driveable
+                child = evolution.target_species
+                if child not in reachable:
+                    reachable.add(child)
+                    frontier.append(child)
+        if target.species in reachable:
+            return None
+        return Reason(
+            "dex_species_unobtainable",
+            "target.species",
+            f"#{target.species} is not obtainable by the engine: it is neither a wild "
+            "encounter nor a level-up/stone/friendship evolution of one, but a "
+            "scripted gift/prize/trade path that cannot be driven - pick a species "
+            "that appears in the wild or evolves from one",
         )
 
     @staticmethod
