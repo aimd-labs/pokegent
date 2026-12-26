@@ -14,14 +14,14 @@ and prompt policies.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from typing import Any, Mapping
 
 from pokegent.actions._exec.models import Advance, ExecutionKind, Tap, WaitUntil
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext, VerifierSpec
 from pokegent.actions.field import evidence as E
 from pokegent.games.gen3 import mechanics_ids as I
 from pokegent.options.models import Legality, Option, Risk
-from pokegent.options.registry import BuildContext, FrameDraft
+from pokegent.options.registry import BuildContext, FrameDraft, relevant_state_signature
 
 PREFIX = "ctl"
 WALK = "field.core_walk"
@@ -268,6 +268,41 @@ def _prose(value: object) -> str:
     return str(value).replace("_", " ")
 
 
+_WALK_FAILURE_TOKENS = (
+    "postcondition", "wall", "refused", "blocked", "no effect", "did not move",
+)
+_WALK_FAILURE_CODES = ("E_POSTCONDITION_NOT_MET", "E_WAIT_TIMEOUT_WALL")
+
+
+def _is_walk_failure(record: Mapping[str, Any]) -> bool:
+    reason = str(record.get("failure_reason") or record.get("reason") or "").lower()
+    code = str(record.get("error_code") or "")
+    return code in _WALK_FAILURE_CODES or any(token in reason for token in _WALK_FAILURE_TOKENS)
+
+
+def _recent_blocked_walk_directions(records, snapshot: Any) -> frozenset[str]:
+    """Directions whose newest attempt failed on this unchanged state (#948).
+
+    Mirrors ``open._not_again``: a walk that was refused at this very position stays
+    choosable, but is filtered (``selection_reason``) until something about the state
+    changes. An attempt the game interrupted is not evidence the tile is blocked.
+    """
+    if not records:
+        return frozenset()
+    signature = relevant_state_signature(snapshot)
+    blocked: set[str] = set()
+    for direction in DIRECTIONS:
+        prefix = f"{PREFIX}:walk:{direction}:"
+        for row in reversed(records):
+            option_id = str(row.get("option_id") or "")
+            if row.get("relevant_state") != signature or not option_id.startswith(prefix):
+                continue
+            if not row.get("interrupted_scene") and _is_walk_failure(row):
+                blocked.add(direction)
+            break  # the newest attempt for this direction at this state decides
+    return frozenset(blocked)
+
+
 def with_controls(draft: FrameDraft, ctx: BuildContext, *, start: bool = True) -> FrameDraft:
     """Append the core controls (and their observation) to a field draft.
 
@@ -279,6 +314,19 @@ def with_controls(draft: FrameDraft, ctx: BuildContext, *, start: bool = True) -
     if not controls:
         reason = withheld_reason(ctx.snapshot, ctx.scene) or "no control applies"
         return replace(draft, context={**draft.context, "controls": {"withheld": reason}})
+    blocked = _recent_blocked_walk_directions(ctx.recent_failed, ctx.snapshot)
+    if blocked:
+        controls = [
+            option.model_copy(update={"facts": {
+                **dict(option.facts),
+                "selection_reason": "recent_walk_failure",
+                "selection_suppressed": True,
+                "reason": dict(option.facts).get("reason") or "filtered: recent_walk_failure",
+            }})
+            if option.facts.get("control") == "walk" and option.facts.get("direction") in blocked
+            else option
+            for option in controls
+        ]
     taken = {option.id for option in draft.options}
     context = dict(draft.context)
     try:
@@ -288,6 +336,8 @@ def with_controls(draft: FrameDraft, ctx: BuildContext, *, start: bool = True) -
     if facts is not None:
         if "map_view" in context:  # it draws both lists, and the options name their tiles
             facts = {k: v for k, v in facts.items() if k not in ("warps", "objects", "map")}
+        if blocked:
+            facts["recent_walk_failures"] = sorted(blocked)
         context["controls"] = facts
     return replace(
         draft,

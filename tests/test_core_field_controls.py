@@ -156,6 +156,7 @@ def test_controls_are_offered_on_an_idle_frame_whatever_the_avatar_controllable_
     ({"moving": True}, "player moving"),
     ({"forced": True}, "forced movement"),
 ])  # fmt: skip
+
 def test_a_moving_or_forced_avatar_withholds_the_controls_with_a_reason(
     update, reason, monkeypatch
 ):
@@ -636,3 +637,80 @@ def test_run_entry_rejects_core_mode_for_system_one_deciders(tmp_path, decider, 
         assert "planner" not in str(exc)
     else:
         assert "planner" not in str(getattr(report, "reason", ""))
+
+# -- #948: a walk refused on this unchanged state is filtered, not re-offered first ---------
+
+
+def _recent_walk_failure(snap, option_id, reason="walk refused (wall)", code=None):
+    from pokegent.options.registry import relevant_state_signature
+
+    row = {
+        "option_id": option_id,
+        "scene_id": "field.free",
+        "relevant_state": relevant_state_signature(snap),
+        "failure_reason": reason,
+    }
+    if code:
+        row["error_code"] = code
+    return (row,)
+
+
+def _walk_facts(draft, option_id):
+    return {option.id: option.facts for option in draft.options}[option_id]
+
+
+def test_recent_blocked_walk_is_filtered_but_still_choosable(monkeypatch):
+    _planner_blind(monkeypatch)
+    snap = _start()
+    draft = FieldBuilder(field_menu=False).build(BuildContext(
+        snapshot=snap, scene=FREE,
+        recent_failed=_recent_walk_failure(snap, "ctl:walk:S:4", code="E_POSTCONDITION_NOT_MET"),
+    ))
+    facts = _walk_facts(draft, "ctl:walk:S:1")
+    assert facts["selection_reason"] == "recent_walk_failure"
+    assert facts["selection_suppressed"] is True
+    assert "ctl:walk:S:1" in _ids(draft.options)  # never remove the last legal control
+    # Other directions are unaffected.
+    assert "selection_reason" not in _walk_facts(draft, "ctl:walk:N:1")
+    assert "selection_reason" not in _walk_facts(draft, "ctl:walk:W:1")
+    assert draft.context["controls"]["recent_walk_failures"] == ["S"]
+
+
+def test_recent_blocked_walk_also_matches_the_wall_timeout_code(monkeypatch):
+    _planner_blind(monkeypatch)
+    snap = _start()
+    draft = FieldBuilder(field_menu=False).build(BuildContext(
+        snapshot=snap, scene=FREE,
+        recent_failed=_recent_walk_failure(snap, "ctl:walk:S:1", reason="wall_limit"),
+    ))
+    assert _walk_facts(draft, "ctl:walk:S:4")["selection_reason"] == "recent_walk_failure"
+
+
+def test_interrupted_walk_or_other_state_does_not_filter(monkeypatch):
+    _planner_blind(monkeypatch)
+    snap = _start()
+    interrupted = _recent_walk_failure(snap, "ctl:walk:S:1", reason="no effect")
+    draft = FieldBuilder(field_menu=False).build(BuildContext(
+        snapshot=snap, scene=FREE, recent_failed=(
+            {**interrupted[0], "interrupted_scene": "field.battle"},
+        ),
+    ))
+    assert "selection_reason" not in _walk_facts(draft, "ctl:walk:S:1")
+    stale = _recent_walk_failure(snap, "ctl:walk:S:1", reason="no effect")
+    stale[0]["relevant_state"] = "other"
+    draft = FieldBuilder(field_menu=False).build(BuildContext(
+        snapshot=snap, scene=FREE, recent_failed=stale,
+    ))
+    assert "selection_reason" not in _walk_facts(draft, "ctl:walk:S:1")
+
+
+def test_walks_are_plain_without_recent_failures():
+    snap = _start()
+    draft = FieldBuilder(field_menu=False).build(BuildContext(snapshot=snap, scene=FREE))
+    ids = _ids(draft.options)
+    assert {f"ctl:walk:{d}:{n}" for d in "NSWE" for n in controls.WALK_STEPS} <= ids
+    assert all(
+        "selection_reason" not in _walk_facts(draft, f"ctl:walk:{d}:1")
+        for d in "NSWE"
+    )
+    assert "recent_walk_failures" not in draft.context.get("controls", {})
