@@ -264,6 +264,53 @@ def resolve_map(name: str) -> tuple[int, int] | None:
                 if text else None))  # fmt: skip
 
 
+_FLOOR_TOKEN = re.compile(r"^[a-z]*\d+[a-z]*$", re.I)
+
+
+def prefer_standing_floor(
+    raw: str,
+    standing: tuple[int, int] | None,
+    standing_name: str | None = None,
+) -> tuple[int, int] | None:
+    """The ``standing`` floor when a bare ``raw`` map name names it (#945).
+
+    ``resolve_map`` resolves a family name ("Victory Road") to the FIRST indexed map
+    (Victory Road 1F) no matter where the player stands.  When the player is on a
+    floor whose readable name begins with the same words ("Victory Road 2F") and the
+    remaining tokens are floor suffixes, the standing floor is the intended target --
+    routing to the lowest floor is often impossible (the frame then reports "no way
+    to Victory Road 1F is known from here").  Word-token matching keeps ``"Route 1"``
+    from preferring ``"Route 10"`` and an exact "Victory Road 2F" from hijacking a
+    different floor.
+
+    ``standing_name`` is the standing map's pret identity name (``VictoryRoad_2F``);
+    it is always available offline.  When callers omit it (isolated rule tests), the
+    map index is used and its absence fails OPEN (returns ``None``), never raising.
+    """
+    if not raw or standing is None:
+        return None
+    if standing_name is None:
+        try:
+            label = map_names.map_name(*standing)
+        except Exception:
+            label = None  # no local map index: fail open
+    else:
+        label = map_names.map_label(standing_name)
+    if not label:
+        return None
+    raw_words = [names.fold(word) for word in raw.split() if word.strip()]
+    here_words = [names.fold(word) for word in map_names.map_label(label).split()]
+    if (
+        not raw_words
+        or len(raw_words) >= len(here_words)
+        or here_words[: len(raw_words)] != raw_words
+    ):
+        return None
+    if not all(_FLOOR_TOKEN.match(word) for word in here_words[len(raw_words):]):
+        return None
+    return standing
+
+
 @lru_cache(maxsize=1)
 def _labels() -> dict[str, tuple[int, int]]:
     """The maps by the name the state shows for them."""
