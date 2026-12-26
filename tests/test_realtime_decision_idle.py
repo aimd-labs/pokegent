@@ -107,12 +107,6 @@ def change_observable(read, case):
     elif case == "battle_phase":
         snapshot = snapshot.model_copy(update={"battle": read.battle.model_copy(
             update={"input_battlers": (0,), "main_func": 0x08000011})})
-    elif case == "battle_comm_scratch":
-        snapshot = snapshot.model_copy(update={"battle": read.battle.model_copy(
-            update={"comm": (0, 0, 0, 0, 0, 7, 0, 0)})})
-    elif case == "battle_comm_cursor":
-        snapshot = snapshot.model_copy(update={"battle": read.battle.model_copy(
-            update={"comm": (1, 1, 0, 0, 0, 7, 0, 0)})})
     else:
         raise AssertionError(case)
     return replace(read, snapshot=snapshot)
@@ -260,11 +254,24 @@ def test_observable_identity_ignores_clocks_but_detects_all_scene_facts():
     assert observable_state(replace(read, snapshot=timed)) == expected
     assert observable_state(change_observable(read, "npc_movement")) == expected
     # gBattleCommunication: scratch slots re-read from the ROM tick during every battle script;
-    # only the choice slots (multichoose state, cursor) can make an offer stale.
-    comm_read = replace(read, snapshot=snapshot.model_copy(
-        update={"battle": read.battle.model_copy(update={"comm": (0,) * 8})}))
-    assert observable_state(change_observable(comm_read, "battle_comm_scratch")) == (
-        observable_state(comm_read))
+    # only the yes/no cursor, and only while a yes/no box awaits input, can stale an offer.
+    from pokegent.actions.battle.state import OP_YESNOBOX
+
+    base = read.battle
+    comm_block = base.model_copy(update={"comm": (0,) * 8})
+    comm_read = replace(read, snapshot=snapshot.model_copy(update={"battle": comm_block}))
+    scratch = replace(read, snapshot=snapshot.model_copy(
+        update={"battle": comm_block.model_copy(update={"comm": (0, 0, 0, 0, 0, 7, 0, 0)})}))
+    assert observable_state(scratch) == observable_state(comm_read)
+    cursor_block = comm_block.model_copy(
+        update={"comm": (0, 1) + (0,) * 6, "script_op": OP_YESNOBOX})
+    cursor_read = replace(read, snapshot=snapshot.model_copy(update={"battle": cursor_block}))
+    assert observable_state(cursor_read) == observable_state(comm_read)  # box not drawn yet
+    prompt_block = cursor_block.model_copy(update={"comm": (1, 0) + (0,) * 6})
+    prompt_read = replace(read, snapshot=snapshot.model_copy(update={"battle": prompt_block}))
+    moved_read = replace(read, snapshot=snapshot.model_copy(
+        update={"battle": prompt_block.model_copy(update={"comm": (1, 1) + (0,) * 6})}))
+    assert observable_state(moved_read) != observable_state(prompt_read)
     variants = [
         snapshot.model_copy(update={"player": snapshot.player.model_copy(update={"x": 1})}),
         snapshot.model_copy(update={"player": snapshot.player.model_copy(update={"money": 1})}),
@@ -276,7 +283,7 @@ def test_observable_identity_ignores_clocks_but_detects_all_scene_facts():
             update={"script_ptr": 0x08000011})})}),
         snapshot.model_copy(update={"map": snapshot.map.model_copy(update={"flash_level": 1})}),
         snapshot.model_copy(update={"battle": read.battle.model_copy(update={"turn": 1})}),
-        change_observable(comm_read, "battle_comm_cursor").snapshot,
+        moved_read.snapshot,
     ]
     for changed in variants:
         assert observable_state(replace(read, snapshot=changed)) != expected
@@ -416,16 +423,18 @@ def test_observable_difference_names_the_changed_component(case, expected):
     assert observable_difference(before, before) == ()
 
 
-def test_observable_difference_names_the_changed_list_index():
+def test_observable_difference_names_the_yes_no_cursor():
+    from pokegent.actions.battle.state import OP_YESNOBOX
     from pokegent.games.gen3.firered.reader.decision_idle import observable_difference
 
     read = composite()
-    base = replace(read, snapshot=read.snapshot.model_copy(
-        update={"battle": read.battle.model_copy(update={"comm": (0,) * 8})}))
-    after = replace(base, snapshot=base.snapshot.model_copy(
-        update={"battle": base.battle.model_copy(update={"comm": (0, 1, 0, 0, 0, 0, 0, 0)})}))
-    assert observable_difference(observable_state(base), observable_state(after)) == (
-        "state.battle.comm[1]",)
+    block = read.battle.model_copy(
+        update={"comm": (1, 0) + (0,) * 6, "script_op": OP_YESNOBOX})
+    before = replace(read, snapshot=read.snapshot.model_copy(update={"battle": block}))
+    moved = block.model_copy(update={"comm": (1, 1) + (0,) * 6})
+    after = replace(read, snapshot=read.snapshot.model_copy(update={"battle": moved}))
+    assert observable_difference(observable_state(before), observable_state(after)) == (
+        "state.battle.yes_no_cursor",)
 
 
 def test_idle_rejection_names_the_changed_field(actor, monkeypatch):

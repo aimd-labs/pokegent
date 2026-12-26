@@ -4,13 +4,23 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pokegent.actions.battle.state import (
+    COMM_CURSOR_POSITION,
+    COMM_MULTIUSE_STATE,
+    OP_TRYGIVECAUGHTMONNICK,
+    OP_YESNOBOX,
+    OP_YESNOBOXLEARNMOVE,
+    OP_YESNOBOXSTOPLEARNING,
+)
 from pokegent.actions.menu.system_flow.symbols import PRE_GAME_CALLBACKS
 from pokegent.emulator import AtomicSnapshot
 from pokegent.games.gen3.firered.reader import ui_symbols as U
 from pokegent.games.gen3.firered.rom import constants as C
 
-# gBattleCommunication slots a choice can read (COMM_MULTIUSE_STATE, COMM_CURSOR_POSITION).
-BATTLE_COMM_CHOICE_SLOTS = 2
+# Battle script opcodes whose box reads the yes/no cursor (actions/battle/detect.py).
+YES_NO_SCRIPT_OPS = frozenset({
+    OP_YESNOBOX, OP_YESNOBOXLEARNMOVE, OP_YESNOBOXSTOPLEARNING, OP_TRYGIVECAUGHTMONNICK,
+})
 
 if TYPE_CHECKING:
     from pokegent.games.gen3.firered.reader.snapshot_sources import CompositeRead
@@ -45,14 +55,23 @@ def observable_state(read: CompositeRead | None, *, allow_invalid_core: bool = F
         # scripted movement. Wandering NPCs do not change the player's queued selection.
         state["map"].pop("objects", None)
     if state.get("battle") is not None:
+        battle = state["battle"]
+        comm = battle.get("comm")
+        script_op = battle.get("script_op")
         for key in ("turn_marker", "active_battler", "script_ptr", "script_op"):
-            state["battle"].pop(key, None)
-        # gBattleCommunication is the battle script engine's scratch array: it ticks while any
-        # script or animation runs. A choice reads only slot 0 (multichoose state) and slot 1
-        # (yes/no cursor), so the remaining slots cannot make an offered frame stale.
-        comm = state["battle"].get("comm")
-        if isinstance(comm, list) and len(comm) > BATTLE_COMM_CHOICE_SLOTS:
-            state["battle"]["comm"] = comm[:BATTLE_COMM_CHOICE_SLOTS]
+            battle.pop(key, None)
+        # gBattleCommunication is the battle script engine's scratch array: its slots tick
+        # while any script or animation runs, so the raw array cannot make an offered frame
+        # stale (the live battle action menu rejected every offer on it). A choice reads only
+        # the yes/no cursor, and only while a yes/no box is the command waiting for input.
+        battle.pop("comm", None)
+        box_open = (
+            script_op in YES_NO_SCRIPT_OPS
+            and isinstance(comm, list)
+            and len(comm) > max(COMM_MULTIUSE_STATE, COMM_CURSOR_POSITION)
+            and comm[COMM_MULTIUSE_STATE] == 1
+        )
+        battle["yes_no_cursor"] = comm[COMM_CURSOR_POSITION] if box_open else None
     evidence = ui.model_dump(mode="json")
     evidence["main"].pop("held_keys", None)
     evidence["main"].pop("new_keys", None)
