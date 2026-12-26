@@ -22,7 +22,7 @@ from pokegent.games.gen3.firered.maps.world import load_world_adapter
 from pokegent.games.gen3.firered.reader.schemas import StateSnapshot
 from pokegent.goals.validate import ResolvedObjective
 from pokegent.local_data import read_data
-from pokegent.navigation.objectives import resolve_collect_navigation
+from pokegent.navigation.objectives import resolve_collect_navigation, resolve_shop_navigation
 from pokegent.options.models import Legality, Option, Risk, fingerprint
 from pokegent.options.registry import BuildContext, BuilderRegistry, FrameDraft
 from pokegent.state.scenes import DetectorRegistry, PriorityClass, SceneResult
@@ -249,6 +249,7 @@ class ElevatorBuilder:
             got = self.objectives(ctx.goal_id)
             resolved = got if isinstance(got, ResolvedObjective) else None
             resolved, _sources = resolve_collect_navigation(ctx.snapshot, resolved, self.world)
+            resolved = resolve_shop_navigation(ctx.snapshot, resolved, self.world)
             plan = self.navigation.plan(ctx.snapshot, resolved)
             options, plan = self.navigation.annotate(options, ctx.snapshot, resolved, plan=plan)
             if plan is not None and plan.unmet:

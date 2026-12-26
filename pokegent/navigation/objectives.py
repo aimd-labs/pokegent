@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 
 from pokegent.games.gen3.firered.maps import map_names
+from pokegent.games.gen3.firered.maps.world import _commands
+from pokegent.games.gen3.firered.rom.rom_cache import RomDataError
 from pokegent.games.gen3.firered.rom.wild import ROD_ITEMS
 from pokegent.goals.models import probe_leaves
 from pokegent.goals.validate import ResolvedObjective, ResolvedTarget
@@ -303,4 +305,109 @@ def resolve_collect_navigation(snapshot, resolved: ResolvedObjective | None, wor
     return replace(resolved, navigation_target=None, navigation_reason=reason), sources
 
 
-__all__ = ["resolve_collect_navigation"]
+def _city_root(key: tuple[int, int]) -> str:
+    """The place a map belongs to: its pret name without the floor or the room.
+
+    ``CeladonCity_DepartmentStore_4F`` and ``CeladonCity`` both belong to
+    ``CeladonCity``; this is the same root errands uses to walk a named house.
+    """
+    return (map_names.map_name(*key) or str(key)).split("_")[0]
+
+
+def _district_maps(city_key: tuple[int, int]) -> frozenset[tuple[int, int]]:
+    """Every map id of the same city district as ``city_key``.
+
+    A shop target can name the outdoor city while its goods are sold on a separate
+    interior map of the same pret-named place.  CeladonCity (3,6) sells the elemental
+    stones only on the Department Store floors (10,0)..(10,6): the district is all
+    maps whose pret name root equals the city's, so the offer check and the planner
+    both consult the merchants the player can actually reach there (#941).
+    """
+    try:
+        sizes = map_names.group_sizes()
+    except RomDataError:  # no local map index: no district is known, behave as before
+        return frozenset()
+    root = _city_root(city_key)
+    return frozenset(
+        (group, number)
+        for group, size in enumerate(sizes)
+        for number in range(size)
+        if (_city_root((group, number))) == root
+    )
+
+
+def _mart_item_ids(world, key: tuple[int, int]) -> frozenset[int]:
+    """The item ids any merchant on one map can sell, from its object scripts."""
+    result = world.map_reader.read_static(*key)
+    state = result.state if getattr(result, "usable", False) else None
+    if state is None:
+        return frozenset()
+    return frozenset(
+        item
+        for obj in state.objects
+        if obj.script_ptr
+        for row in world._mart_lists(_commands(world.rom, obj.script_ptr))
+        for item in row
+    )
+
+
+def _clerk_local_id(world, key: tuple[int, int], item: int) -> int | None:
+    """The local id of the merchant on one map whose mart list carries ``item``."""
+    result = world.map_reader.read_static(*key)
+    state = result.state if getattr(result, "usable", False) else None
+    if state is None:
+        return None
+    for obj in state.objects:
+        if not obj.script_ptr:
+            continue
+        if any(
+            item in row
+            for row in world._mart_lists(_commands(world.rom, obj.script_ptr))
+        ):
+            return obj.local_id
+    return None
+
+
+def resolve_shop_navigation(snapshot, resolved: ResolvedObjective | None, world):
+    """Resolve a shop objective to the merchant maps of its city district.
+
+    A shop target names the outdoor city, but the mart can live on a separate
+    interior map of the same place (Celadon City's elemental stones are sold by the
+    Department Store 4F clerk, not on the city map).  Without district candidates the
+    planner routes to the outdoor tile and stops, and the field offer check claims the
+    item is not sold there (issue #941).  Mirror the wild/dex ``navigation_map_keys``
+    mechanism: the candidates are exactly the district merchants whose ROM mart lists
+    carry the item, so the planner routes inside and the offer check stays quiet.
+    """
+    if world is None or resolved is None or resolved.objective.kind != "shop":
+        return resolved
+    item = resolved.target.item
+    city = resolved.target.map_key
+    if not isinstance(item, int) or isinstance(item, bool) or city is None:
+        return resolved
+    sellers = frozenset(
+        key for key in _district_maps(city) if item in _mart_item_ids(world, key)
+    )
+    if not sellers:
+        return resolved  # no district merchant carries it: existing reasons still apply
+    here = getattr(getattr(snapshot, "map", None), "identity", None)
+    current = (here.group, here.number) if here is not None else None
+    if current in sellers:
+        clerk = _clerk_local_id(world, current, item)
+        if clerk is not None:
+            name = map_names.map_name(*current) or str(current)
+            return replace(
+                resolved,
+                navigation_target=ResolvedTarget(
+                    current[0], current[1], name, npc=clerk
+                ),
+                navigation_reason=None,
+                navigation_map_keys=sellers,
+            )
+    return replace(
+        resolved, navigation_target=None, navigation_reason=None,
+        navigation_map_keys=sellers,
+    )
+
+
+__all__ = ["resolve_collect_navigation", "resolve_shop_navigation"]

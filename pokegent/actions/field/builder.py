@@ -77,7 +77,7 @@ from pokegent.games.gen3.firered.rom.wild import ROD_ITEMS
 from pokegent.goals.models import Objective, probe_leaves
 from pokegent.goals.tracker import evaluate_probe
 from pokegent.goals.validate import ResolvedObjective
-from pokegent.navigation.objectives import resolve_collect_navigation
+from pokegent.navigation.objectives import resolve_collect_navigation, resolve_shop_navigation
 from pokegent.navigation.routing import MapGraph
 from pokegent.navigation.serving import patch_has_uncaught, serves_goal
 from pokegent.navigation.trigger_matching import first_planned_gate_at
@@ -425,6 +425,44 @@ def _shop_target_is_local(resolved: ResolvedObjective | None, map_key: tuple[int
     return resolved is not None and resolved.target.map_key == map_key
 
 
+def _shop_target_serves_here(resolved: ResolvedObjective | None, map_key: tuple[int, int]) -> bool:
+    """A shop objective is served by the clerk on ``map_key``.
+
+    The clerk on the named target map always serves; so does a clerk on any district
+    merchant map the navigation resolves to (a CeladonCity shop target routes to the
+    Celadon Dept Store floors, #941), making the goal reachable from inside the mart.
+    """
+    return _shop_target_is_local(resolved, map_key) or bool(
+        resolved is not None and map_key in resolved.navigation_map_keys
+    )
+
+
+def _shop_objective_reason(world_view, resolved: ResolvedObjective, ident, world) -> str | None:
+    """Why a shop objective cannot be served on the CURRENT map, or ``None``.
+
+    The claim is only about this map's merchants.  When the item is absent here but
+    the objective's navigation already points at a district merchant of the same city
+    (Celadon Dept Store 4F sells the elemental stones the outdoor city does not;
+    issue #941), no not-sold claim is emitted — the planner is routing to that mart.
+    """
+    target_item = resolved.target.item
+    offers = {
+        offer.item_id: offer.name
+        for _local_id, rows in world_view.marts
+        for offer in rows
+    }
+    if target_item in offers or resolved.navigation_map_keys:
+        return None
+    stock = ", ".join(dict.fromkeys(offers.values())) or "none"
+    item_name = str(resolved.objective.target.item)
+    if world is not None:
+        try:
+            item_name = world.tables.item(target_item).name
+        except (IndexError, TypeError, ValueError):
+            pass
+    return f"unmet: {item_name} is not sold on {ident.name} (stock: {stock})"
+
+
 def _start_menu_openable(ctx: BuildContext, snapshot) -> bool:
     """Whether this frame is a decoder-proven controllable overworld where START can open."""
     verdict = E.classify(snapshot) if snapshot.ui is not None else None
@@ -659,6 +697,7 @@ class FieldBuilder:
     ) -> tuple[Objective | None, ResolvedObjective | None]:
         objective, resolved = self._objective(ctx)
         resolved, _sources = resolve_collect_navigation(ctx.snapshot, resolved, self.world)
+        resolved = resolve_shop_navigation(ctx.snapshot, resolved, self.world)
         return objective, resolved
 
     def target_options(
@@ -985,6 +1024,7 @@ class FieldBuilder:
 
         objective, resolved = self._objective(ctx)
         resolved, collect_sources = resolve_collect_navigation(snap, resolved, self.world)
+        resolved = resolve_shop_navigation(snap, resolved, self.world)
         resolved = self._avoid_failed_fly(ctx, resolved)
         nav = N.Navigator(state)
         search = nav.search()
@@ -1176,24 +1216,9 @@ class FieldBuilder:
             and resolved.objective.kind == "shop"
             and resolved.target.map_key == map_key
         ):
-            target_item = resolved.target.item
-            offers = {
-                offer.item_id: offer.name
-                for _local_id, rows in world_view.marts
-                for offer in rows
-            }
-            if target_item not in offers:
-                stock = ", ".join(dict.fromkeys(offers.values())) or "none"
-                item_name = str(resolved.objective.target.item)
-                if self.world is not None:
-                    try:
-                        item_name = self.world.tables.item(target_item).name
-                    except (IndexError, TypeError, ValueError):
-                        pass
-                shop_objective_reason = (
-                    f"unmet: {item_name} is not sold on "
-                    f"{ident.name} (stock: {stock})"
-                )
+            shop_objective_reason = _shop_objective_reason(
+                world_view, resolved, ident, self.world
+            )
         pokemon_gift_sources = (
             self.world.pokemon_gift_sources(snap, None, include_used=True)
             if self.world is not None
@@ -2650,7 +2675,7 @@ class FieldBuilder:
                         if (
                             objective is not None
                             and objective.kind == "shop"
-                            and _shop_target_is_local(
+                            and _shop_target_serves_here(
                                 resolved,
                                 tuple(facts["target"].get("map", ())),
                             )
