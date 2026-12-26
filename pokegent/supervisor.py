@@ -23,7 +23,7 @@ from typing import Any
 
 from pokegent.events import EventType, read_events
 from pokegent.fsutil import lock_file
-from pokegent.live import payload, read_json, successor_state, verdict
+from pokegent.live import NoPublishedSuccessor, payload, read_json, successor_state, verdict
 from pokegent.removed import VIEWER
 
 
@@ -411,8 +411,32 @@ class Supervisor:
                 # successor fall back to the last verified start pointer below.
                 try:
                     start = self.promote(out)
-                except (ValueError, OSError):
+                except NoPublishedSuccessor:
+                    # The runner published nothing at all: its own verified start
+                    # pointer is the only successor there is.  It must still be the
+                    # state the launch will read (current.state), otherwise the receipt
+                    # and the launched state would disagree (#936 review).
                     start = Path(state_value)
+                    if self.current_state().resolve() != start.resolve():
+                        raise ValueError(
+                            "recovery fallback disagrees with current.state: the "
+                            f"verified start {start.resolve()} is not the pointer "
+                            f"{self.current_state().resolve()}"
+                        ) from None
+                except (ValueError, OSError) as exc:
+                    # A successor EXISTS but the runner refused it, or the pointer could
+                    # not be written: never report recovery as finished on a state the
+                    # launch will not use (#936 review).  Keep the blocked record and
+                    # stop for owner review.
+                    record.update(state_error=str(exc))
+                    write_json(record_path, record)
+                    raise
+                else:
+                    if self.current_state().resolve() != start.resolve():
+                        raise ValueError(
+                            "current.state does not hold the promoted successor "
+                            f"{start.resolve()}"
+                        )
                 self.journal(
                     "blocked record was a controlled interrupt; resuming from "
                     + str(start.resolve())
