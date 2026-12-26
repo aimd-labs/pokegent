@@ -456,13 +456,28 @@ def moved(ctx) -> bool:
     map/tile key is the load itself, not a confirmed arrival: the verifier keeps polling
     through the fade and refuses to set ``verified_outcome`` on it (#690 review). A load that
     never lands ends as ``transition`` in ``direct.classify``, never as a success.
+
+    A bare ``scene.unknown`` frame is the same (live #949): no detector claimed the scene, and
+    the old *usable read* shortcut let a mid-fade walk be marked verified and its incoherent
+    placement (SaveBlock != object event - 7) be captured as a checkpoint. A walk into a warp
+    is a landing only when the arrival is readable and the reader's placement is consistent
+    again, exactly as for Dig/Teleport (#879).
     """
     scene_id = ctx.scene.scene_id
     if scene_id not in _MOVEMENT_SCENES and scene_id != "field.map_transition":
+        if scene_id == "scene.unknown":
+            return False  # a load no detector claims is not a landing (#949)
         return ctx.after.usable  # battle/dialog/warp started by the walk
     before, after = _key(ctx.before), _key(ctx.after)
     if before is None or after is None or after == before:
         return False
+    if scene_id != "field.map_transition" and after[:2] != before[:2]:
+        # A changed map is an arrival only with the checkpoint-conformance placement the
+        # reader already computes (SaveBlock == object event - 7): a populated-but-
+        # inconsistent mid-fade destination keeps waiting instead of being accepted (#879).
+        player = getattr(getattr(ctx.after, "map", None), "player", None)
+        if player is None or getattr(player, "position_consistent", False) is not True:
+            return False
     return scene_id != "field.map_transition"
 
 

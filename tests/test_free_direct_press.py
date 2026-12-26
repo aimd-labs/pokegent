@@ -870,7 +870,7 @@ def test_a_vision_press_needs_a_served_capture(no_sockets):
 
 def _obs(scene_id, *, group=3, number=64, x=20, y=30):
     identity = SimpleNamespace(group=group, number=number)
-    player = SimpleNamespace(x=x, y=y)
+    player = SimpleNamespace(x=x, y=y, position_consistent=True)
     snapshot = SimpleNamespace(map=SimpleNamespace(identity=identity, player=player))
     return SimpleNamespace(snapshot=snapshot, scene=SimpleNamespace(scene_id=scene_id))
 
