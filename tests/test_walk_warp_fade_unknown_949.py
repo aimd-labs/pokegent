@@ -17,12 +17,9 @@ and dialog takeover started by the walk stay verified.
 
 from types import SimpleNamespace
 
-import pytest
 from test_core_field_controls import FREE, _start
 from test_free_direct_press import (
     _LoadGame,
-    _Perceiver,
-    _executor,
     _planner_blind,
     _press,
 )
