@@ -25,7 +25,7 @@ from pokegent.errors import ErrorCode
 from pokegent.events import EventType, MemoryEventLog
 from pokegent.games.gen3.firered.maps.map_schema import MapObject, MapState, PlayerPlacement
 from pokegent.games.gen3.firered.reader.battle_reader import BattleSnapshot
-from pokegent.games.gen3.firered.reader.decision_idle import observable_state
+from pokegent.games.gen3.firered.reader.decision_idle import observable_difference, observable_state
 from pokegent.games.gen3.firered.reader.schemas import (
     FlagSet,
     Health,
@@ -272,6 +272,37 @@ def test_observable_identity_ignores_clocks_but_detects_all_scene_facts():
     moved_read = replace(read, snapshot=snapshot.model_copy(
         update={"battle": prompt_block.model_copy(update={"comm": (1, 1) + (0,) * 6})}))
     assert observable_state(moved_read) != observable_state(prompt_read)
+    # learn-move and stop-learning boxes are ready on gBattleScripting.learn_move_state, not on
+    # gBattleCommunication[COMM_MULTIUSE_STATE] (actions/battle/detect.yes_no_state), and the
+    # projected prompt keeps the box kind: same cursor, different box = different prompt.
+    from pokegent.actions.battle.state import OP_YESNOBOXLEARNMOVE, OP_YESNOBOXSTOPLEARNING
+
+    learn_block = comm_block.model_copy(update={
+        "script_op": OP_YESNOBOXLEARNMOVE, "learn_move_state": 1, "comm": (0, 0) + (0,) * 6})
+    learn_read = replace(read, snapshot=snapshot.model_copy(update={"battle": learn_block}))
+    learn_moved = replace(read, snapshot=snapshot.model_copy(update={
+        "battle": learn_block.model_copy(update={"comm": (0, 1) + (0,) * 6})}))
+    learn_state = observable_state(learn_read)[0]["battle"]
+    assert (learn_state["yes_no_prompt"], learn_state["yes_no_cursor"]) == ("learn_move", 0)
+    assert observable_difference(observable_state(learn_read), observable_state(learn_moved)) == (
+        "state.battle.yes_no_cursor",)
+    stop_block = learn_block.model_copy(update={"script_op": OP_YESNOBOXSTOPLEARNING})
+    stop_read = replace(read, snapshot=snapshot.model_copy(update={"battle": stop_block}))
+    assert observable_state(stop_read)[0]["battle"]["yes_no_prompt"] == "stop_learning"
+    assert observable_state(stop_read) != observable_state(learn_read)
+    # A cursor byte outside {0, 1} means the box is not drawn yet: neither kind nor cursor counts.
+    undrawn_block = learn_block.model_copy(update={"comm": (0, 2) + (0,) * 6})
+    undrawn = observable_state(replace(read, snapshot=snapshot.model_copy(
+        update={"battle": undrawn_block})))[0]["battle"]
+    assert (undrawn["yes_no_prompt"], undrawn["yes_no_cursor"]) == (None, None)
+    closed = observable_state(replace(read, snapshot=snapshot.model_copy(
+        update={"battle": prompt_block.model_copy(update={"comm": (2, 0) + (0,) * 6})})))[0]
+    assert (closed["battle"]["yes_no_prompt"], closed["battle"]["yes_no_cursor"]) == (None, None)
+    # learn_move_state that has left 1 is not a readable prompt either.
+    late_block = learn_block.model_copy(update={"learn_move_state": 2})
+    late = observable_state(replace(read, snapshot=snapshot.model_copy(
+        update={"battle": late_block})))[0]["battle"]
+    assert (late["yes_no_prompt"], late["yes_no_cursor"]) == (None, None)
     # running_state is the avatar's walk/turn animation byte (moving/turning carry the facts).
     from pokegent.games.gen3.firered.maps.map_schema import PlayerPlacement
 

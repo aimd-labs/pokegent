@@ -17,11 +17,6 @@ from pokegent.emulator import AtomicSnapshot
 from pokegent.games.gen3.firered.reader import ui_symbols as U
 from pokegent.games.gen3.firered.rom import constants as C
 
-# Battle script opcodes whose box reads the yes/no cursor (actions/battle/detect.py).
-YES_NO_SCRIPT_OPS = frozenset({
-    OP_YESNOBOX, OP_YESNOBOXLEARNMOVE, OP_YESNOBOXSTOPLEARNING, OP_TRYGIVECAUGHTMONNICK,
-})
-
 if TYPE_CHECKING:
     from pokegent.games.gen3.firered.reader.snapshot_sources import CompositeRead
 
@@ -63,20 +58,37 @@ def observable_state(read: CompositeRead | None, *, allow_invalid_core: bool = F
         battle = state["battle"]
         comm = battle.get("comm")
         script_op = battle.get("script_op")
+        learn_move_state = battle.get("learn_move_state")
         for key in ("turn_marker", "active_battler", "script_ptr", "script_op"):
             battle.pop(key, None)
         # gBattleCommunication is the battle script engine's scratch array: its slots tick
         # while any script or animation runs, so the raw array cannot make an offered frame
         # stale (the live battle action menu rejected every offer on it). A choice reads only
-        # the yes/no cursor, and only while a yes/no box is the command waiting for input.
+        # the yes/no prompt: which box awaits input and the cursor it shows, exactly as
+        # actions/battle/detect.yes_no_state decides it. The plain yes/no box and the
+        # caught-mon nickname box are ready on gBattleCommunication[COMM_MULTIUSE_STATE],
+        # the learn-move and stop-learning boxes on gBattleScripting's learn_move_state;
+        # a cursor outside {0, 1} means the box is not drawn yet.
         battle.pop("comm", None)
-        box_open = (
-            script_op in YES_NO_SCRIPT_OPS
-            and isinstance(comm, list)
-            and len(comm) > max(COMM_MULTIUSE_STATE, COMM_CURSOR_POSITION)
-            and comm[COMM_MULTIUSE_STATE] == 1
+        comm_readable = (
+            isinstance(comm, list) and len(comm) > max(COMM_MULTIUSE_STATE, COMM_CURSOR_POSITION)
         )
-        battle["yes_no_cursor"] = comm[COMM_CURSOR_POSITION] if box_open else None
+        command_state = comm[COMM_MULTIUSE_STATE] if comm_readable else None
+        if script_op == OP_YESNOBOX and command_state == 1:
+            prompt = "yesnobox"
+        elif script_op == OP_YESNOBOXLEARNMOVE and learn_move_state == 1:
+            prompt = "learn_move"
+        elif script_op == OP_YESNOBOXSTOPLEARNING and learn_move_state == 1:
+            prompt = "stop_learning"
+        elif script_op == OP_TRYGIVECAUGHTMONNICK and command_state == 1:
+            prompt = "nickname"
+        else:
+            prompt = None
+        cursor = comm[COMM_CURSOR_POSITION] if comm_readable and prompt is not None else None
+        if cursor not in (0, 1):
+            prompt, cursor = None, None
+        battle["yes_no_prompt"] = prompt
+        battle["yes_no_cursor"] = cursor
         # chosen_move, chosen_action and move_targets record the choice a battler has already
         # submitted; only the action verifiers read them, after the action. The turn start
         # writes the foe's record while an action menu offer is still settling (live-1101),
