@@ -311,6 +311,47 @@ def prefer_standing_floor(
     return standing
 
 
+@lru_cache(maxsize=64)
+def _family_floors(raw: str) -> tuple[tuple[int, int], ...]:
+    """Every indexed floor whose readable name is ``raw`` plus floor tokens (#945).
+
+    Empty when ``raw`` is not a bare family name or the map index is unavailable
+    (fail open: callers then keep the stateless first-floor resolution).
+    """
+    raw_words = [names.fold(word) for word in raw.split() if word.strip()]
+    if not raw_words:
+        return ()
+    try:
+        keys = sorted(set(_name_index().values()))
+        labels = {key: map_names.map_name(*key) for key in keys}
+    except Exception:  # no local map index: fail open
+        return ()
+    floors: list[tuple[int, int]] = []
+    for key in keys:
+        label = labels.get(key)
+        if not label:
+            continue
+        words = [names.fold(word) for word in map_names.map_label(label).split()]
+        if (
+            len(words) > len(raw_words)
+            and words[: len(raw_words)] == raw_words
+            and all(_FLOOR_TOKEN.match(word) for word in words[len(raw_words):])
+        ):
+            floors.append(key)
+    return tuple(floors)
+
+
+def bare_family_name(raw: str) -> bool:
+    """True when ``raw`` names a multi-floor map family without its floor ("Victory Road").
+
+    ``resolve_map`` answers a family name with the FIRST indexed floor, wherever the
+    player stands.  Admission keeps such a name as written so a later stage that knows
+    the standing floor (``prefer_standing_floor``) can pick that floor instead; the
+    derived reach probe then accepts any floor of the family (#945).
+    """
+    return len(_family_floors(raw)) > 1
+
+
 @lru_cache(maxsize=1)
 def _labels() -> dict[str, tuple[int, int]]:
     """The maps by the name the state shows for them."""
@@ -404,7 +445,7 @@ def _spelled(row: Mapping[str, Any], directory: Any, out: list[Reason], at: str)
     """
     row = dict(row)
     key = resolve_map(row["map"]) if at == "target" and isinstance(row.get("map"), str) else None
-    if key is not None:
+    if key is not None and not bare_family_name(row["map"]):
         row["map"] = map_names.map_name(*key) or row["map"]
     for field, prefix in (("species", "species"), ("item", "item"), ("npc", "")):
         if (value := names.number(row.get(field))) is not None:
@@ -823,7 +864,22 @@ def _check_probes(
                 )
             )
         elif kind == "reach" and target.map_key is not None:
-            probes.append(ResolvedProbe("map_arrival", map_key=target.map_key, derived=True))
+            floors = _family_floors(objective.target.map or "")
+            if len(floors) > 1:
+                # A bare family name reaches every floor of the family (#945): prefer_standing_floor
+                # routes to the standing floor, so completion must accept that floor too.
+                probes.append(
+                    ResolvedProbe(
+                        "any_of",
+                        children=tuple(
+                            ResolvedProbe("map_arrival", map_key=floor, derived=True)
+                            for floor in floors
+                        ),
+                        derived=True,
+                    )
+                )
+            else:
+                probes.append(ResolvedProbe("map_arrival", map_key=target.map_key, derived=True))
         elif kind == "heal":
             probes.append(ResolvedProbe("party_healed", derived=True))
         elif kind in ("collect", "shop") and target.item is not None:
