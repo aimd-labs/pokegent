@@ -402,7 +402,7 @@ def test_runner_rejects_idle_change_or_passes_through_ram_verifier(actor, monkey
 
 
 @pytest.mark.parametrize("case,expected", [
-    ("menu_cursor", "ui.menu.start_menu"),
+    ("menu_cursor", "ui.menu.start_menu.cursor_pos"),
     ("battle_phase", "state.battle.input_battlers"),
     ("dialog_page", "text"),
 ])
@@ -414,6 +414,18 @@ def test_observable_difference_names_the_changed_component(case, expected):
     after = observable_state(change_observable(read, case))
     assert expected in observable_difference(before, after)
     assert observable_difference(before, before) == ()
+
+
+def test_observable_difference_names_the_changed_list_index():
+    from pokegent.games.gen3.firered.reader.decision_idle import observable_difference
+
+    read = composite()
+    base = replace(read, snapshot=read.snapshot.model_copy(
+        update={"battle": read.battle.model_copy(update={"comm": (0,) * 8})}))
+    after = replace(base, snapshot=base.snapshot.model_copy(
+        update={"battle": base.battle.model_copy(update={"comm": (0, 1, 0, 0, 0, 0, 0, 0)})}))
+    assert observable_difference(observable_state(base), observable_state(after)) == (
+        "state.battle.comm[1]",)
 
 
 def test_idle_rejection_names_the_changed_field(actor, monkeypatch):
