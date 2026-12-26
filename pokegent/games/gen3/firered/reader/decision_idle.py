@@ -54,6 +54,11 @@ def observable_state(read: CompositeRead | None, *, allow_invalid_core: bool = F
         # Retain MapState.player: avatar coordinates can lead/lag the saved position during
         # scripted movement. Wandering NPCs do not change the player's queued selection.
         state["map"].pop("objects", None)
+        player_state = state["map"].get("player")
+        if isinstance(player_state, dict):
+            # running_state is the avatar's walk/turn animation byte; it ticks on every step or
+            # turn. A choice reads position, facing and `moving` (all kept), never the animation.
+            player_state.pop("running_state", None)
     if state.get("battle") is not None:
         battle = state["battle"]
         comm = battle.get("comm")
@@ -82,6 +87,7 @@ def observable_state(read: CompositeRead | None, *, allow_invalid_core: bool = F
     fanfare = evidence["field"].pop("fanfare_counter", None)
     evidence["field"]["fanfare_done"] = None if fanfare is None else fanfare == 0
     evidence["field"].pop("fade_y", None)
+    evidence["field"].pop("running_state", None)  # avatar animation, as map.player.running_state
     for printer in evidence["text"]["printers"]:
         printer.pop("delay_counter", None)
     return state, evidence, read.text, read.map_errors

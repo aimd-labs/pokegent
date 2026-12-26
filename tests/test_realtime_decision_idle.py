@@ -272,6 +272,23 @@ def test_observable_identity_ignores_clocks_but_detects_all_scene_facts():
     moved_read = replace(read, snapshot=snapshot.model_copy(
         update={"battle": prompt_block.model_copy(update={"comm": (1, 1) + (0,) * 6})}))
     assert observable_state(moved_read) != observable_state(prompt_read)
+    # running_state is the avatar's walk/turn animation byte (moving/turning carry the facts).
+    from pokegent.games.gen3.firered.maps.map_schema import PlayerPlacement
+
+    placement = PlayerPlacement(
+        save_x=0, save_y=0, avatar_x=0, avatar_y=0, prev_x=0, prev_y=0, x=0, y=0,
+        position_consistent=True, facing=None, elevation=0, object_event_id=1, avatar_flags=0,
+        surfing=False, underwater=False, biking=False, controllable_flag=False, forced=False,
+        moving=False, tile_transition_state=0, running_state=0)
+    placed = snapshot.model_copy(update={"map": snapshot.map.model_copy(
+        update={"player": placement})})
+    player_read = replace(read, snapshot=placed)
+    stepped = replace(read, snapshot=placed.model_copy(update={"map": placed.map.model_copy(
+        update={"player": placement.model_copy(update={"running_state": 2})})}))
+    assert observable_state(stepped) == observable_state(player_read)
+    animated = replace(player_read, snapshot=placed.model_copy(update={"ui": ui.model_copy(
+        update={"field": ui.field.model_copy(update={"running_state": "moving"})})}))
+    assert observable_state(animated) == observable_state(player_read)
     variants = [
         snapshot.model_copy(update={"player": snapshot.player.model_copy(update={"x": 1})}),
         snapshot.model_copy(update={"player": snapshot.player.model_copy(update={"money": 1})}),
