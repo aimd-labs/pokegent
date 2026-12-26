@@ -145,7 +145,23 @@ def control_options(snapshot: Any, scene: Any, *, start: bool = True) -> list[Op
     player = snapshot.map.player
     base = {"core_control": True, "policy_note": "core control; always available"}
     options: list[Option] = []
+    collision = getattr(snapshot.map, "collision", None)
     for d in DIRECTIONS:
+        # A direction whose immediate tile is statically impassable (wall, map border or
+        # undefined block) can never advance a step.  Offering its walk only invites a
+        # blocked-step repeat (NO_PROGRESS_REPEAT): the verifier rules the walk ``blocked``
+        # and the deciding agent may re-pick the same id.  Filter it at offer time using the
+        # same static collision evidence as the live ``walk_refused`` verifier.  Turning
+        # (``ctl:face``) stays for every direction, blocked ones included.  When the
+        # collision table is unreadable the walk keeps its offer; the live verifier still
+        # fails closed before any step is wasted.
+        if collision is not None:
+            try:
+                dx, dy = _STEP_DELTA[d]
+                if collision(player.x + dx, player.y + dy) != 0:
+                    continue
+            except Exception:
+                pass
         for steps in WALK_STEPS:
             noun = "step" if steps == 1 else "steps"
             options.append(Option(

@@ -94,6 +94,29 @@ def test_start_is_not_offered_when_field_menus_are_disabled(monkeypatch):
     assert "ctl:press:start" not in ids and "ctl:press:a" in ids
 
 
+def _start_with_east_wall():
+    """``_start()`` at (20, 30) with the tile east of the player a static collision wall."""
+    snap = _start()
+    m = snap.map
+    n = m.grid.columns
+    blocks = list(m.grid.blocks)
+    blocks[(30 + 7) * n + (21 + 7)] = 1 | (1 << 10) | (3 << 12)  # 0x3401 collision wall
+    m = m.model_copy(update={"grid": m.grid.model_copy(update={"blocks": tuple(blocks)})})
+    return snap.model_copy(update={"map": m})
+
+
+def test_walk_into_a_static_wall_is_not_offered():
+    """A walk whose first tile is statically impassable (wall, map border, undefined
+    block) can never advance: offering it only invites a blocked-step repeat
+    (NO_PROGRESS_REPEAT).  The other walks and every turn stay on offer."""
+    ids = _ids(_frame_options(_start_with_east_wall()))
+    assert "ctl:walk:E:1" not in ids and "ctl:walk:E:4" not in ids
+    for d in "NSW":
+        for n in controls.WALK_STEPS:
+            assert f"ctl:walk:{d}:{n}" in ids
+    assert {"ctl:face:N", "ctl:face:W", "ctl:face:E"} <= ids and "ctl:face:S" not in ids
+
+
 def test_controls_join_the_planner_options_without_replacing_them():
     options = _frame_options(_start())
     ids = _ids(options)
