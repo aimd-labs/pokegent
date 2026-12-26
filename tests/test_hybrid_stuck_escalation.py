@@ -165,6 +165,7 @@ def test_stales_cannot_renew_no_progress_agent_window(harness):
     @contextmanager
     def stale_wait(guard):
         changed = Event()
+        changed.wait = lambda timeout=None: False  # settled when offered, changed during the wait
         changed.set()
         yield SimpleNamespace(changed=changed)
 

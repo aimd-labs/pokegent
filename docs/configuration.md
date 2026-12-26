@@ -188,6 +188,10 @@ provider waits the emulator remains command-driven. Enabling this flag also pace
 command at 60 fps; previously unpaced macros and settles
 therefore run in real time. No idle frames are inserted into executor macros, verification, checkpoints, or paused/objective waits.
 
+A frame is offered to the decider only after the game has stayed unchanged for 0.3 seconds. A frame
+that changes within that time counts as stale and is perceived again without ever being offered, so an
+external agent cannot read a frame that is already about to be withdrawn.
+
 Every idle frame is checked against the atomic snapshot behind the offered decision. Any
 player/selection change latches `E_STALE_DECISION`, including a change that later reverses. The wait
 ends at a frame boundary before executor validation, so no extra idle frame can slip between

@@ -220,6 +220,9 @@ def stop_message(reason: str, details: Mapping[str, Any]) -> str:
 
 # -- escalation (agent plugs in here later) -------------------------------------------------------
 
+#: Realtime decision idle: how long the game must stay unchanged before a frame is offered.
+DECISION_SETTLE_S = 0.3
+
 
 class EscalationKind(str, Enum):
     UNKNOWN_SCENE = "unknown_scene"
@@ -1946,6 +1949,10 @@ class Runner:
         try:
             with actor.decision_wait(guard) as idle:
                 self._decision_idle = idle
+                if idle.changed.wait(DECISION_SETTLE_S):
+                    # Offer nothing the game is still changing: an answer to it could only
+                    # arrive after the frame is gone.
+                    raise StaleDecision("observable state changed during decision idle")
                 result = self.decider.decide(frame)
         except Exception:
             if idle is not None and idle.changed.is_set():

@@ -134,7 +134,9 @@ class StreamingFake(FakeGBAEmulator):
 
 
 @pytest.fixture
-def actor():
+def actor(monkeypatch):
+    # The tests below time their own invalidations in frames; the settle gate has its own test.
+    monkeypatch.setattr("pokegent.loop.DECISION_SETTLE_S", 0.0)
     backend = StreamingFake()
     clock = EmuClock(backend, fps=120, idle_frames=False)
     with EmulatorActor(backend, clock=clock, realtime_idle_while_deciding=True) as actor:
@@ -446,7 +448,7 @@ def test_stale_budget_freezes_next_fresh_decision(actor, monkeypatch, limit):
     def decide(frame):
         calls.append(frame)
         # Frozen fallback must not tick, and no guard/provider thread can send input.
-        if len(calls) <= limit:
+        if not runner.counters.frozen_decisions:
             wait_frames(actor)
         return ChoiceResult(option_id="confirm")
 
@@ -483,7 +485,7 @@ def test_external_budget_freeze_survives_scene_churn(actor, monkeypatch):
 
     def decide(frame):
         calls.append(frame.scene_id)
-        if len(calls) <= limit:
+        if not runner.counters.frozen_decisions:
             wait_frames(actor)
         return ChoiceResult(option_id="confirm")
 
@@ -989,3 +991,23 @@ def test_external_silent_wait_act_bridge_still_accepts_late(monkeypatch):
             assert served_ids == [first_id]
     finally:
         decider.close()
+
+
+def test_frame_that_changes_before_it_settles_is_never_offered(actor, monkeypatch):
+    actor, _ = actor
+    source = synthetic_source(actor, monkeypatch)
+
+    def decision_guard(*args, **kwargs):
+        base = actor.frames_run
+        return lambda sample: actor.frames_run - base < 5  # still animating when offered
+
+    source.decision_guard = decision_guard
+    offered = []
+    decider = SimpleNamespace(decide=offered.append)
+    monkeypatch.setattr("pokegent.loop.DECISION_SETTLE_S", 0.3)
+    runner = Runner(decider=decider, executor=SimpleNamespace(actor=actor, perceiver=True),
+                    events=MemoryEventLog("synthetic"),
+                    perceiver=SimpleNamespace(source=source), config=RunnerConfig())
+    assert runner._decide(decision(source._last_atomic.frame)) is None
+    assert offered == []
+    assert runner.counters.stale_decisions == 1

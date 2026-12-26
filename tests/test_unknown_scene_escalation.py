@@ -384,6 +384,7 @@ def test_stale_unknown_decisions_cannot_renew_agent_window(harness):
     @contextmanager
     def stale_wait(guard):
         changed = Event()
+        changed.wait = lambda timeout=None: False  # settled when offered, changed during the wait
         changed.set()
         yield SimpleNamespace(changed=changed)
 
