@@ -68,21 +68,17 @@ class SurfStart:
     behavior_name: str | None = None
 
 
-def start_surf(
+def _start_surf_rule(
     state: MapState,
+    sx: int,
+    sy: int,
     direction: Facing,
     *,
-    from_xy: tuple[int, int] | None = None,
-    elevation: int | None = None,
+    elevation: int,
+    camera_xy: tuple[int, int],
+    require_free_stand: bool,
 ) -> SurfStart:
-    """The start rule for the tile in front of ``from_xy`` (default: the player) facing
-    ``direction``.
-
-    ``elevation`` is the standing elevation; by default the player's own, or for a hypothetical
-    ``from_xy`` the elevation of that tile (which must then be exactly 3 and free of walls)."""
-    player = state.player
-    assert player is not None
-    sx, sy = from_xy or (player.avatar_x, player.avatar_y)
+    """The map-only rule behind :func:`start_surf` and :func:`start_surf_at`."""
     vx, vy = K.VECTOR[direction]
     water = (sx + vx, sy + vy)
     behavior = state.behavior(*water)
@@ -91,17 +87,12 @@ def start_surf(
     def verdict(ok: bool, reason: str | None) -> SurfStart:
         return SurfStart(ok, reason, (sx, sy), direction, water, info.name)
 
-    if player.surfing or player.biking or player.underwater:
-        return verdict(False, "already_mounted")
-    if elevation is None:
-        elevation = player.elevation if from_xy is None else state.elevation(sx, sy)
     if (
         elevation != LAND_ELEVATION
         or behavior_info(state.behavior(sx, sy)).surfable
-        or (from_xy is not None and state.collision(sx, sy))
+        or (require_free_stand and state.collision(sx, sy))
     ):
         return verdict(False, "not_standing_on_land")
-    camera_xy = (player.save_x, player.save_y) if from_xy is None else (sx, sy)
     reason, _ = _collision(
         state, sx, sy, direction, elevation=elevation, camera=True, camera_xy=camera_xy
     )
@@ -119,6 +110,67 @@ def start_surf(
     if _object_at(state, water[0], water[1], state.elevation(*water)):
         return verdict(False, "object_on_water")
     return verdict(True, None)
+
+
+def start_surf_at(
+    state: MapState,
+    from_xy: tuple[int, int],
+    direction: Facing,
+    *,
+    elevation: int | None = None,
+) -> SurfStart:
+    """The start rule for a hypothetical standing tile, with or without a live player.
+
+    Same rules as :func:`start_surf` for ``from_xy``: the standing tile must be land at
+    :data:`LAND_ELEVATION` and free of collision, and only :data:`START_OK` water opens the
+    Surf prompt.  The live mount state of a player cannot be expressed here and is not checked;
+    callers with a player should use :func:`start_surf`."""
+    sx, sy = from_xy
+    if elevation is None:
+        elevation = state.elevation(sx, sy)
+    return _start_surf_rule(
+        state,
+        sx,
+        sy,
+        direction,
+        elevation=elevation,
+        camera_xy=(sx, sy),
+        require_free_stand=True,
+    )
+
+
+def start_surf(
+    state: MapState,
+    direction: Facing,
+    *,
+    from_xy: tuple[int, int] | None = None,
+    elevation: int | None = None,
+) -> SurfStart:
+    """The start rule for the tile in front of ``from_xy`` (default: the player) facing
+    ``direction``.
+
+    ``elevation`` is the standing elevation; by default the player's own, or for a hypothetical
+    ``from_xy`` the elevation of that tile (which must then be exactly 3 and free of walls)."""
+    player = state.player
+    assert player is not None
+    sx, sy = from_xy or (player.avatar_x, player.avatar_y)
+    if player.surfing or player.biking or player.underwater:
+        vx, vy = K.VECTOR[direction]
+        water = (sx + vx, sy + vy)
+        info = behavior_info(state.behavior(*water))
+        return SurfStart(False, "already_mounted", (sx, sy), direction, water, info.name)
+    if elevation is None:
+        elevation = player.elevation if from_xy is None else state.elevation(sx, sy)
+    camera_xy = (player.save_x, player.save_y) if from_xy is None else (sx, sy)
+    return _start_surf_rule(
+        state,
+        sx,
+        sy,
+        direction,
+        elevation=elevation,
+        camera_xy=camera_xy,
+        require_free_stand=from_xy is not None,
+    )
 
 
 def can_dismount(
