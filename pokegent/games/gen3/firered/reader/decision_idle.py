@@ -77,6 +77,15 @@ def observable_state(read: CompositeRead | None, *, allow_invalid_core: bool = F
             and comm[COMM_MULTIUSE_STATE] == 1
         )
         battle["yes_no_cursor"] = comm[COMM_CURSOR_POSITION] if box_open else None
+        # chosen_move, chosen_action and move_targets record the choice a battler has already
+        # submitted; only the action verifiers read them, after the action. The turn start
+        # writes the foe's record while an action menu offer is still settling (live-1101),
+        # and neither field can change the option set.
+        battle.pop("move_targets", None)
+        for battler in battle.get("battlers") or ():
+            if isinstance(battler, dict):
+                battler.pop("chosen_move", None)
+                battler.pop("chosen_action", None)
     evidence = ui.model_dump(mode="json")
     evidence["main"].pop("held_keys", None)
     evidence["main"].pop("new_keys", None)
