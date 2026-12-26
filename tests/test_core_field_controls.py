@@ -20,7 +20,7 @@ from test_ruin_valley_cut_door import (
 from addons.system_one import hybrid
 from addons.system_one.hybrid import HybridDecider
 from pokegent.actions._exec.executor import Executor
-from pokegent.actions._exec.models import ActionStatus, Tap
+from pokegent.actions._exec.models import ActionStatus, ActionResult, Tap
 from pokegent.actions._exec.registry import ExecutorRegistry, StepContext, VerifierRegistry
 from pokegent.actions.field import controls, macros, verify
 from pokegent.actions.field.builder import PICK_UP, TALK_TO, FieldBuilder
@@ -644,15 +644,28 @@ def test_run_entry_rejects_core_mode_for_system_one_deciders(tmp_path, decider, 
 def _recent_walk_failure(snap, option_id, reason="walk refused (wall)", code=None):
     from pokegent.options.registry import relevant_state_signature
 
+    map_ = getattr(snap, "map", None)
+    player = getattr(map_, "player", None)
+    identity = getattr(map_, "identity", None)
     row = {
         "option_id": option_id,
         "scene_id": "field.free",
         "relevant_state": relevant_state_signature(snap),
         "failure_reason": reason,
+        "map_key": (identity.group, identity.number),
+        "tile": (player.x, player.y),
     }
     if code:
         row["error_code"] = code
     return (row,)
+
+
+def _snapshot_at(snap, dx=0, dy=0):
+    """The same snapshot with the avatar displaced by (dx, dy) tiles (one tile further)."""
+    map_ = snap.map
+    player = map_.player
+    moved = player.model_copy(update={"x": player.x + dx, "y": player.y + dy})
+    return snap.model_copy(update={"map": map_.model_copy(update={"player": moved})})
 
 
 def _walk_facts(draft, option_id):
@@ -674,6 +687,13 @@ def test_recent_blocked_walk_is_filtered_but_still_choosable(monkeypatch):
     assert "selection_reason" not in _walk_facts(draft, "ctl:walk:N:1")
     assert "selection_reason" not in _walk_facts(draft, "ctl:walk:W:1")
     assert draft.context["controls"]["recent_walk_failures"] == ["S"]
+    # The blocked direction is demoted: its walks come after every other control,
+    # so a different direction is offered first (#950 QA: the order must change).
+    ids = [option.id for option in draft.options if option.chooseable]
+    blocked_index = max(i for i, option_id in enumerate(ids)
+                        if option_id.startswith("ctl:walk:S:"))
+    before = [option_id for option_id in ids if not option_id.startswith("ctl:walk:S:")]
+    assert blocked_index > max(ids.index(option_id) for option_id in before)
 
 
 def test_recent_blocked_walk_also_matches_the_wall_timeout_code(monkeypatch):
@@ -702,6 +722,101 @@ def test_interrupted_walk_or_other_state_does_not_filter(monkeypatch):
         snapshot=snap, scene=FREE, recent_failed=stale,
     ))
     assert "selection_reason" not in _walk_facts(draft, "ctl:walk:S:1")
+
+
+def test_walk_refusal_is_bound_to_the_exact_tile(monkeypatch):
+    """Twice against the same wall → hint; one tile further → no hint (#950 QA)."""
+    _planner_blind(monkeypatch)
+    snap = _start()
+    # Two refused S-walks while standing here (the "twice against the same wall" case).
+    twice = _recent_walk_failure(snap, "ctl:walk:S:1") + _recent_walk_failure(snap, "ctl:walk:S:4")
+    draft = FieldBuilder(field_menu=False).build(BuildContext(
+        snapshot=snap, scene=FREE, recent_failed=twice,
+    ))
+    assert _walk_facts(draft, "ctl:walk:S:1")["selection_reason"] == "recent_walk_failure"
+    # One tile east of the refusal: same flags, same bag, same party — no hint.
+    moved = _snapshot_at(snap, dx=1)
+    draft = FieldBuilder(field_menu=False).build(BuildContext(
+        snapshot=moved, scene=FREE, recent_failed=twice,
+    ))
+    assert "selection_reason" not in _walk_facts(draft, "ctl:walk:S:1")
+    assert "recent_walk_failures" not in draft.context.get("controls", {})
+
+
+def test_walk_failure_without_position_provenance_fails_open(monkeypatch):
+    """A record with no map/tile never blocks: provenance is required (#950 QA)."""
+    _planner_blind(monkeypatch)
+    snap = _start()
+    bare = _recent_walk_failure(snap, "ctl:walk:S:1")
+    del bare[0]["map_key"]
+    del bare[0]["tile"]
+    draft = FieldBuilder(field_menu=False).build(BuildContext(
+        snapshot=snap, scene=FREE, recent_failed=bare,
+    ))
+    assert "selection_reason" not in _walk_facts(draft, "ctl:walk:S:1")
+    assert "recent_walk_failures" not in draft.context.get("controls", {})
+
+
+def test_runner_records_applied_walk_refusal_with_position(monkeypatch):
+    """The producer writes an APPLIED walk with no movement, bound to map+tile (#950 QA)."""
+    from pokegent.events import MemoryEventLog
+    from pokegent.loop import Runner, RunnerConfig
+
+    snap = _start()
+    run = Runner(
+        decider=SimpleNamespace(decide=lambda frame: ChoiceResult(
+            option_id="ctl:walk:N:1", confidence=1.0,
+            model_id="test", provider_id="test", decision_id=frame.decision_id,
+        )),
+        executor=SimpleNamespace(perceiver=True, last_emulator_frame=None,
+                                 execute=lambda frame, option_id: None),
+        events=MemoryEventLog("synthetic"),
+        perceiver=SimpleNamespace(), config=RunnerConfig(),
+    )
+    run._last_snapshot = snap
+    frame = DecisionFrame(
+        decision_id="d1", run_id="synthetic", snapshot_seq=1,
+        scene_id="field.free", scene_confidence=1,
+        state_fingerprint="sha256:" + "0" * 64,
+        options=tuple(
+            Option(id=key, label=key, legality=Legality.LEGAL, executor_ref="field.walk")
+            for key in ("ctl:walk:S:1", "ctl:walk:N:1")
+        ),
+    )
+    result = ActionResult(
+        status="applied", option_id="ctl:walk:S:1", progressed=False,
+        verified_outcome=False, executor_ref="field.walk",
+    )
+    run._record_result(frame, "ctl:walk:S:1", result)
+    rows = tuple(run._recent_failed)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["option_id"] == "ctl:walk:S:1"
+    assert row["failure_reason"] == "walk refused (did not move)"
+    assert row["map_key"] == (snap.map.identity.group, snap.map.identity.number)
+    assert row["tile"] == (snap.map.player.x, snap.map.player.y)
+    # The produced record demotes the direction at the same tile.
+    draft = _build_south_walk(snap, rows)
+    assert _walk_facts(draft, "ctl:walk:S:1")["selection_reason"] == "recent_walk_failure"
+    moved = _build_south_walk(_snapshot_at(snap, dx=1), rows)
+    assert "selection_reason" not in _walk_facts(moved, "ctl:walk:S:1")
+    # And an APPLIED walk that DID move is not a refusal: no record.
+    run._recent_failed.clear()
+    moved_ok = ActionResult(
+        status="applied", option_id="ctl:walk:N:1", progressed=True,
+        verified_outcome=True, executor_ref="field.walk",
+    )
+    run._record_result(frame, "ctl:walk:N:1", moved_ok)
+    assert not run._recent_failed
+
+
+def _build_south_walk(snap, recent_failed):
+    from pokegent.actions.field.builder import FieldBuilder
+    from pokegent.options.registry import BuildContext
+
+    return FieldBuilder(field_menu=False).build(BuildContext(
+        snapshot=snap, scene=FREE, recent_failed=tuple(recent_failed),
+    ))
 
 
 def test_walks_are_plain_without_recent_failures():

@@ -3085,9 +3085,13 @@ class Runner:
                 outcome=status.value,
                 details=base,
             )
+            self._record_applied_walk_refusal(frame, option_id, result)
             return
         if not self._is_dialog_block(result):
             option = frame.get(option_id)
+            map_ = getattr(self._last_snapshot, "map", None)
+            player = getattr(map_, "player", None)
+            identity = getattr(map_, "identity", None)
             record = {
                 "option_id": option_id,
                 "scene_id": frame.scene_id,
@@ -3102,6 +3106,10 @@ class Runner:
                 "target_key": option_target_key(option) if option is not None else option_id,
                 "goal_key": self._goal_key(frame),
                 "relevant_state": relevant_state_signature(self._last_snapshot),
+                "map_key": (identity.group, identity.number)
+                if map_ is not None and identity is not None else None,
+                "tile": (player.x, player.y)
+                if map_ is not None and player is not None else None,
             }
             if (
                 frame.scene_id == "field.free"
@@ -3140,6 +3148,49 @@ class Runner:
                 outcome=status.value,
                 details=base,
             )
+
+    def _record_applied_walk_refusal(
+        self, frame: DecisionFrame, option_id: str, result: ActionResult
+    ) -> None:
+        """Record a walk the game refused while the action was still ``APPLIED`` (#948/#950).
+
+        A wall-bash is a tap the map declined: the executor returns ``APPLIED`` with no
+        movement, so the old producer never wrote it to ``_recent_failed`` and the child
+        re-offered the same direction first.  This captures only *walk* controls that did
+        not move and that the game did not interrupt, and binds the refusal to the exact
+        map + tile it happened on so the builder can demote it there and nowhere else.
+        """
+        if (
+            self._last_snapshot is None
+            or frame.scene_id != "field.free"
+            or not option_id.startswith("ctl:walk:")
+            or result.progressed is not False
+            or result.interrupted_scene
+        ):
+            return
+        map_ = getattr(self._last_snapshot, "map", None)
+        player = getattr(map_, "player", None)
+        identity = getattr(map_, "identity", None)
+        if map_ is None or player is None or identity is None:
+            return  # fail open: no provenance, no refusal record
+        option = frame.get(option_id)
+        self._recent_failed.append({
+            "option_id": option_id,
+            "scene_id": frame.scene_id,
+            "state_fingerprint": frame.state_fingerprint,
+            "status": ActionStatus.APPLIED.value,
+            "error_code": "E_WALK_REFUSED",
+            "executor_ref": option.executor_ref if option is not None else None,
+            "progressed": False,
+            "dialog_fingerprint": result.dialog_fingerprint,
+            "interrupted_scene": None,
+            "failure_reason": "walk refused (did not move)",
+            "target_key": option_target_key(option) if option is not None else option_id,
+            "goal_key": self._goal_key(frame),
+            "relevant_state": relevant_state_signature(self._last_snapshot),
+            "map_key": (identity.group, identity.number),
+            "tile": (player.x, player.y),
+        })
 
     def _note_new_view(self, frame: DecisionFrame | None, progressed: bool, now: float) -> None:
         """Open mode: reading through menus is no standstill as long as every page is a new one."""

@@ -281,14 +281,23 @@ def _is_walk_failure(record: Mapping[str, Any]) -> bool:
 
 
 def _recent_blocked_walk_directions(records, snapshot: Any) -> frozenset[str]:
-    """Directions whose newest attempt failed on this unchanged state (#948).
+    """Directions whose newest attempt was refused on this exact map+tile (#948/#950).
 
-    Mirrors ``open._not_again``: a walk that was refused at this very position stays
-    choosable, but is filtered (``selection_reason``) until something about the state
-    changes. An attempt the game interrupted is not evidence the tile is blocked.
+    Mirrors ``open._not_again``: a walk refused at this very position stays choosable,
+    but is demoted (moved after the other controls, ``selection_reason`` set) until the
+    avatar leaves the tile or the relevant state changes.  An attempt the game
+    interrupted is not evidence the tile is blocked.  A record without position
+    provenance (older producers, synthetic rows) never blocks: it fails open.
     """
     if not records:
         return frozenset()
+    map_ = getattr(snapshot, "map", None)
+    player = getattr(map_, "player", None)
+    identity = getattr(map_, "identity", None)
+    if map_ is None or player is None or identity is None:
+        return frozenset()  # fail open: cannot prove where the player stands
+    here_map = (identity.group, identity.number)
+    here_tile = (player.x, player.y)
     signature = relevant_state_signature(snapshot)
     blocked: set[str] = set()
     for direction in DIRECTIONS:
@@ -297,9 +306,13 @@ def _recent_blocked_walk_directions(records, snapshot: Any) -> frozenset[str]:
             option_id = str(row.get("option_id") or "")
             if row.get("relevant_state") != signature or not option_id.startswith(prefix):
                 continue
+            if tuple(row.get("map_key") or ()) != here_map:
+                break  # refused on another map: not evidence here
+            if tuple(row.get("tile") or ()) != here_tile:
+                break  # a movement happened: the refusal no longer applies
             if not row.get("interrupted_scene") and _is_walk_failure(row):
                 blocked.add(direction)
-            break  # the newest attempt for this direction at this state decides
+            break  # the newest attempt for this direction at this place decides
     return frozenset(blocked)
 
 
@@ -316,6 +329,19 @@ def with_controls(draft: FrameDraft, ctx: BuildContext, *, start: bool = True) -
         return replace(draft, context={**draft.context, "controls": {"withheld": reason}})
     blocked = _recent_blocked_walk_directions(ctx.recent_failed, ctx.snapshot)
     if blocked:
+        def is_blocked_walk(option: Option) -> bool:
+            return (
+                option.facts.get("control") == "walk"
+                and option.facts.get("direction") in blocked
+            )
+
+        # Demote, never remove: blocked directions move after every other control, so a
+        # different direction is offered first while every walk stays choosable (#950).
+        controls = [
+            option for option in controls if not is_blocked_walk(option)
+        ] + [
+            option for option in controls if is_blocked_walk(option)
+        ]
         controls = [
             option.model_copy(update={"facts": {
                 **dict(option.facts),
