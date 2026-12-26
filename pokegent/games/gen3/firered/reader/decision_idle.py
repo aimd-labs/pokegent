@@ -59,6 +59,40 @@ def observable_state(read: CompositeRead | None, *, allow_invalid_core: bool = F
     return state, evidence, read.text, read.map_errors
 
 
+def observable_difference(expected: object, current: object, *, limit: int = 4) -> tuple[str, ...]:
+    """Name the components in which two :func:`observable_state` results differ.
+
+    Telemetry only: a guard that rejects a decision frame reports which part of the
+    observable state moved, so a run can tell a real scene change from a clock that was
+    not filtered. Values never leave this function; only short field paths do.
+    """
+    if not (isinstance(expected, tuple) and isinstance(current, tuple)) or len(expected) != 4:
+        return ("state",)
+    names = ("state", "ui", "text", "map_errors")
+    out: list[str] = []
+    for name, before, after in zip(names, expected, current):
+        if before == after:
+            continue
+        if isinstance(before, dict) and isinstance(after, dict):
+            for key in sorted(set(before) | set(after), key=str):
+                old, new = before.get(key), after.get(key)
+                if old == new:
+                    continue
+                if isinstance(old, dict) and isinstance(new, dict):
+                    inner = [f"{name}.{key}.{sub}" for sub in sorted(set(old) | set(new), key=str)
+                             if old.get(sub) != new.get(sub)]
+                    out.extend(inner or [f"{name}.{key}"])
+                else:
+                    out.append(f"{name}.{key}")
+                if len(out) >= limit:
+                    break
+        else:
+            out.append(name)
+        if len(out) >= limit:
+            break
+    return tuple(out[:limit])
+
+
 class DecisionReadTrace:
     """Record decoder RAM dependencies, including pointer targets, without actor reads.
 

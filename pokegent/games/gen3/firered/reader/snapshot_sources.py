@@ -185,6 +185,7 @@ class CompositeSnapshotSource:
         """
         from pokegent.games.gen3.firered.reader.decision_idle import (
             DecisionReadTrace,
+            observable_difference,
             observable_state,
         )
 
@@ -204,15 +205,20 @@ class CompositeSnapshotSource:
         def unchanged(atomic: AtomicSnapshot) -> bool:
             nonlocal ranges, previous
             if atomic.load_epoch != baseline.load_epoch:
+                unchanged.idle_change = ("state.load_epoch",)
                 return False
             current = tuple(atomic.read_range(addr, size) for addr, size in ranges)
             if current == previous:
                 return True
             trace = DecisionReadTrace(atomic)
             decoder.build(trace)
-            matches = observable_state(
-                decoder.last, allow_invalid_core=allow_invalid_core
-            ) == expected
+            try:
+                now = observable_state(decoder.last, allow_invalid_core=allow_invalid_core)
+            except ValueError as exc:
+                unchanged.idle_change = (f"decode: {exc}"[:80],)
+                raise
+            matches = now == expected
+            unchanged.idle_change = () if matches else observable_difference(expected, now)
             if matches:
                 # Pointer targets and active menus can alter the dependency set. Rebuild it
                 # after every decode; compare against the last equivalent frame, not a timer.
@@ -220,6 +226,7 @@ class CompositeSnapshotSource:
                 previous = tuple(atomic.read_range(addr, size) for addr, size in ranges)
             return matches
 
+        unchanged.idle_change = ()  # field paths that moved on the last rejection (telemetry)
         return unchanged
 
     def read_snapshot_if_changed(self, *, mode: str = "wait") -> StateSnapshot | None:
