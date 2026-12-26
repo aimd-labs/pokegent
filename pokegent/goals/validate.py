@@ -267,7 +267,11 @@ def resolve_map(name: str) -> tuple[int, int] | None:
 _FLOOR_TOKEN = re.compile(r"^[a-z]*\d+[a-z]*$", re.I)
 
 
-def prefer_standing_floor(raw: str, standing: tuple[int, int] | None) -> tuple[int, int] | None:
+def prefer_standing_floor(
+    raw: str,
+    standing: tuple[int, int] | None,
+    standing_name: str | None = None,
+) -> tuple[int, int] | None:
     """The ``standing`` floor when a bare ``raw`` map name names it (#945).
 
     ``resolve_map`` resolves a family name ("Victory Road") to the FIRST indexed map
@@ -278,10 +282,20 @@ def prefer_standing_floor(raw: str, standing: tuple[int, int] | None) -> tuple[i
     to Victory Road 1F is known from here").  Word-token matching keeps ``"Route 1"``
     from preferring ``"Route 10"`` and an exact "Victory Road 2F" from hijacking a
     different floor.
+
+    ``standing_name`` is the standing map's pret identity name (``VictoryRoad_2F``);
+    it is always available offline.  When callers omit it (isolated rule tests), the
+    map index is used and its absence fails OPEN (returns ``None``), never raising.
     """
     if not raw or standing is None:
         return None
-    label = map_names.map_name(*standing)
+    if standing_name is None:
+        try:
+            label = map_names.map_name(*standing)
+        except Exception:
+            label = None  # no local map index: fail open
+    else:
+        label = map_names.map_label(standing_name)
     if not label:
         return None
     raw_words = [names.fold(word) for word in raw.split() if word.strip()]

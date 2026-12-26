@@ -14,10 +14,10 @@ from types import SimpleNamespace
 from test_open_training_run import runs
 from test_wild_match_decision_fallback import _FakeGraph
 
+from pokegent.games.gen3.firered.rom.rom_cache import RomDataError
 from pokegent.goals.models import Objective, Target
 from pokegent.goals.validate import ResolvedObjective, ResolvedTarget, prefer_standing_floor
 from pokegent.navigation.adapter import NavigationAdapter
-from pokegent.navigation.models import NavigationTarget
 
 VR_1F, VR_2F = (1, 39), (1, 40)
 
@@ -26,26 +26,37 @@ VR_1F, VR_2F = (1, 39), (1, 40)
 
 
 def test_bare_name_prefers_the_standing_floor():
-    assert prefer_standing_floor("Victory Road", VR_2F) == VR_2F
-    assert prefer_standing_floor("Victory Road", VR_1F) == VR_1F
+    assert prefer_standing_floor("Victory Road", VR_2F, "VictoryRoad_2F") == VR_2F
+    assert prefer_standing_floor("Victory Road", VR_1F, "VictoryRoad_1F") == VR_1F
 
 
 def test_an_explicit_floor_is_not_hijacked():
     # "Victory Road 2F" is not a prefix of "Victory Road 1F" - the player's floor wins
     # only when the bare words match it, never when the objective names a different floor.
-    assert prefer_standing_floor("Victory Road 2F", VR_1F) is None
-    assert prefer_standing_floor("Victory Road 3F", VR_1F) is None
+    assert prefer_standing_floor("Victory Road 2F", VR_1F, "VictoryRoad_1F") is None
+    assert prefer_standing_floor("Victory Road 3F", VR_1F, "VictoryRoad_1F") is None
 
 
 def test_shared_family_prefixes_stay_apart():
     # Route 1 must not match Route 10.
-    assert prefer_standing_floor("Route 1", (1, 58)) is None
+    assert prefer_standing_floor("Route 1", (1, 58), "Route_10") is None
 
 
 def test_unrelated_names_do_not_prefer():
-    assert prefer_standing_floor("Viridian", VR_2F) is None
-    assert prefer_standing_floor("", VR_2F) is None
-    assert prefer_standing_floor("Victory Road", None) is None
+    assert prefer_standing_floor("Viridian", VR_2F, "VictoryRoad_2F") is None
+    assert prefer_standing_floor("", VR_2F, "VictoryRoad_2F") is None
+    assert prefer_standing_floor("Victory Road", None, "VictoryRoad_2F") is None
+
+
+def test_missing_map_index_fails_open(monkeypatch):
+    """Without the local map index the helper must never raise (#950 CI)."""
+    from pokegent.games.gen3.firered.maps import map_names
+
+    def boom(*_args, **_kwargs):
+        raise RomDataError("no index")
+
+    monkeypatch.setattr(map_names, "map_name", boom)
+    assert prefer_standing_floor("Victory Road", VR_2F) is None
 
 
 # -- the adapter plans to the standing floor ---------------------------------------------------
@@ -123,9 +134,9 @@ def _frame_on_vr_2f(target: ResolvedTarget, raw_map: str):
 
 def _room_as_vr_2f():
     """cave() from test_open_training_run with the identity of Victory Road 2F."""
-    from pokegent.games.gen3.firered.maps.map_schema import MapIdentity
-
     from test_open_training_run import cave
+
+    from pokegent.games.gen3.firered.maps.map_schema import MapIdentity
 
     state = cave()
     identity = MapIdentity(

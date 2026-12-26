@@ -188,7 +188,9 @@ class NavigationAdapter:
         ):
             raw = getattr(getattr(resolved.objective, "target", None), "map", None)
             if raw:
-                preferred = prefer_standing_floor(str(raw), current)
+                preferred = prefer_standing_floor(
+                    str(raw), current, standing_name=state.identity.name
+                )
                 if preferred is not None and preferred != target.map_key:
                     target = NavigationTarget(preferred[0], preferred[1])
         # MapState and CapabilityState are immutable value objects.  Keeping the complete live

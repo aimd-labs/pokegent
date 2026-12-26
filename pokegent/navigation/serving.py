@@ -100,7 +100,8 @@ def serves_goal(
     if not isinstance(target, Mapping):
         return None
     here = tuple(target["map"]) if "map" in target else _map_key(map_state)
-    goal_map = _goal_map(obj, resolved, here=here)
+    here_name = getattr(map_state, "identity", None) and map_state.identity.name
+    goal_map = _goal_map(obj, resolved, here=here, here_name=here_name)
     kind = target.get("kind")
     dest = tuple(target["dest"]) if target.get("dest") else None
 
@@ -269,7 +270,10 @@ def _heal(facts, target) -> bool | None:
 
 
 def _goal_map(
-    obj: Objective, resolved: ResolvedObjective | None, here: tuple[int, int] | None = None
+    obj: Objective,
+    resolved: ResolvedObjective | None,
+    here: tuple[int, int] | None = None,
+    here_name: str | None = None,
 ) -> tuple[int, int] | None:
     if resolved is not None:
         target = resolved.navigation_target or resolved.target
@@ -279,7 +283,9 @@ def _goal_map(
             # (#945), otherwise a run on the player's floor never "serves" the goal and the
             # route wrongly targets the unreachable sibling.
             if here is not None and obj.target.map:
-                preferred = prefer_standing_floor(str(obj.target.map), here)
+                preferred = prefer_standing_floor(
+                    str(obj.target.map), here, standing_name=here_name
+                )
                 if preferred is not None:
                     return preferred
             return target.map_key

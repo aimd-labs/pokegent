@@ -56,7 +56,7 @@ def draft(builder: FieldBuilder, ctx: BuildContext) -> FrameDraft:
     player, ident = state.player, state.identity
     here = ident.group, ident.number
     objective, resolved = builder.current_objective(ctx)
-    options = _map_options(builder, ctx, state, training=_trains_here(resolved, here))
+    options = _map_options(builder, ctx, state, training=_trains_here(resolved, here, ident.name))
     forms: tuple[Form, ...] = (direct.TILES,)
     if ctx.scene.scene_id == E.FREE and builder.item_options is not None:
         medicine, bag = _bag(
@@ -98,7 +98,7 @@ def draft(builder: FieldBuilder, ctx: BuildContext) -> FrameDraft:
     )
 
 
-def _trains_here(resolved: Any, here: tuple[int, int]) -> bool:
+def _trains_here(resolved: Any, here: tuple[int, int], here_name: str | None = None) -> bool:
     """A training goal for this map, or for no map in particular."""
     if resolved is None or resolved.objective.kind != "train":
         return False
@@ -106,8 +106,7 @@ def _trains_here(resolved: Any, here: tuple[int, int]) -> bool:
     if end.map_key is None or end.map_key == here:
         return True
     raw = getattr(getattr(resolved.objective, "target", None), "map", None)
-    return bool(raw) and prefer_standing_floor(str(raw), here) == here
-
+    return bool(raw) and prefer_standing_floor(str(raw), here, standing_name=here_name) == here
 
 def _map_options(
     builder: FieldBuilder, ctx: BuildContext, state: MapState, *, training: bool = False
@@ -636,6 +635,7 @@ def _last_action(
 ) -> Option | None:  # fmt: skip
     """The offered option that fulfils the objective: talk to the nurse, walk in the grass."""
     here = state.identity.group, state.identity.number
+    here_name = getattr(state.identity, "name", None)
     goal = resolved.target
     end = resolved.navigation_target or goal
     species = goal.species if resolved.objective.kind in ("collect", "dex") else None
@@ -649,7 +649,7 @@ def _last_action(
         if species is not None and here in resolved.navigation_map_keys:
             return species in facts.get("encounter_species", ())
         if resolved.objective.kind == "train":
-            return kind == "grass" and _trains_here(resolved, here)
+            return kind == "grass" and _trains_here(resolved, here, here_name)
         if goal.item is not None and kind == "item" and facts.get("item_id") == goal.item:
             return True
         if end.map_key != here:
