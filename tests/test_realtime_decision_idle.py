@@ -107,6 +107,12 @@ def change_observable(read, case):
     elif case == "battle_phase":
         snapshot = snapshot.model_copy(update={"battle": read.battle.model_copy(
             update={"input_battlers": (0,), "main_func": 0x08000011})})
+    elif case == "battle_comm_scratch":
+        snapshot = snapshot.model_copy(update={"battle": read.battle.model_copy(
+            update={"comm": (0, 0, 0, 0, 0, 7, 0, 0)})})
+    elif case == "battle_comm_cursor":
+        snapshot = snapshot.model_copy(update={"battle": read.battle.model_copy(
+            update={"comm": (1, 1, 0, 0, 0, 7, 0, 0)})})
     else:
         raise AssertionError(case)
     return replace(read, snapshot=snapshot)
@@ -253,6 +259,12 @@ def test_observable_identity_ignores_clocks_but_detects_all_scene_facts():
                                            update={"held_keys": 1, "new_keys": 1})})})
     assert observable_state(replace(read, snapshot=timed)) == expected
     assert observable_state(change_observable(read, "npc_movement")) == expected
+    # gBattleCommunication: scratch slots re-read from the ROM tick during every battle script;
+    # only the choice slots (multichoose state, cursor) can make an offer stale.
+    comm_read = replace(read, snapshot=snapshot.model_copy(
+        update={"battle": read.battle.model_copy(update={"comm": (0,) * 8})}))
+    assert observable_state(change_observable(comm_read, "battle_comm_scratch")) == (
+        observable_state(comm_read))
     variants = [
         snapshot.model_copy(update={"player": snapshot.player.model_copy(update={"x": 1})}),
         snapshot.model_copy(update={"player": snapshot.player.model_copy(update={"money": 1})}),
@@ -264,6 +276,7 @@ def test_observable_identity_ignores_clocks_but_detects_all_scene_facts():
             update={"script_ptr": 0x08000011})})}),
         snapshot.model_copy(update={"map": snapshot.map.model_copy(update={"flash_level": 1})}),
         snapshot.model_copy(update={"battle": read.battle.model_copy(update={"turn": 1})}),
+        change_observable(comm_read, "battle_comm_cursor").snapshot,
     ]
     for changed in variants:
         assert observable_state(replace(read, snapshot=changed)) != expected
