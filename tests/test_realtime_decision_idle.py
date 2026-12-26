@@ -289,6 +289,22 @@ def test_observable_identity_ignores_clocks_but_detects_all_scene_facts():
     animated = replace(player_read, snapshot=placed.model_copy(update={"ui": ui.model_copy(
         update={"field": ui.field.model_copy(update={"running_state": "moving"})})}))
     assert observable_state(animated) == observable_state(player_read)
+    # chosen_move / chosen_action / move_targets record a submitted choice, not an input.
+    from pokegent.actions.battle import state as battle_state
+
+    foe_turn = battle_state.Battler.model_construct(
+        battler=1, side="opponent", present=True, hp=10, max_hp=10, chosen_move=0,
+        chosen_action=0)
+    with_battle = snapshot.model_copy(update={"battle": battle_state.BattleBlock(
+        active=True, kind="wild", battlers_count=2, battlers=(foe_turn,), move_targets=(0,))})
+    before_choice = replace(read, snapshot=with_battle)
+    after_choice = replace(read, snapshot=with_battle.model_copy(update={
+        "battle": with_battle.battle.model_copy(update={
+            "move_targets": (1,),
+            "battlers": (foe_turn.model_copy(
+                update={"chosen_move": 2, "chosen_action": 1}),),
+        })}) )
+    assert observable_state(after_choice) == observable_state(before_choice)
     variants = [
         snapshot.model_copy(update={"player": snapshot.player.model_copy(update={"x": 1})}),
         snapshot.model_copy(update={"player": snapshot.player.model_copy(update={"money": 1})}),
