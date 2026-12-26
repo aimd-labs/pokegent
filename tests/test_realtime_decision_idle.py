@@ -41,7 +41,7 @@ from pokegent.games.gen3.firered.reader.snapshot_sources import (
 from pokegent.games.gen3.firered.reader.ui_schemas import UiEvidence
 from pokegent.games.gen3.firered.rom.dialog_text import DialogText
 from pokegent.games.gen3.firered.rom.rom_data import RomProfile
-from pokegent.loop import Runner, RunnerConfig, RunStatus
+from pokegent.loop import DECISION_UNSETTLED_LIMIT, Runner, RunnerConfig, RunStatus
 from pokegent.options.models import ChoiceResult, DecisionFrame, Legality, Option, StaleDecision
 from pokegent.pipeline import Observation, Perception, PerceptionKind
 from pokegent.server import ExternalDecider
@@ -1011,3 +1011,23 @@ def test_frame_that_changes_before_it_settles_is_never_offered(actor, monkeypatc
     assert runner._decide(decision(source._last_atomic.frame)) is None
     assert offered == []
     assert runner.counters.stale_decisions == 1
+
+
+def test_unsettled_frames_have_their_own_freeze_budget(actor, monkeypatch):
+    actor, _ = actor
+    source = synthetic_source(actor, monkeypatch)
+    source.decision_guard = lambda *args, **kwargs: lambda sample: False  # never settles
+    monkeypatch.setattr("pokegent.loop.DECISION_SETTLE_S", 0.3)
+    runner = Runner(decider=SimpleNamespace(decide=lambda frame: ChoiceResult(option_id="confirm")),
+                    executor=SimpleNamespace(actor=actor, perceiver=True),
+                    events=MemoryEventLog("synthetic"),
+                    perceiver=SimpleNamespace(source=source),
+                    config=RunnerConfig(decision_idle_stale_limit=1))
+    for _ in range(DECISION_UNSETTLED_LIMIT):
+        source._last_atomic = actor.read_atomic_snapshot()
+        assert runner._decide(decision(source._last_atomic.frame)) is None
+    assert runner.counters.frozen_decisions == 0
+    source._last_atomic = actor.read_atomic_snapshot()
+    frame = decision(source._last_atomic.frame)
+    assert runner._decide(frame) == (frame, "confirm")
+    assert runner.counters.frozen_decisions == 1

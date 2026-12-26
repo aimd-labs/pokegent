@@ -191,6 +191,8 @@ therefore run in real time. No idle frames are inserted into executor macros, ve
 A frame is offered to the decider only after the game has stayed unchanged for 0.3 seconds. A frame
 that changes within that time counts as stale and is perceived again without ever being offered, so an
 external agent cannot read a frame that is already about to be withdrawn.
+These unsettled frames cost no decider call, so they do not count toward `decision_idle_stale_limit`;
+after ten in a row the runner decides once with time frozen.
 
 Every idle frame is checked against the atomic snapshot behind the offered decision. Any
 player/selection change latches `E_STALE_DECISION`, including a change that later reverses. The wait

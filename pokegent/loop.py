@@ -222,6 +222,13 @@ def stop_message(reason: str, details: Mapping[str, Any]) -> str:
 
 #: Realtime decision idle: how long the game must stay unchanged before a frame is offered.
 DECISION_SETTLE_S = 0.3
+#: Unsettled frames in a row before freezing anyway. They cost no decider call, so they get their
+#: own budget: counted like stale answers they froze about ten times as often.
+DECISION_UNSETTLED_LIMIT = 10
+
+
+class _Unsettled(StaleDecision):
+    """The frame changed before it was offered to the decider."""
 
 
 class EscalationKind(str, Enum):
@@ -696,6 +703,7 @@ class Runner:
         # (issue 609), so the freeze gate uses this streak rather than the per-(scene,goal)
         # dict. It is cleared on an applied action and on any successful decision.
         self._decision_stale_streak = 0
+        self._decision_unsettled_streak = 0
         self.counters.realtime_idle_while_deciding = int(bool(getattr(
             getattr(self.executor, "actor", None), "realtime_idle_while_deciding", False
         )))
@@ -1930,13 +1938,14 @@ class Runner:
         # Freeze once the scene-independent consecutive guard-stale streak reaches the
         # limit. The per-(scene,goal) dict still feeds reporting/metrics, but scene churn at
         # cave/battle transitions must not reset the budget (issue 609).
-        if self._decision_stale_streak >= self.config.decision_idle_stale_limit:
+        if (self._decision_stale_streak >= self.config.decision_idle_stale_limit
+                or self._decision_unsettled_streak >= DECISION_UNSETTLED_LIMIT):
             self.counters.frozen_decisions += 1
             self._emit(
                 EventType.DECISION_SYSTEMONE_REQUESTED,
                 scene_id=frame.scene_id, request_id=frame.decision_id,
                 details={"idle_fallback": "frozen", "consecutive_stales":
-                         self._decision_stale_streak},
+                         self._decision_stale_streak + self._decision_unsettled_streak},
             )
             return self.decider.decide(frame)
         guard = self.perceiver.source.decision_guard(
@@ -1949,11 +1958,13 @@ class Runner:
         try:
             with actor.decision_wait(guard) as idle:
                 self._decision_idle = idle
-                if idle.changed.wait(DECISION_SETTLE_S):
+                if DECISION_SETTLE_S and idle.changed.wait(DECISION_SETTLE_S):
                     # Offer nothing the game is still changing: an answer to it could only
                     # arrive after the frame is gone.
-                    raise StaleDecision("observable state changed during decision idle")
+                    raise _Unsettled("observable state changed during decision idle")
                 result = self.decider.decide(frame)
+        except _Unsettled:
+            raise
         except Exception:
             if idle is not None and idle.changed.is_set():
                 raise StaleDecision("observable state changed during decision idle") from None
@@ -2022,6 +2033,7 @@ class Runner:
                 # A successful (non-stale) decision ends any stale streak; the next
                 # decision starts from a clear budget.
                 self._decision_stale_streak = 0
+                self._decision_unsettled_streak = 0
                 break
             except RejectedChoiceLimit as exc:
                 last_decision = getattr(self.decider, "last_decision", None)
@@ -2058,7 +2070,10 @@ class Runner:
                 # Consecutive guard-stale streak survives scene churn so the frozen fallback
                 # still arms at a cave/battle text transition (issue 609) instead of the
                 # per-(scene,goal) count always resetting to zero.
-                self._decision_stale_streak += 1
+                if isinstance(exc, _Unsettled):
+                    self._decision_unsettled_streak += 1
+                else:
+                    self._decision_stale_streak += 1
                 self.counters.stale_decisions += 1
                 self.coverage.stale(frame.scene_id)
                 last_decision = getattr(self.decider, "last_decision", None)
@@ -2603,6 +2618,7 @@ class Runner:
         decision_action = source in {"decider", "route"}
         self._decision_stales.clear()
         self._decision_stale_streak = 0
+        self._decision_unsettled_streak = 0
         if option_id == "bike_on":
             self._last_bike_on_position = (
                 self._player_position(self._last_snapshot) if self._last_snapshot else None
