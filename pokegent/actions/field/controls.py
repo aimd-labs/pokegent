@@ -14,7 +14,7 @@ and prompt policies.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any
+from typing import Any, Mapping
 
 from pokegent.actions._exec.models import Advance, ExecutionKind, Tap, WaitUntil
 from pokegent.actions._exec.registry import Arg, ExecutorSpec, StepContext, VerifierSpec
