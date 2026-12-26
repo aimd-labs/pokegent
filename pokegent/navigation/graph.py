@@ -20,6 +20,7 @@ from pokegent.games.gen3.firered.maps.boulder_scan import (
     script_table,
 )
 from pokegent.games.gen3.firered.maps.map_motion import _walk_into_signpost
+from pokegent.games.gen3.firered.maps.map_surf import start_surf_at
 from pokegent.games.gen3.firered.maps.obstacles import (
     FieldObstacle,
     from_object,
@@ -1458,11 +1459,19 @@ class NavigationGraph:
         # elevation mismatch only for that legal mount; a mover already surfing keeps the
         # normal rule (water tiles share elevation 1).  Without Surf the edge stays, with its
         # requirement unmet: a route has to be able to say that the way leads across water.
+        # The same rule also limits WHICH water opens the Surf prompt: only START_OK
+        # (ocean/pond) does.  MB_FAST_WATER answers "The current is much too fast!" and a
+        # directional current is not surfable from land at all (#953: the tile graph emitted
+        # surf/forced edges from Seafoam B3F onto fast water and currents that the executor
+        # refuses, looping the player on a phantom route).
         surf_mount = (
             info.surfable
             and not source_info.surfable
             and node.elevation == 3
+            and start_surf_at(state, (node.x, node.y), direction).ok
         )
+        if info.surfable and not source_info.surfable and not surf_mount:
+            return None
         if (
             not surf_mount
             and not dismount
