@@ -16,7 +16,7 @@ from pokegent.games.gen3.firered.maps.obstacles import option_key
 from pokegent.games.gen3.firered.reader.capabilities import field_capability
 from pokegent.games.gen3.firered.rom.wild import ROD_ITEMS
 from pokegent.goals.models import probe_leaves
-from pokegent.goals.validate import ResolvedObjective, resolve_map
+from pokegent.goals.validate import ResolvedObjective, prefer_standing_floor, resolve_map
 from pokegent.navigation.capabilities import from_snapshot, missing_field_move_fact
 from pokegent.navigation.graph import NavigationGraph
 from pokegent.navigation.models import (
@@ -179,6 +179,18 @@ class NavigationAdapter:
                 ),
             )
         target = self._target(resolved)
+        if (
+            target is not None
+            and target.x is None
+            and target.y is None
+            and target.warp_index is None
+            and target.local_id is None
+        ):
+            raw = getattr(getattr(resolved.objective, "target", None), "map", None)
+            if raw:
+                preferred = prefer_standing_floor(str(raw), current)
+                if preferred is not None and preferred != target.map_key:
+                    target = NavigationTarget(preferred[0], preferred[1])
         # MapState and CapabilityState are immutable value objects.  Keeping the complete live
         # map in the key deliberately over-keys this cache: every RAM-backed fact the graph may
         # inspect (player mode/facing, live grid, object visibility/positions, and puzzle state)

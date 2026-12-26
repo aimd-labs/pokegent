@@ -22,7 +22,7 @@ from typing import Any
 
 from pokegent.games.gen3.firered.maps.map_schema import MapState
 from pokegent.goals.models import Objective, probe_leaves
-from pokegent.goals.validate import ResolvedObjective, resolve_map
+from pokegent.goals.validate import ResolvedObjective, prefer_standing_floor, resolve_map
 from pokegent.navigation.routing import MapGraph
 
 
@@ -100,7 +100,7 @@ def serves_goal(
     if not isinstance(target, Mapping):
         return None
     here = tuple(target["map"]) if "map" in target else _map_key(map_state)
-    goal_map = _goal_map(obj, resolved)
+    goal_map = _goal_map(obj, resolved, here=here)
     kind = target.get("kind")
     dest = tuple(target["dest"]) if target.get("dest") else None
 
@@ -268,15 +268,24 @@ def _heal(facts, target) -> bool | None:
     return None
 
 
-def _goal_map(obj: Objective, resolved: ResolvedObjective | None) -> tuple[int, int] | None:
+def _goal_map(
+    obj: Objective, resolved: ResolvedObjective | None, here: tuple[int, int] | None = None
+) -> tuple[int, int] | None:
     if resolved is not None:
         target = resolved.navigation_target or resolved.target
         if target.map_key is not None:
+            # A bare family name ("Victory Road") statically resolves to the first indexed
+            # floor (1F) even when the player stands on 2F.  Prefer the standing floor
+            # (#945), otherwise a run on the player's floor never "serves" the goal and the
+            # route wrongly targets the unreachable sibling.
+            if here is not None and obj.target.map:
+                preferred = prefer_standing_floor(str(obj.target.map), here)
+                if preferred is not None:
+                    return preferred
             return target.map_key
     if obj.target.map:
         return resolve_map(obj.target.map)
     return None
-
 
 def _map_key(state: MapState | None) -> tuple[int, int] | None:
     if state is None:

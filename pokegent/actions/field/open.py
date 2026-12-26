@@ -32,6 +32,7 @@ from pokegent.actions.field.surf.rules import surf_capability
 from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info
 from pokegent.games.gen3.firered.maps.map_schema import MapState
 from pokegent.goals import names
+from pokegent.goals.validate import prefer_standing_floor
 from pokegent.options.models import Form, Option, Risk, fingerprint
 from pokegent.options.registry import BuildContext, FrameDraft, relevant_state_signature
 
@@ -102,7 +103,10 @@ def _trains_here(resolved: Any, here: tuple[int, int]) -> bool:
     if resolved is None or resolved.objective.kind != "train":
         return False
     end = resolved.navigation_target or resolved.target
-    return end.map_key in (None, here)
+    if end.map_key is None or end.map_key == here:
+        return True
+    raw = getattr(getattr(resolved.objective, "target", None), "map", None)
+    return bool(raw) and prefer_standing_floor(str(raw), here) == here
 
 
 def _map_options(
