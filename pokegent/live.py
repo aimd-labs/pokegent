@@ -48,6 +48,17 @@ def verdict(run_dir: str | Path) -> str:
     return "other"
 
 
+class NoPublishedSuccessor(ValueError):
+    """The run published no successor state at all.
+
+    Raised only for genuine absence (no ``final.state`` and no accepted checkpoint). A
+    controlled-interrupt recovery may then fall back to the run's own verified start
+    pointer. A successor that EXISTS but is refused (the summary does not accept it, the
+    accepted file is missing, empty or unsafe) stays a plain ValueError and is
+    fail-closed: recovery must not claim the run finished on a state it did not use.
+    """
+
+
 def successor_state(run_dir: Path, *, allow_checkpoint: bool = False) -> Path:
     """Trust only this run's atomic publications, never a previous run's state.
 
@@ -71,14 +82,16 @@ def successor_state(run_dir: Path, *, allow_checkpoint: bool = False) -> Path:
             names = [p.name for p in (run_dir / "checkpoints").glob("ckpt-*.state")]
         else:
             names = states.get("checkpoints", []) if isinstance(states, dict) else []
-        if not isinstance(names, list) or not names or any(
+        if not isinstance(names, list) or not names:
+            raise NoPublishedSuccessor("no accepted checkpoint")
+        if any(
             not isinstance(name, str) or not re.fullmatch(r"ckpt-\d{7,}\.state", name)
             for name in names
         ):
-            raise ValueError("no accepted checkpoint")
+            raise ValueError("accepted checkpoint list is invalid")
         candidate = run_dir / "checkpoints" / max(names, key=lambda name: int(name[5:-6]))
     else:
-        raise ValueError("no final state; checkpoint recovery is disabled")
+        raise NoPublishedSuccessor("no final state; checkpoint recovery is disabled")
     if candidate.is_symlink() or not candidate.is_file() or candidate.stat().st_size == 0:
         raise ValueError("successor state is missing, empty or a symlink")
     if not candidate.resolve().is_relative_to(run_dir.resolve()):

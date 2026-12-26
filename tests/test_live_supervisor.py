@@ -1376,3 +1376,155 @@ def _alive(pid):
         return stat.rsplit(")", 1)[1].split()[0] != "Z"
     except OSError:
         return False
+
+
+def test_interrupted_rejected_successor_stays_fail_closed(live):
+    """Issue #936 review: a controlled interrupt whose run leaves a final.state the
+    runner did NOT accept is a rejected publication, not an absent one.  Recovery must
+    not fall back to the weeks-stale start pointer nor claim the run finished."""
+    home, start = live
+    initial = home / "initial.state"
+    (home / "runs").mkdir(exist_ok=True)
+    out = home / "runs" / "live-0091"
+    out.mkdir()
+    (out / "final.state").write_text("refused-successor")
+    (out / "summary.json").write_text(json.dumps({
+        "run_id": "live-0091", "exit_code": 1, "stop_reason": "safe_pause",
+        "states": {"final": None, "checkpoints": []},
+    }))
+    before = (home / "current.state").read_text()
+    (home / "live-run.json").write_text(json.dumps({
+        "run_id": "live-0091", "out": str(out), "state": str(initial),
+        "status": "blocked", "verdict": "interrupted", "requested": True, "forced": False,
+        "rc": -15, "state_error": "no final state", "state_path": None,
+    }))
+    child = start([{"summary": {"game_cleared": True}}])
+    assert child.wait(timeout=5) == 4
+    # No segment launched and no recovery receipt claimed.
+    assert not (home / "calls.jsonl").exists()
+    assert (home / "current.state").read_text() == before
+    assert not (out / "exit.json").exists()
+    record = load(home / "live-run.json")
+    assert record["status"] == "blocked" and record["requested"] is True
+    assert "not accepted" in record["state_error"]
+
+
+def _blocked_interrupt(home, run_id, *, summary_states=None, final=None):
+    out = home / "runs" / run_id
+    out.mkdir(parents=True)
+    if final is not None:
+        (out / "final.state").write_text(final)
+    if summary_states is not None:
+        (out / "summary.json").write_text(json.dumps({
+            "run_id": run_id, "exit_code": -15, "stop_reason": "interrupted",
+            "states": summary_states,
+        }))
+    record = {
+        "run_id": run_id, "out": str(out), "state": str(home / "initial.state"),
+        "status": "blocked", "verdict": "interrupted", "requested": True, "forced": False,
+        "rc": -15, "state_error": "no final state", "state_path": None,
+    }
+    write_json(home / "live-run.json", record)
+    return out, record
+
+
+def _supervisor(home):
+    return Supervisor(Settings(
+        home=home, config=home / "run.yaml", objective=home / "objective.json",
+        runner="unused",
+    ))
+
+
+def test_recovery_pointer_write_failure_never_claims_recovery(tmp_path, monkeypatch):
+    """Issue #936 review: a pointer write failure is not 'no successor'.  Recovery must
+    raise instead of marking the record finished on a state the launch will not use."""
+    import pokegent.supervisor as module
+
+    home = tmp_path / "live data"
+    home.mkdir()
+    (home / "initial.state").write_text("initial")
+    (home / "current.state").write_text(str(home / "initial.state") + "\n")
+    out, _ = _blocked_interrupt(
+        home, "live-0092", summary_states={"final": "final.state", "checkpoints": []},
+        final="successor-0092",
+    )
+    real = module.atomic_write
+
+    def fail_pointer(path, content):
+        if path == home / "current.state":
+            raise OSError("disk full")
+        real(path, content)
+
+    monkeypatch.setattr(module, "atomic_write", fail_pointer)
+    with pytest.raises(OSError, match="disk full"):
+        _supervisor(home).recover()
+    assert (home / "current.state").read_text().strip() == str(home / "initial.state")
+    record = load(home / "live-run.json")
+    assert record["status"] == "blocked" and record["requested"] is True
+    assert record["state_error"] == "disk full"
+    assert not (out / "exit.json").exists()
+
+
+def test_recovery_reconciles_pointer_against_promoted_successor(tmp_path, monkeypatch):
+    """Issue #936 review: after promote() the launching pointer must hold the promoted
+    successor; if it does not, recovery is not a success."""
+    import pokegent.supervisor as module
+
+    home = tmp_path / "live data"
+    home.mkdir()
+    (home / "initial.state").write_text("initial")
+    other = home / "other.state"
+    other.write_text("other")
+    (home / "current.state").write_text(str(home / "initial.state") + "\n")
+    out, _ = _blocked_interrupt(
+        home, "live-0093", summary_states={"final": "final.state", "checkpoints": []},
+        final="successor-0093",
+    )
+    real = module.atomic_write
+
+    def wrong_pointer(path, content):
+        if path == home / "current.state":
+            real(path, str(other) + "\n")
+        else:
+            real(path, content)
+
+    monkeypatch.setattr(module, "atomic_write", wrong_pointer)
+    with pytest.raises(ValueError, match="does not hold the promoted successor"):
+        _supervisor(home).recover()
+    assert load(home / "live-run.json")["status"] == "blocked"
+    assert not (out / "exit.json").exists()
+
+
+def test_recovery_fallback_requires_current_state_match(tmp_path):
+    """Issue #936 review: the genuine no-publication fallback also has to agree with the
+    launching pointer (current.state); otherwise the receipt and the launch disagree."""
+    home = tmp_path / "live data"
+    home.mkdir()
+    (home / "initial.state").write_text("initial")
+    other = home / "other.state"
+    other.write_text("other")
+    (home / "current.state").write_text(str(other) + "\n")
+    out, _ = _blocked_interrupt(
+        home, "live-0094", summary_states={"final": None, "checkpoints": []},
+    )
+    with pytest.raises(ValueError, match="disagrees with current.state"):
+        _supervisor(home).recover()
+    assert load(home / "live-run.json")["status"] == "blocked"
+    assert not (out / "exit.json").exists()
+
+
+def test_recovery_genuine_no_publication_still_falls_back_to_start(tmp_path):
+    """The #33 contract is preserved: when the runner published nothing at all, the
+    controlled interrupt resumes from its own verified start pointer."""
+    home = tmp_path / "live data"
+    home.mkdir()
+    (home / "initial.state").write_text("initial")
+    (home / "current.state").write_text(str(home / "initial.state") + "\n")
+    out, _ = _blocked_interrupt(
+        home, "live-0095", summary_states={"final": None, "checkpoints": []},
+    )
+    recovered = _supervisor(home).recover()
+    assert recovered["status"] == "finished" and recovered["recovered"] is True
+    assert Path(recovered["state_path"]).resolve() == (home / "initial.state").resolve()
+    assert load(out / "exit.json")["recovered"] is True
+    assert load(home / "live-run.json")["status"] == "finished"
