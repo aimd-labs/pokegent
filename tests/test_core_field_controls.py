@@ -20,7 +20,7 @@ from test_ruin_valley_cut_door import (
 from addons.system_one import hybrid
 from addons.system_one.hybrid import HybridDecider
 from pokegent.actions._exec.executor import Executor
-from pokegent.actions._exec.models import ActionStatus, ActionResult, Tap
+from pokegent.actions._exec.models import ActionResult, ActionStatus, Tap
 from pokegent.actions._exec.registry import ExecutorRegistry, StepContext, VerifierRegistry
 from pokegent.actions.field import controls, macros, verify
 from pokegent.actions.field.builder import PICK_UP, TALK_TO, FieldBuilder
