@@ -106,6 +106,46 @@ def test_post_give_message_without_proven_transfer_stays_busy() -> None:
     assert scene is not None and scene.busy and scene.evidence["phase"] == "load_party"
 
 
+def _boot_ack_snapshot() -> SimpleNamespace:
+    """live-1081 boot state (#954): party list open with a finished message waiting for A.
+
+    The give flow's held-item sprite task is absent (none in the task list), the stale
+    ``item_id`` residue remains, and a verified ``Task_PrintAndWaitForText`` sits beside a
+    printer waiting for the button on a verified ``CB2_UpdatePartyMenu``. This is exactly
+    the state a rollover ``final.state`` captured after answering a dialog left the list
+    open with the message up.
+    """
+    snap = _party_snapshot("Task_PrintAndWaitForText")
+    ui = snap.ui
+    ui.main.callback2 = SimpleNamespace(name="CB2_UpdatePartyMenu", verified=True)
+    ui.menu.party.action_name, ui.menu.party.slot_id, ui.menu.party.item_id = (
+        "choose_mon", 0, 68,
+    )
+    ui.menu.party.slot_id2 = 4
+    ui.text = SimpleNamespace(
+        valid=True,
+        windows=(SimpleNamespace(window_id=6),),
+        printers=(SimpleNamespace(window_id=6, waiting_for_button=True),),
+    )
+    # the real boot task func is verified; the shared helper creates verified=False, so
+    # re-stamp the print waiter with the live verification flag.
+    snap.ui.tasks.active[0].func.verified = True
+    return snap
+
+
+def test_boot_party_message_ack_is_ready_not_busy() -> None:
+    """#954: a rollover boot with the party list open on a finished message must offer A."""
+    snap = _boot_ack_snapshot()
+    scene = StartPartyDetector().detect(snap)
+    assert scene is not None and scene.scene_id == R.PARTY_LIST
+    assert not scene.busy
+    assert scene.evidence["phase"] == "ack_message"
+    frame = _frame(snap)
+    assert [(o.id, o.verb) for o in frame.options] == [
+        ("acknowledge_party_message", "ADVANCE_TEXT")
+    ]
+
+
 def _move_tutor_residue(*task_names: str, action_name: str = "move_tutor") -> SimpleNamespace:
     """Live #518 post-grant frame: the move tutor (action 12) left the party list idle."""
     snap = _party_snapshot(*task_names)

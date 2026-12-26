@@ -105,6 +105,54 @@ def give_message_waiting(snapshot: Any, task_names: frozenset[str]) -> bool:
     )
 
 
+def party_message_ack_waiting(ui: Any, task_names: frozenset[str]) -> bool:
+    """A party text message waits on the open list, and no menu input owns the screen.
+
+    Verified ``Task_PrintAndWaitForText`` with a waiting printer on a verified
+    ``CB2_UpdatePartyMenu`` means the party screen is showing a finished message: the only
+    legal input is A (advance). This is the same ack as :func:`give_message_waiting` but
+    also reachable when the give/held-item sprite task is absent (boot from a rollover
+    ``final.state`` whose last action answered a dialog and left the list open with the
+    message up, live-1081..1083). Fail closed: any choose/submenu/build/menu task or any
+    live menu window keeps it busy, because there A could mean YES/no cursor action.
+    """
+    if not (ui is not None and ui.valid and ui.main.valid and ui.main.in_battle is False):
+        return False
+    if ui.tasks is None or not ui.tasks.valid or ui.text is None or not ui.text.valid:
+        return False
+    if "Task_PrintAndWaitForText" not in task_names:
+        return False
+    printers = getattr(ui.text, "printers", ())
+    if not any(getattr(p, "waiting_for_button", False) for p in printers):
+        return False
+    cb = ui.main.callback2
+    if cb is None or cb.name != "CB2_UpdatePartyMenu" or cb.verified is not True:
+        return False
+    party = ui.menu.party
+    if party is None or party.active_hint is not True or party.menu_type != 0:
+        return False
+    if ui.field is None or ui.field.fade_active is True:
+        return False
+    if task_names & {
+        "Task_HandleChooseMonInput",
+        "Task_HandleSelectionMenuInput",
+        "Task_TryCreateSelectionWindow",
+        "Task_HandleMenuInput",
+        "Task_ClosePartyMenuAfterText",
+    }:
+        return False
+    menu = ui.menu
+    for box in (
+        getattr(menu, "yes_no", None),
+        getattr(menu, "menu", None),
+        getattr(menu, "multichoice", None),
+        getattr(menu, "list_menu", None),
+    ):
+        if box is not None and getattr(box, "window_in_use", False):
+            return False
+    return True
+
+
 #: Task_HandleWhichMoveInput: "Restore which move?" / "Raise the PP of which move?"
 WHICH_MOVE_TASK = 0x081256C0
 #: The tasks of src/party_menu.c that read a yes/no answer (swap the held items, mail, cancel),
@@ -212,6 +260,10 @@ class StartPartyDetector:
             # A move tutor granted a move and left the party list idle: offer B-cancel (tutor
             # residue), never a permanent busy ``load_party`` that churns with 0 actions (#518).
             scene, phase = R.PARTY_LIST, "close_only"
+        elif party_message_ack_waiting(ui, task_names):
+            # A finished party message waits for A with no input owner (boot from a rollover
+            # final.state, #954): never ``load_party`` busy that churns with 0 actions.
+            scene, phase = R.PARTY_LIST, "ack_message"
         else:
             scene, phase = R.PARTY_LIST, "load_party"
         busy = fade or building or phase == "load_party"
