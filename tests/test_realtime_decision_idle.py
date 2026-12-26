@@ -388,6 +388,45 @@ def test_runner_rejects_idle_change_or_passes_through_ram_verifier(actor, monkey
         assert backend.read_u32(0x02000004) == 2
 
 
+@pytest.mark.parametrize("case,expected", [
+    ("menu_cursor", "ui.menu.start_menu"),
+    ("battle_phase", "state.battle.input_battlers"),
+    ("dialog_page", "text"),
+])
+def test_observable_difference_names_the_changed_component(case, expected):
+    from pokegent.games.gen3.firered.reader.decision_idle import observable_difference
+
+    read = composite()
+    before = observable_state(read)
+    after = observable_state(change_observable(read, case))
+    assert expected in observable_difference(before, after)
+    assert observable_difference(before, before) == ()
+
+
+def test_idle_rejection_names_the_changed_field(actor, monkeypatch):
+    actor, backend = actor
+    source = synthetic_source(actor, monkeypatch, transition="battle_phase")
+    frame = decision()
+    events = MemoryEventLog("synthetic")
+
+    def observe(*args, **kwargs):
+        return Observation(source.last.snapshot,
+                           SceneResult(scene_id=frame.scene_id, confidence=1))
+
+    perceiver = SimpleNamespace(source=source, perceive=observe, observe=observe,
+                                bind_settle=lambda fn: None)
+    decider = SimpleNamespace(decide=lambda f: wait_frames(actor) or ChoiceResult(
+        option_id="confirm", decision_id=f.decision_id))
+    runner = Runner(decider=decider,
+                    executor=SimpleNamespace(actor=actor, perceiver=perceiver),
+                    events=events, perceiver=perceiver)
+    assert runner._decide(frame) is None
+    rejected = events.events[-1]
+    assert rejected.type == EventType.OPTION_REJECTED
+    assert rejected.details["phase"] in {"settle", "idle"}
+    assert any(path.startswith("state.battle") for path in rejected.details["changed"])
+
+
 def test_external_stale_choice_uses_http_409_and_unblocks_for_fresh_decision(monkeypatch):
     # Bind the ordinary HTTP implementation to an OS-selected local port for this ROM-free test.
     from http.server import ThreadingHTTPServer

@@ -1954,6 +1954,15 @@ class Runner:
                 self._last_perception and self._last_perception.scene.core_invalid
             ),
         )
+
+        def stale(cls, message: str) -> StaleDecision:
+            # Carry the guard's account of which observable field paths moved (telemetry).
+            error = cls(message)
+            change = getattr(guard, "idle_change", ())
+            if change:
+                error.idle_change = tuple(change)
+            return error
+
         idle = None
         try:
             with actor.decision_wait(guard) as idle:
@@ -1961,18 +1970,20 @@ class Runner:
                 if DECISION_SETTLE_S and idle.changed.wait(DECISION_SETTLE_S):
                     # Offer nothing the game is still changing: an answer to it could only
                     # arrive after the frame is gone.
-                    raise _Unsettled("observable state changed during decision idle")
+                    raise stale(_Unsettled, "observable state changed during decision idle")
                 result = self.decider.decide(frame)
         except _Unsettled:
             raise
         except Exception:
             if idle is not None and idle.changed.is_set():
-                raise StaleDecision("observable state changed during decision idle") from None
+                raise stale(
+                    StaleDecision, "observable state changed during decision idle"
+                ) from None
             raise
         finally:
             self._decision_idle = None
         if idle.changed.is_set():
-            raise StaleDecision("observable state changed during decision idle")
+            raise stale(StaleDecision, "observable state changed during decision idle")
         return result
 
     def _decide(self, frame: DecisionFrame) -> tuple[DecisionFrame, str] | RunStatus | None:
@@ -2082,11 +2093,18 @@ class Runner:
                 discard = getattr(self.decider, "discard_stale_decision", None)
                 if callable(discard):
                     discard()
+                details: dict[str, Any] = {
+                    "reason": str(exc),
+                    "consecutive_stales": self._decision_stales[key],
+                    "phase": "settle" if isinstance(exc, _Unsettled) else "idle",
+                }
+                change = getattr(exc, "idle_change", ())
+                if change:
+                    details["changed"] = list(change)
                 self._emit(
                     EventType.OPTION_REJECTED, scene_id=frame.scene_id,
                     request_id=frame.decision_id, outcome=ErrorCode.E_STALE_DECISION.value,
-                    details={"reason": str(exc), "consecutive_stales":
-                             self._decision_stales[key]},
+                    details=details,
                 )
                 return None  # the next iteration perceives and offers a fresh state
             except DeciderTimeout as exc:
