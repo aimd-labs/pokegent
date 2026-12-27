@@ -69,7 +69,7 @@ def successor_state(run_dir: Path, *, allow_checkpoint: bool = False) -> Path:
     summary = read_json(run_dir / "summary.json")
     states = summary.get("states") if summary is not None else None
     final = run_dir / "final.state"
-    if final.exists():
+    if final.is_symlink() or final.exists():
         if summary is not None and (
             not isinstance(states, dict) or states.get("final") != final.name
         ):
@@ -82,9 +82,9 @@ def successor_state(run_dir: Path, *, allow_checkpoint: bool = False) -> Path:
             names = [p.name for p in (run_dir / "checkpoints").glob("ckpt-*.state")]
         else:
             names = states.get("checkpoints", []) if isinstance(states, dict) else []
-        if not isinstance(names, list) or not names:
+        if names == []:
             raise NoPublishedSuccessor("no accepted checkpoint")
-        if any(
+        if not isinstance(names, list) or any(
             not isinstance(name, str) or not re.fullmatch(r"ckpt-\d{7,}\.state", name)
             for name in names
         ):
