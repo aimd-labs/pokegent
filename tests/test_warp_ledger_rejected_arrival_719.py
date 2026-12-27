@@ -19,7 +19,7 @@ from test_field_warp_trigger_seam import DEST, SOURCE, _player, _state, _warp
 from test_lorelei_cave_door_walk_reach import _execution_snapshot
 
 from pokegent.actions._exec.executor import Executor
-from pokegent.actions._exec.models import ActionStatus
+from pokegent.actions._exec.models import ActionResult, ActionStatus
 from pokegent.actions._exec.registry import ExecutorRegistry, VerifierRegistry
 from pokegent.actions.field.attempts import AttemptLedger, capability_signature
 from pokegent.actions.field.builder import FieldBuilder
@@ -30,12 +30,14 @@ from pokegent.events import MemoryEventLog
 from pokegent.games.gen3.firered.maps.map_behaviors import MB
 from pokegent.goals.source import GoalView
 from pokegent.loop import Runner, RunnerConfig
+from pokegent.options.models import Legality, Option
 from pokegent.options.registry import BuilderRegistry
 from pokegent.pipeline import Perceiver
 from pokegent.state.scenes import DetectorRegistry, FunctionDetector, PriorityClass, SceneResult
 
 WARP_ID = f"warp:{SOURCE[0]}:{SOURCE[1]}:1"
 FIELD = SceneResult(scene_id="field.free", confidence=1)
+BATTLE = SceneResult(scene_id="battle.message", confidence=1)
 
 
 class _LandingIO:
@@ -92,9 +94,9 @@ class _LandingIO:
         self.frames += frames
 
 
-def _runner(ledger, landing_warp):
+def _runner(ledger, landing_warp, io=None):
     """A real runner/ledger contract fixture: shared ledger, real builders and executors."""
-    io = _LandingIO(landing_warp=landing_warp)
+    io = io if io is not None else _LandingIO(landing_warp=landing_warp)
     source = SimpleNamespace()
     source.snapshot = _execution_snapshot(io.map_state, sequence=1, frames=0)
     source.read_snapshot = lambda: _execution_snapshot(
@@ -109,7 +111,10 @@ def _runner(ledger, landing_warp):
         verifiers.register(spec)
     builders.bind_verifiers(verifiers)
     detectors = DetectorRegistry([
-        FunctionDetector("synthetic", PriorityClass.FIELD, lambda _: FIELD),
+        FunctionDetector(
+            "synthetic", PriorityClass.FIELD,
+            lambda _: BATTLE if getattr(io, "battle", False) else FIELD,
+        ),
     ])
     perceiver = Perceiver(source, detectors, builders, goal=goals)
     executors = ExecutorRegistry()
@@ -180,4 +185,107 @@ def test_a_verified_landing_still_retires_prior_failures():
     runner._record_result(frame, WARP_ID, result)
 
     # A verified warp landing is a success: prior failures are retired.
+    assert ledger.failures(key) == 0
+
+
+class _BattleHandoffIO(_LandingIO):
+    """The warp press walks into a battle instead of landing on the destination map.
+
+    The warp contract lists the battle scenes in ``expected_outcome_scenes``, so the macro ends
+    on that scene handoff and the executor reports APPLIED with ``verified_outcome`` unknown
+    (executor.py postcondition block): no destination verifier ever confirmed a landing.
+    """
+
+    battle = False
+
+    def tap(self, buttons, hold, wait):
+        super().tap(buttons, hold, wait)
+        if self.warped:
+            self.battle = True
+
+
+def test_an_applied_handoff_to_a_battle_keeps_prior_failures_on_the_warp_key():
+    """APPLIED with unknown verified_outcome is not a landing: the shared row must survive."""
+    ledger = AttemptLedger()
+    runner, io = _runner(ledger, landing_warp=(2, 2), io=_BattleHandoffIO())
+    frame = runner._perceive().frame
+    warp = frame.get(WARP_ID)
+    assert warp is not None and warp.chooseable, [o.id for o in frame.options]
+
+    key = _seed_failures(ledger, runner._last_snapshot, count=2)
+
+    result = runner.executor.execute(frame, WARP_ID)
+    assert io.taps
+    assert result.status is ActionStatus.APPLIED
+    assert result.verified_outcome is None, "the battle handoff is APPLIED, not a verified landing"
+
+    runner._record_result(frame, WARP_ID, result)
+
+    assert ledger.failures(key) == 2
+
+
+def test_a_verified_landing_retires_only_its_own_row():
+    """The verified landing clears its shared row and leaves an unrelated option's row alone."""
+    ledger = AttemptLedger()
+    runner, io = _runner(ledger, landing_warp=(2, 2))
+    frame = runner._perceive().frame
+    warp = frame.get(WARP_ID)
+    assert warp is not None and warp.chooseable
+
+    snapshot = runner._last_snapshot
+    state = snapshot.map
+    key = _seed_failures(ledger, snapshot, count=2)
+    other = ledger.key(
+        "talk:7", (state.identity.group, state.identity.number), capability_signature(snapshot),
+    )
+    ledger.record_failure(other, "prior_talk_failure")
+
+    result = runner.executor.execute(frame, WARP_ID)
+    assert result.status is ActionStatus.APPLIED and result.verified_outcome is True
+    runner._record_result(frame, WARP_ID, result)
+
+    assert ledger.failures(key) == 0
+    assert ledger.failures(other) == 1
+
+
+def test_an_ordinary_field_action_retires_its_row_only_on_a_verified_outcome():
+    """An ordinary field option (not a crossing) keeps the same contract: verified clears,
+    unknown leaves the row (review of #887/#888 asked for the builder-level control)."""
+    ledger = AttemptLedger()
+    runner, _io = _runner(ledger, landing_warp=(2, 2))
+    runner._perceive()
+    snapshot = runner._last_snapshot
+    state = snapshot.map
+    builder = FieldBuilder(ledger, field_menu=False)
+    key = ledger.key(
+        "talk:7", (state.identity.group, state.identity.number), capability_signature(snapshot),
+    )
+    option = Option(
+        id="talk:7", label="Talk", description="", legality=Legality.LEGAL,
+        facts={}, executor_ref="field.talk_to",
+    )
+    frame = SimpleNamespace(
+        scene_id="field.free", goal_id=None, goal_revision=None, decision_id="d1",
+        get=lambda option_id: option if option_id == "talk:7" else None,
+    )
+
+    ledger.record_failure(key, "prior_talk_failure")
+    builder.record_action_result(
+        snapshot, frame, "talk:7",
+        ActionResult(
+            status=ActionStatus.APPLIED, option_id="talk:7", verified_outcome=None,
+            progressed=True, non_positional_progress=True,
+        ),
+        window=64,
+    )
+    assert ledger.failures(key) == 1
+
+    builder.record_action_result(
+        snapshot, frame, "talk:7",
+        ActionResult(
+            status=ActionStatus.APPLIED, option_id="talk:7", verified_outcome=True,
+            progressed=True, non_positional_progress=True,
+        ),
+        window=64,
+    )
     assert ledger.failures(key) == 0
