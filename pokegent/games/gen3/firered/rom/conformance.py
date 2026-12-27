@@ -21,6 +21,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from pokegent.games.gen3.firered.reader import ui_symbols as U
 from pokegent.games.gen3.firered.reader.memory_port import MemoryPort, SnapshotMemoryReader
 from pokegent.games.gen3.firered.reader.reader import FireRedReader
 from pokegent.games.gen3.firered.rom import constants as C
@@ -85,7 +86,13 @@ def check_port(name: str, port: MemoryPort, profile: RomProfile) -> dict[str, An
             ):
                 raw = port.read_range(obj + 0x10, 4)
                 cx, cy = struct.unpack("<hh", raw)
-                if (cx - 7, cy - 7) != (player.x, player.y):
+                # Only a still avatar has one position: during a step or a warp the object event
+                # is already ahead and SaveBlock1 keeps the last finished tile.
+                moving = (
+                    port.read_u8(avatar + U.AVATAR_RUNNING_STATE) != 0
+                    or port.read_u8(avatar + U.AVATAR_TILE_TRANSITION) != 0
+                )
+                if not moving and (cx - 7, cy - 7) != (player.x, player.y):
                     failures.append(
                         f"pos ({player.x},{player.y}) != object event coords-7 ({cx - 7},{cy - 7})"
                     )
