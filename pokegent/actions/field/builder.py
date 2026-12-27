@@ -1640,6 +1640,9 @@ class FieldBuilder:
             context["no_reachable_exit"] = True
         if objective is not None:
             context["objective"] = objective.summary()
+            unreachable_tile = _unreachable_objective_tile(resolved, options, map_key)
+            if unreachable_tile is not None:
+                context["objective_unreachable"] = unreachable_tile
         else:
             context["objective"] = "none set: choose by the facts of each option"
         if shop_objective_reason:
@@ -4228,6 +4231,41 @@ def _describe(
     if rendered:
         parts.append(rendered.rstrip(".") + ".")
     return " ".join(parts)[:600]
+
+
+def _unreachable_objective_tile(
+    resolved: Any, options: list[Option], map_key: Any
+) -> dict[str, str] | None:
+    """Name a same-map objective tile the planner proved unreachable.
+
+    Live-1133 (27.12.): with a ``reach`` objective whose target tile is ``no_path`` the frame
+    offered zero chooseable ``tile:*`` options -- the target (and every other tile) sat in
+    ``diagnostics`` -- so the agent had only ``ctl:walk``/``face`` and bounced for minutes
+    (Mt Moon B1F (10,10); Route 4 (45,4) behind one-way ledges).  Surface the dead end in the
+    context so the agent re-aims the objective instead of walking into the wall.
+    """
+    if resolved is None or tuple(resolved.target.map_key or ()) != tuple(map_key or ()):
+        return None
+    x = getattr(resolved.target, "x", None)
+    y = getattr(resolved.target, "y", None)
+    if x is None or y is None:
+        return None
+    blocked = next(
+        (option for option in options if option.id == f"tile:{x}:{y}" and not option.chooseable),
+        None,
+    )
+    if blocked is None:
+        return None
+    reason = str(blocked.facts.get("reason") or "no_path").replace("_", " ")
+    return {
+        "target": f"tile ({x}, {y})",
+        "reason": reason,
+        "advice": (
+            "This tile cannot be reached on foot from here. Stop walking toward it with "
+            "control moves; set a new objective this map can reach, or take an exit the "
+            "frame offers."
+        ),
+    }
 
 
 def _expected(target: T.Target) -> str:
