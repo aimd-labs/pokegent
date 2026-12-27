@@ -4253,17 +4253,29 @@ def _unreachable_objective_tile(
     """
     if resolved is None or tuple(resolved.target.map_key or ()) != tuple(map_key or ()):
         return None
+    # Only a ``reach`` objective with an explicitly ``no_path`` tile: a recoverable
+    # capability gap (needs_surf, needs_field_move, ...), a temporary policy block
+    # (repeated_failure) or another objective kind must not be told to give up (#1010 QA).
+    if getattr(getattr(resolved, "objective", None), "kind", None) != "reach":
+        return None
     x = getattr(resolved.target, "x", None)
     y = getattr(resolved.target, "y", None)
     if x is None or y is None:
         return None
     blocked = next(
-        (option for option in options if option.id == f"tile:{x}:{y}" and not option.chooseable),
+        (
+            option
+            for option in options
+            if option.id == f"tile:{x}:{y}"
+            and not option.chooseable
+            and getattr(option, "legality", None) is Legality.UNAVAILABLE
+            and option.facts.get("reason") == "no_path"
+        ),
         None,
     )
     if blocked is None:
         return None
-    reason = str(blocked.facts.get("reason") or "no_path").replace("_", " ")
+    reason = str(blocked.facts["reason"]).replace("_", " ")
     return {
         "target": f"tile ({x}, {y})",
         "reason": reason,

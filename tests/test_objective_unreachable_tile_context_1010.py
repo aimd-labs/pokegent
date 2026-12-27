@@ -17,18 +17,19 @@ from test_probe_primitives import snapshot
 from pokegent.actions.field.builder import FieldBuilder, _unreachable_objective_tile
 from pokegent.goals.models import Objective, Target
 from pokegent.goals.validate import ResolvedObjective, ResolvedTarget
+from pokegent.options.models import Legality
 from pokegent.options.registry import BuildContext
 from pokegent.state.scenes import SceneResult
 
 FREE = SceneResult(scene_id="field.free", confidence=1, detector="synthetic")
 
 
-def _reach_objective() -> ResolvedObjective:
+def _reach_objective(kind: str = "reach") -> ResolvedObjective:
     return ResolvedObjective(
         objective=Objective(
             objective_id="reach_rubypath_b5f",
             revision=1,
-            kind="reach",
+            kind=kind,
             target=Target(map="Mt Ember Ruby Path B5F", x=TILE[0], y=TILE[1]),
         ),
         target=ResolvedTarget(group=MAP_KEY[0], number=MAP_KEY[1], x=TILE[0], y=TILE[1]),
@@ -37,10 +38,19 @@ def _reach_objective() -> ResolvedObjective:
 
 
 class _Opt:
-    def __init__(self, option_id: str, chooseable: bool, reason: str | None) -> None:
+    def __init__(
+        self,
+        option_id: str,
+        chooseable: bool,
+        reason: str | None,
+        legality: Legality | None = None,
+    ) -> None:
         self.id = option_id
         self.chooseable = chooseable
         self.facts = {"reason": reason} if reason else {}
+        self.legality = legality if legality is not None else (
+            Legality.LEGAL if chooseable else Legality.UNAVAILABLE
+        )
 
 
 def test_unreachable_reach_tile_is_named_in_the_context():
@@ -72,3 +82,37 @@ def test_helper_ignores_reachable_or_other_map_tiles():
     assert _unreachable_objective_tile(
         resolved, [_Opt("tile:8:8", False, "no_path")], MAP_KEY
     ) is None
+
+
+def test_missing_reason_is_not_treated_as_no_path():
+    resolved = _reach_objective()
+    assert _unreachable_objective_tile(resolved, [_Opt("tile:7:7", False, None)], MAP_KEY) is None
+
+
+def test_recoverable_or_temporary_blocks_keep_their_own_facts():
+    resolved = _reach_objective()
+    for reason in ("needs_surf", "needs_field_move", "repeated_failure", "forced_movement"):
+        assert (
+            _unreachable_objective_tile(
+                resolved, [_Opt("tile:7:7", False, reason)], MAP_KEY
+            ) is None
+        ), reason
+
+
+def test_non_reach_objectives_never_get_abandon_advice():
+    for kind in ("dex", "collect", "train", "fight"):
+        resolved = _reach_objective(kind=kind)
+        assert (
+            _unreachable_objective_tile(resolved, [_Opt("tile:7:7", False, "no_path")], MAP_KEY)
+            is None
+        ), kind
+
+
+def test_conditional_legality_is_not_physical_impossibility():
+    resolved = _reach_objective()
+    assert (
+        _unreachable_objective_tile(
+            resolved, [_Opt("tile:7:7", False, "no_path", Legality.CONDITIONAL)], MAP_KEY
+        )
+        is None
+    )
