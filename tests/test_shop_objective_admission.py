@@ -1,7 +1,6 @@
 """Real objective admission for SHOP: store, external file and factory."""
 
 import importlib
-import json
 from types import SimpleNamespace
 
 import pytest
