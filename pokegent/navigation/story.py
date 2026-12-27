@@ -722,9 +722,18 @@ class PeopledPlanner(NavigationPlanner):
         """Next to the person where they stand now, not where the map puts them at first."""
         facts, live = self._now
         here = live is not None and (live.identity.group, live.identity.number) == target.map_key
-        people = () if target.local_id is None else self.graph.story.standing(
+        tile = target.x is not None and target.y is not None
+        people = () if target.local_id is None and not tile else self.graph.story.standing(
             target.map_key, facts, live if here else None).values()  # fmt: skip
-        person = next((one for one in people if one.local_id == target.local_id), None)
+        if target.local_id is not None:
+            person = next((one for one in people if one.local_id == target.local_id), None)
+        elif tile:
+            # A tile with a standing person on it is a gate the available search never
+            # crosses, so a reach target on that tile can never match and the search
+            # runs the whole budget out. Aim next to them, as for a local_id target.
+            person = next((one for one in people if (one.x, one.y) == (target.x, target.y)), None)
+        else:
+            person = None
         if person is None:
             return super()._matcher(target)
         beside = self._beside(live if here else self.graph.maps[target.map_key], person)

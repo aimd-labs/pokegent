@@ -720,3 +720,30 @@ def test_a_few_steps_beside_the_way_it_is_walked_back_to_and_not_searched_again(
         aside = [edge for edge in found.route if edge not in way]
         assert len(aside) == back and found.route[-1] == way[-1]
         assert (found.start.x, found.start.y) == (x, y)
+
+
+def test_a_reach_tile_with_somebody_standing_on_it_is_aimed_next_to_them():
+    """Pokemon Mansion B1F: a reach target on the trainer's own tile never matches.
+
+    The tile a standing person holds is a gate the available search never crosses, so
+    the old matcher could not be satisfied and the search ran the whole budget out.
+    """
+    story = Told(room(TOWN, person(GUARD, 3, 3, HIDES)))
+    state = SimpleNamespace(behavior=lambda _x, _y: 0)
+    planner = S.PeopledPlanner(SimpleNamespace(story=story, maps={TOWN: state}))
+    planner._now = (facts(), None)
+    matches = planner._matcher(NavigationTarget(*TOWN, x=3, y=3))
+    assert matches(NavigationNode(*TOWN, 3, 2))
+    assert matches(NavigationNode(*TOWN, 2, 3))
+    assert not matches(NavigationNode(*TOWN, 3, 3))
+    assert not matches(NavigationNode(*TOWN, 9, 9))
+
+
+def test_a_reach_tile_with_nobody_on_it_keeps_the_tile_matcher():
+    story = Told(room(TOWN, person(GUARD, 3, 3, HIDES)))
+    state = SimpleNamespace(behavior=lambda _x, _y: 0)
+    planner = S.PeopledPlanner(SimpleNamespace(story=story, maps={TOWN: state}))
+    planner._now = (facts([HIDES]), None)
+    matches = planner._matcher(NavigationTarget(*TOWN, x=3, y=3))
+    assert matches(NavigationNode(*TOWN, 3, 3))
+    assert not matches(NavigationNode(*TOWN, 3, 2))
