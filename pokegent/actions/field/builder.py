@@ -371,13 +371,20 @@ def _fingerprint_options(chooseable) -> list[list]:
     A stale tile coordinate is not decision-relevant and is guarded by the executor's own
     per-option revalidation (E_OPTION_GONE / args comparison), so counting it in the
     whole-frame fingerprint would again reject a perfectly stable nurse/warp choice.  The
-    stable action set (talks, warps, PCs, menu actions, field moves) stays in the digest.
+    stable action set (warps, PCs, menu actions, field moves) stays in the digest.
+
+    The ``talk:<local_id>`` entries are excluded as well (issue #1009): on NPC-dense outdoor
+    maps every walking NPC that enters or leaves talk range adds or drops a talk entry, so a
+    pending warp/walk choice was still rejected as E_FINGERPRINT_CHANGED whenever anyone
+    stepped nearby (live-1132 Kindle Road 18:18Z, live-1130 Vermilion City 17:21Z).  A stale
+    talk choice is caught per-option by the executor's own revalidation (the rebuilt frame no
+    longer offers it -> E_OPTION_GONE, which is retryable).
     """
     def _sort_key(row):
         args = json.dumps(dict(row[1]), sort_keys=True, separators=(",", ":"))
         return (row[0], args)
 
-    stable = (o for o in chooseable if not o.id.startswith("tile:"))
+    stable = (o for o in chooseable if not o.id.startswith(("tile:", "talk:")))
     return [
         [row[0], row[1]]
         for row in sorted(

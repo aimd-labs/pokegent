@@ -42,13 +42,29 @@ def test_reordered_chooseable_options_do_not_change_fingerprint_part():
         _opt("talk:1", npc=1),
     ]
     assert _fingerprint_options(base) == _fingerprint_options(reordered)
-    assert len(_fingerprint_options(base)) == 3  # tile:* walk options excluded
+    # tile:* walk options and talk:* NPC options are excluded: only the warp remains.
+    assert len(_fingerprint_options(base)) == 1
 
 
 def test_changed_option_set_changes_fingerprint_part():
-    before = [_opt("tile:7:5", x=7, y=5), _opt("talk:1", npc=1)]
-    after = [_opt("tile:7:5", x=7, y=5)]  # talk:1 dropped (NPC walked out of reach)
+    before = [_opt("tile:7:5", x=7, y=5), _opt("warp:21:0:1", warp=1)]
+    after = [_opt("tile:7:5", x=7, y=5)]  # a stable option (warp) left the set
     assert _fingerprint_options(before) != _fingerprint_options(after)
+
+
+def test_talk_options_are_excluded_from_fingerprint():
+    # Issue #1009: on NPC-dense outdoor maps talk:<local_id> entries appear and disappear as
+    # NPCs walk in and out of talk range.  A pending warp/walk choice must not go stale
+    # because a walker stepped nearby; a stale talk choice is caught by E_OPTION_GONE.
+    before = [
+        _opt("warp:3:12:0", warp=0),
+        _opt("talk:9", npc=9),
+        _opt("talk:10", npc=10),
+    ]
+    after = [_opt("warp:3:12:0", warp=0), _opt("talk:10", npc=10)]  # talk:9 walked away
+    assert _fingerprint_options(before) == _fingerprint_options(after)
+    assert all(not row[0].startswith(("tile:", "talk:")) for row in _fingerprint_options(before))
+    assert _fingerprint_options(before) == [["warp:3:12:0", {"warp": 0}]]
 
 
 def test_executor_args_are_part_of_fingerprint():
@@ -66,15 +82,15 @@ def test_tile_walk_options_are_excluded_from_fingerprint():
     before = [
         _opt("tile:8:4", x=8, y=4),
         _opt("tile:7:4", x=7, y=4),
-        _opt("talk:1", npc=1),
+        _opt("warp:21:0:1", warp=1),
     ]
     after_npc_step = [
         _opt("tile:9:4", x=9, y=4),
         _opt("tile:7:4", x=7, y=4),
-        _opt("talk:1", npc=1),
+        _opt("warp:21:0:1", warp=1),
     ]
     assert _fingerprint_options(before) == _fingerprint_options(after_npc_step)
-    # A stable option still counts: dropping talk:1 changes the digest.
-    dropped_talk = [_opt("tile:9:4", x=9, y=4), _opt("tile:7:4", x=7, y=4)]
-    assert _fingerprint_options(before) != _fingerprint_options(dropped_talk)
+    # A stable option still counts: dropping the warp changes the digest.
+    dropped_warp = [_opt("tile:9:4", x=9, y=4), _opt("tile:7:4", x=7, y=4)]
+    assert _fingerprint_options(before) != _fingerprint_options(dropped_warp)
     assert all(not row[0].startswith("tile:") for row in _fingerprint_options(before))
