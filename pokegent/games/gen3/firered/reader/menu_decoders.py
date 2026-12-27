@@ -485,7 +485,10 @@ PARTY_ACTION_LABELS = {
     0: ("SUMMARY", "open summary"),
     1: ("SWITCH", "switch party order"),
     2: ("CANCEL", "cancel"),
-    3: ("ITEM", "use item"),
+    # pret src/party_menu.c CursorCB_Item -> ACTIONS_ITEM = sPartyMenuAction_GiveTakeItemCancel:
+    # the ITEM entry of a party member opens GIVE/TAKE/CANCEL (message "Do what with this
+    # item?") - it never uses a healing item on the Pokemon (#1003).
+    3: ("ITEM", "give or take a held item"),
     4: ("GIVE", "choose an item to give"),
     5: ("TAKE", "take the held item"),
     6: ("MAIL", "read mail"),
