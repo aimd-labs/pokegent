@@ -674,7 +674,7 @@ def water_training_targets(state: MapState, nav: N.Navigator) -> list[Target]:
             node = search.best_at(x, y)
             if (
                 node is not None
-                and node not in search.terminal
+                and _standable(nav, search, (x, y))  # a warp tile leaves the map: not a pole
                 and is_swimmer(nav, node)  # is_swimmer excludes waterfalls
             ):
                 reachable.add((x, y))
