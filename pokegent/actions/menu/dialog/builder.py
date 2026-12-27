@@ -50,12 +50,26 @@ REF_CANCEL_LIST = "dialog.cancel_list"
 REF_CANCEL_CHOICE = "dialog.cancel_choice"
 REF_SCROLL_LIST = "dialog.scroll_list"
 REF_PC_STORAGE_ERROR = "dialog.dismiss_pc_storage_error"
-# dialog-local primitives for the slot machine screen. They must NOT depend on the field-aware
-# keys executors (keys.tap/keys.wait are only registered when the field is open): the slot screen
-# is a dialog-family scene and must stay playable in any assembly that registers this family.
+# Local to this family: ``keys.*`` is only registered with an open field.
 REF_DIALOG_TAP = "dialog.tap"
 REF_DIALOG_WAIT = "dialog.wait"
 DIALOG_WAIT_FRAMES = 90
+#: What each button does on the slot machine, by the task which reads it (src/slot_machine.c).
+SLOT_BUTTONS: dict[int | None, tuple[tuple[str, str], ...]] = {
+    E.SLOT_PLAY: (
+        ("DOWN", "Bet one more coin; the third one starts the reels"),
+        ("A", "Start the reels with the coins bet, or stop the next reel"),
+        ("B", "Stop playing; the game asks once more"),
+        ("RIGHT", "Show the help"),
+    ),
+    E.SLOT_NO_COINS: (("B", "Leave the slot machine, there are no coins"),),
+    E.SLOT_HELP: (("LEFT", "Close the help"),),
+    E.SLOT_QUIT: (
+        ("A", "Answer YES: leave the slot machine and take the coins bet back"),
+        ("B", "Answer NO: keep playing"),
+    ),
+    None: (),
+}
 
 POST_TEXT_SETTLED = "dialog.text_settled"
 POST_BOX_MOVED_ON = "dialog.box_moved_on"
@@ -150,47 +164,45 @@ class DialogBuilder:
             context={"summary": "A text box is printing.", **_ctx_text(text)},
         )
 
-    # -- dialog.slot_machine (Celadon Game Corner) -----------------------------------------------
+    # -- dialog.slot_machine -----------------------------------------------------------------------
 
     def _slot(self, ctx, snapshot, ui, text) -> FrameDraft:
-        """The slot machine screen of the Game Corner.
-
-        B leaves the machine (the game asks a confirm yes/no first), so the typed leave option
-        uses the same verified tap as the key:* row. A stays out of the child's hands on this
-        screen: it bets Coins. The reels animate without input, so the wait option is real.
-        """
-        leave = Option(
-            id="leave_slot",
-            label="Leave the game machine",
-            description="Press B to quit the slot machine; the game asks for confirmation first.",
-            legality=Legality.LEGAL,
-            executor_ref=REF_DIALOG_TAP,
-            executor_args={"button": "B"},
-            postcondition_ref=POST_DIALOG_ADVANCED,
-            risk=Risk.LOW,
-            verb="LEAVE_SLOT",
-            facts={"inputs": 1, "coin_spend": False},
-        )
-        wait = Option(
-            id="wait",
-            label="Wait a moment",
-            description="Let the slot machine run without pressing a button.",
-            legality=Legality.LEGAL,
-            executor_ref=REF_DIALOG_WAIT,
-            postcondition_ref=POST_DIALOG_ADVANCED,
-            risk=Risk.LOW,
-            verb="WAIT_FOR_TEXT",
-            facts={"inputs": 0},
+        """The buttons the slot machine reads now, each with what it does."""
+        phase = E.slot_machine_phase(ui)
+        buttons = SLOT_BUTTONS[phase]
+        cursor = ui.menu.menu.cursor_pos if phase == E.SLOT_QUIT and ui.menu.menu else 0
+        if cursor == 1:  # the marked row is what A answers
+            buttons = (("UP", "Mark YES, which leaves the slot machine"),
+                       ("A", "Answer NO: keep playing"))  # fmt: skip
+        options = [
+            Option(
+                id=f"slot:{button.lower()}",
+                label=label,
+                description=f"Press {button}.",
+                legality=Legality.LEGAL,
+                executor_ref=REF_DIALOG_TAP,
+                executor_args={"button": button},
+                postcondition_ref=POST_DIALOG_ADVANCED,
+                verb="SLOT_BUTTON",
+            )
+            for button, label in buttons
+        ]
+        options.append(
+            Option(
+                id="wait",
+                label="Wait a moment",
+                description="Let the slot machine run without pressing a button.",
+                legality=Legality.LEGAL,
+                executor_ref=REF_DIALOG_WAIT,
+                postcondition_ref=POST_DIALOG_ADVANCED,
+                risk=Risk.LOW,
+                verb="WAIT_FOR_TEXT",
+            )
         )
         return FrameDraft(
-            options=(leave, wait),
-            state_fingerprint=fingerprint(
-                E.SLOT_MACHINE, callback=E.SLOT_MACHINE_CALLBACK
-            ),
-            context={
-                "summary": "The Game Corner slot machine is running; the way out is B.",
-                "slot_machine": True,
-            },
+            options=tuple(options),
+            state_fingerprint=fingerprint(E.SLOT_MACHINE, phase=phase, cursor=cursor),
+            context={"summary": "You sit at a slot machine of the Game Corner."},
         )
 
     # -- dialog.advance / dialog.end / dialog.item_receive -----------------------------------------
@@ -379,25 +391,6 @@ class DialogBuilder:
             no_effect = ("Returns to the replacement question; not offered during recovery."
                          if stopping else "Declines replacement and asks whether to stop learning.")
             yes_facts = {"prompt_kind": "party_learning", "effect_known": True}
-        if (
-            mechanism == "script"
-            and snapshot.map is not None
-            and snapshot.map.identity.group == 10
-            and snapshot.map.identity.number == 14
-        ):
-            # Celadon Game Corner: a scripted yes/no that no other mechanism explains is a slot
-            # machine offer (live-1047: the sign text was unreadable, the child answered YES, and
-            # the unmodeled slot screen killed the run). Name the consequence so the decider can
-            # decline instead of gambling Coins.
-            yes_effect = (
-                "Starts the slot machine: bets Coins and plays the minigame (side content)."
-            )
-            no_effect = "Declines the slot machine offer; the story objective stays on track."
-            yes_facts = {
-                **yes_facts,
-                "prompt_kind": "game_corner_slot",
-                "effect_known": True,
-            }
         # Every yes/no adapter option participates in the common affirmative-first
         # ordering contract, including prompts that are not START-menu prompts.
         yes_facts = {**yes_facts, "affirmative": True}

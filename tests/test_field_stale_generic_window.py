@@ -145,3 +145,13 @@ def test_script_lock_keeps_the_gate():
 def test_missing_generic_window_is_not_stale():
     assert not stale_generic_window(_ui(menu=None))
     assert _free_field_observation(_obs(_ui(menu=None)))
+
+
+def test_window_ids_left_in_memory_are_no_yes_no_box():
+    """After CONTINUE both ids are 0, the text window every map keeps open, and no menu ran."""
+    menu = {**GENERIC_WINDOW, "max_cursor_pos": 0}
+    box = {"window_id": 0, "window_in_use": True, "task_active": False, "input_ready": None,
+           "field_prompt_open": False}  # fmt: skip
+    ui = _ui(menu=menu, yes_no=box)
+    assert _free_field_observation(_obs(ui))
+    assert not _free_field_observation(_obs(_ui(menu=menu, yes_no={**box, "task_active": True})))

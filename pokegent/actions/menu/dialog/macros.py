@@ -241,8 +241,9 @@ def executor_specs(
     yes_no_scenes = frozenset({E.YES_NO, E.HEAL_OFFER})
     return (
         ExecutorSpec(
-            B.REF_DIALOG_TAP, ExecutionKind.ATOMIC, _press("b"),
-            autoplay_safe=True, settle_frames=60, settle_wall_s=4.0,
+            B.REF_DIALOG_TAP, ExecutionKind.ATOMIC, lambda ctx: _tap(ctx.args["button"].lower()),
+            args={"button": Arg(str, choices=("A", "B", "UP", "DOWN", "LEFT", "RIGHT"))},
+            allowed_scenes=frozenset({E.SLOT_MACHINE}), settle_frames=60, settle_wall_s=4.0,
         ),
         ExecutorSpec(
             B.REF_DIALOG_WAIT, ExecutionKind.DETERMINISTIC,

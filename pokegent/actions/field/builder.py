@@ -697,7 +697,6 @@ class FieldBuilder:
     ) -> tuple[Objective | None, ResolvedObjective | None]:
         objective, resolved = self._objective(ctx)
         resolved, _sources = resolve_collect_navigation(ctx.snapshot, resolved, self.world)
-        resolved = resolve_shop_navigation(ctx.snapshot, resolved, self.world)
         return objective, resolved
 
     def target_options(

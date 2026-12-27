@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from test_hybrid_stuck_escalation import harness as hybrid_harness  # noqa: F401
 
-from pokegent.live import payload, successor_state, verdict
+from pokegent.live import NoPublishedSuccessor, payload, successor_state, verdict
 from pokegent.supervisor import Settings, Supervisor, atomic_write, write_json
 
 FAKE_RUNNER = r'''
@@ -1005,6 +1005,17 @@ def test_newest_checkpoint_is_never_skipped_and_symlink_final_is_refused(tmp_pat
     (tmp_path / "final.state").symlink_to(old)
     with pytest.raises(ValueError, match="symlink"):
         successor_state(tmp_path, allow_checkpoint=True)
+
+
+@pytest.mark.parametrize("states", [{"checkpoints": {"a": 1}}, {"checkpoints": "ckpt"}, None])
+def test_an_unreadable_successor_is_not_an_absent_one(tmp_path, states):
+    if states is None:
+        (tmp_path / "final.state").symlink_to(tmp_path / "gone")
+    else:
+        (tmp_path / "summary.json").write_text(json.dumps({"states": states}))
+    with pytest.raises(ValueError) as refused:
+        successor_state(tmp_path, allow_checkpoint=True)
+    assert not isinstance(refused.value, NoPublishedSuccessor)
 
 
 def test_atomic_pointer_replaces_only_after_complete_write(tmp_path, monkeypatch):

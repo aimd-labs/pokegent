@@ -626,11 +626,12 @@ the requested item id.
 Admission through `ObjectiveStore` (propose and external-file polling) uses one separate
 `LiveReader(actor, profile).read()` core snapshot per otherwise-valid bound SHOP, never a cached
 decision snapshot, and the directory's cached `POSSIBLE_CLOSED` merchant union. A fresh unmet bag
-quantity plus an item omitted from that union rejects with `shop_method_unavailable`; this is
+quantity plus an item omitted from that union is a hint in `navigation_reason`, never a refusal:
+"Celadon City" may mean the store behind one of its doors. It is
 absence at the bound map, never effective inventory, price, or global unobtainability. Unknown,
 partial, failed, stale-identity, unusable-bag, unbound or already-owned cases accept as UNKNOWN
 (or possession) without a stock claim. CLI validation without a live actor stays UNKNOWN.
 
 A pre-emulator bridge proposal can pass schema and target checks with UNKNOWN feasibility.
-The later ROM-aware store can warn and decline activation when fresh evidence proves the
-bound method unavailable. Existing trusted active goals retain their ownership and completion rules.
+The later ROM-aware store adds the hint when fresh evidence proves that nobody on the bound map sells
+the item. Existing trusted active goals retain their ownership and completion rules.

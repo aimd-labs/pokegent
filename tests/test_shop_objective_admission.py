@@ -1,7 +1,6 @@
-"""Real objective admission for SHOP: store, server method, external file and factory."""
+"""Real objective admission for SHOP: store, external file and factory."""
 
 import importlib
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -12,7 +11,6 @@ from pokegent.goals.shop_stock import ShopStockFacts, StockCoverage
 from pokegent.goals.source import ObjectiveSession
 from pokegent.goals.store import ObjectiveStore, atomic_write_json
 from pokegent.goals.validate import MapFacts
-from pokegent.server import ExternalDecider
 
 PROFILE = "firered-us-rev0"
 SHA = "a" * 40
@@ -86,24 +84,20 @@ def map_resolution(monkeypatch):
     monkeypatch.setattr(module.map_names, "map_name", lambda group, number: "MAP_PEWTER_MART")
 
 
-def test_absent_unmet_fresh_observation_rejects_and_preserves_active(tmp_path):
+def hint(store):
+    return store.validate(shop(9)).resolved.navigation_reason
+
+
+def test_nobody_selling_it_on_the_named_map_is_a_hint_and_no_refusal(tmp_path):
     directory = Directory(stock())
     store = ObjectiveStore(tmp_path / "objective.json", directory=directory)
     assert store.propose(hold(1)).accepted
     store.bind_observation(lambda: observed((1, 0)))
 
-    result = store.propose(shop(2))
-
-    assert not result.accepted
-    assert result.reasons[0].code == "shop_method_unavailable"
-    assert result.reasons[0].field == "target.item"
-    assert "not a claim of global unavailability" in result.reasons[0].detail
-    assert store.current().revision == 1
-    assert store.current().kind == "hold"
-    assert [row["event"] for row in store.history()][-1] == "rejected"
-    assert store.revision() == 1
-    assert json.loads(store.path.read_text())["revision"] == 1
-    assert directory.calls == [(3, 7)]
+    assert store.propose(shop(2)).accepted
+    assert store.current().kind == "shop"
+    assert "not a claim of global unavailability" in hint(store)
+    assert set(directory.calls) == {(3, 7)}
 
 
 def test_fresh_owned_accepts_even_when_cached_observation_says_unmet(tmp_path):
@@ -113,18 +107,6 @@ def test_fresh_owned_accepts_even_when_cached_observation_says_unmet(tmp_path):
     store.bind_observation(lambda: observed((1, 2)))
 
     assert store.propose(shop(1, quantity=2)).accepted
-
-
-def test_fresh_unmet_rejects_even_when_cached_observation_says_owned(tmp_path):
-    cached = observed((1, 2))
-    assert cached.quantity(1) == 2
-    store = ObjectiveStore(tmp_path / "objective.json", directory=Directory(stock()))
-    store.bind_observation(lambda: observed((1, 1)))
-
-    result = store.propose(shop(1, quantity=2))
-
-    assert not result.accepted
-    assert result.reasons[0].code == "shop_method_unavailable"
 
 
 @pytest.mark.parametrize(
@@ -140,10 +122,11 @@ def test_fresh_unmet_rejects_even_when_cached_observation_says_owned(tmp_path):
         (stock(1, 2), observed((1, 0))),
     ],
 )
-def test_unknown_partial_mismatch_or_present_never_rejects(tmp_path, facts, observation):
+def test_unknown_partial_mismatch_or_present_gives_no_hint(tmp_path, facts, observation):
     store = ObjectiveStore(tmp_path / "objective.json", directory=Directory(facts))
     store.bind_observation(lambda: observation)
     assert store.propose(shop(1)).accepted
+    assert hint(store) is None
 
 
 def test_unusable_or_failed_observation_and_unbound_shop_stay_unknown(tmp_path):
@@ -169,33 +152,13 @@ def test_already_owned_satisfies_without_purchase_event(tmp_path):
     assert directory.calls == []  # possession is decided from the fresh bag alone
 
 
-def test_server_objective_propose_uses_the_same_store_gate(tmp_path):
-    store = ObjectiveStore(tmp_path / "objective.json", directory=Directory(stock()))
-    assert store.propose(hold(1)).accepted
-    store.bind_observation(lambda: observed((1, 0)))
-    owner = object.__new__(ExternalDecider)
-    owner._objective_store = store
-
-    response = owner.objective_propose(shop(2))
-
-    assert response["accepted"] is False
-    assert response["proposal"]["reasons"][0]["code"] == "shop_method_unavailable"
-    assert store.current().revision == 1
-
-
-def test_external_file_ingest_uses_the_common_gate_and_keeps_active(tmp_path):
+def test_the_external_file_takes_the_same_goal(tmp_path):
     store = ObjectiveStore(tmp_path / "objective.json", directory=Directory(stock()))
     assert store.propose(hold(1)).accepted
     store.bind_observation(lambda: observed((1, 0)))
     atomic_write_json(store.path, shop(2))
-
     store.poll()
-
-    assert store.current().revision == 1
-    warning = store.warnings[-1]
-    assert warning.code == "shop_method_unavailable"
-    assert warning.reasons[0].field == "target.item"
-    assert [row["event"] for row in store.history()][-1] == "warning"
+    assert store.current().revision == 2 and not store.warnings
 
 
 @pytest.mark.parametrize("form", ["path", "store", "session"])
@@ -306,7 +269,7 @@ def test_build_runner_constructs_a_fresh_core_provider_not_the_decision_source(
     assert decision_reads == []
 
 
-def test_collect_with_map_and_item_is_not_rejected_by_shop_admission(tmp_path):
+def test_collect_does_not_ask_the_shop_stock(tmp_path):
     directory = Directory(stock())
     store = ObjectiveStore(tmp_path / "objective.json", directory=directory)
     calls: list[int] = []

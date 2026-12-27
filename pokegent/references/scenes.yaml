@@ -712,11 +712,11 @@ scenes:
   section_title: Dialog
   phases:
   - P0
-  options: LEAVE_SLOT, WAIT_FOR_TEXT
+  options: SLOT_BUTTON, WAIT_FOR_TEXT
   verbs:
-  - LEAVE_SLOT
+  - SLOT_BUTTON
   - WAIT_FOR_TEXT
-  guards: Offer only when current RAM proves the action legal. A is never offered here (it bets Coins).
+  guards: Offer only when current RAM proves the action legal.
 - scene_id: dialog.starter_choice
   family: dialog
   section: C

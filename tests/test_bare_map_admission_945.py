@@ -75,6 +75,18 @@ def test_family_floors_lists_every_floor_of_a_bare_name(vr_index):
     assert vr_index.bare_family_name("Victory Road") is True
 
 
+@pytest.mark.parametrize("raw", [
+    "VictoryRoad", "victory_road", "MAP_VICTORY_ROAD", "victory-road",
+])
+def test_every_spelling_the_resolver_accepts_is_the_same_place(vr_index, raw):
+    verdict = _reach(raw)
+    assert verdict.ok, verdict.as_dicts()
+    assert verdict.objective.target.map == raw
+    assert len(verdict.resolved.probes[0].children) == 3
+    assert vr_index.prefer_standing_floor(raw, VR_2F, "VictoryRoad_2F") == VR_2F
+    assert vr_index.prefer_standing_floor("route1", ROUTE_10, "Route_10") is None
+
+
 def test_a_single_map_and_an_explicit_floor_are_not_a_bare_family(vr_index):
     assert vr_index._family_floors("Route 1") == ()
     assert vr_index.bare_family_name("Route 1") is False

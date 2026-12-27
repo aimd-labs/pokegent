@@ -57,30 +57,14 @@ SCRIPTED_MOVEMENT = "field.scripted_movement"
 WHITEOUT = "system.whiteout"
 QUEST_LOG = "system.quest_log_playback"
 
-#: gMain.callback2 of the Celadon Game Corner slot machine screen ("MainTask_SlotsGameLoop" in
-#: pret/pokefirered src/slot_machine.c; reached by saying YES to a slot machine sign or clerk).
-#: The profile has no symbol for it, so the check is by raw address (thumb bit masked).
-SLOT_MACHINE_CALLBACK = 0x0813F898
-
-#: Every callback2 the slot machine screen runs as one of its MainTasks (src/slot_machine.c).
-#: The screen is a task state machine: the reel loop, the "you have no coins" message
-#: (MainTask_NoCoinsGameOver, reached when the player says YES with an empty Coin Case; it waits
-#: for A/B/DPAD and then exits), the help, the leave-confirm, the loss/payout animations and the
-#: exit phase all keep the same named slot machine screen open. Claiming only the reel loop left
-#: the other phases unclaimed: live-1064 (2026-12-25) reached MainTask_NoCoinsGameOver
-#: (0x0813F94C) and every detector missed it, so the run escalated to scene.unknown and died.
-#: Addresses verified at those exact ROM offsets (thumb function prologues).
-SLOT_MACHINE_CALLBACKS = frozenset(
-    {
-        0x0813F898,  # MainTask_SlotsGameLoop
-        0x0813F94C,  # MainTask_NoCoinsGameOver
-        0x0813F964,  # MainTask_ShowHelp
-        0x0813F9A4,  # MainTask_ConfirmExitGame
-        0x0813FAA8,  # MainTask_DarnNoPayout
-        0x0813FAE4,  # MainTask_WinHandlePayout
-        0x0813FB08,  # MainTask_ExitSlots
-    }
-)
+#: The Game Corner slot machine (pret/pokefirered src/slot_machine.c). The callback names the
+#: screen, the running task names who reads the buttons: setting it up, then running it.
+SLOT_MACHINE_CALLBACKS = frozenset({0x0813F898, 0x0813F94C})  # CB2_Init-, CB2_RunSlotMachine
+SLOT_PLAY = 0x0813F964  # MainTask_SlotsGameLoop
+SLOT_NO_COINS = 0x0813FBC0  # MainTask_NoCoinsGameOver
+SLOT_HELP = 0x0813FC2C  # MainTask_ShowHelp
+SLOT_QUIT = 0x0813FCAC  # MainTask_ConfirmExitGame
+SLOT_PHASES = frozenset({SLOT_PLAY, SLOT_NO_COINS, SLOT_HELP, SLOT_QUIT})
 
 #: opaque task signature of the post-whiteout "scurried to a POKeMON CENTER" box (profile-bound,
 #: unnamed in the profile). Seen in `pre-system1-live-trace.state` and one more corpus state, with
@@ -123,14 +107,14 @@ def callback_name(ui: UiEvidence) -> str | None:
 
 
 def slot_machine_open(ui: UiEvidence) -> bool:
-    """The Celadon Game Corner slot machine screen (any MainTask phase of src/slot_machine.c)."""
-    cb = ui.main.callback2
-    ptr = getattr(cb, "ptr", None)
-    return bool(
-        ui.main.valid
-        and ptr is not None
-        and (ptr & ~1) in SLOT_MACHINE_CALLBACKS
-    )
+    ptr = getattr(ui.main.callback2, "ptr", None)
+    return bool(ui.main.valid and ptr is not None and ptr & ~1 in SLOT_MACHINE_CALLBACKS)
+
+
+def slot_machine_phase(ui: UiEvidence) -> int | None:
+    """The slot machine task that reads the buttons now; ``None`` while it only animates."""
+    running = {task.func.ptr & ~1 for task in ui.tasks.active}
+    return next(iter(running & SLOT_PHASES), None)
 
 
 def native_name(ui: UiEvidence) -> str | None:
@@ -424,9 +408,6 @@ def classify(snapshot: StateSnapshot, text: DialogText | None = None) -> Verdict
     if ui.main.in_battle:
         return None  # battle (incl. capture naming) belongs to the battle family
 
-    # The Game Corner slot machine runs under its own main callback, not the overworld. Before it
-    # was named, the frame was scene.unknown and the run escalated and died (live-1047). B exits
-    # the machine (pret src/slot_machine.c MainTask_SlotsGameLoop), so the screen is handled here.
     if slot_machine_open(ui):
         return Verdict(
             SLOT_MACHINE,
