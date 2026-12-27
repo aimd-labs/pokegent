@@ -23,6 +23,8 @@ _GIVE_ACTIONS = frozenset(
 
 _SCRIPTED_CHOOSE_MENU_TYPE = 3
 _SCRIPTED_CHOOSE_ACTION = "choose_and_close"
+# The only task a field move from the action menu leaves on the party list: A or B cancels.
+_CANCEL_AFTER_A_OR_B = frozenset({"Task_CancelAfterAorBPress"})
 
 
 def scripted_choose_menu(party: Any, members: Any) -> bool:
@@ -60,12 +62,31 @@ def _idle_resume_list(ui: Any, party: Any, task_names: frozenset[str]) -> bool:
     """
     if party is None or party.menu_type != 0:
         return False
-    if getattr(party, "item_id", None) is not None or party.action_name in _GIVE_ACTIONS:
-        return False
     text = getattr(ui, "text", None)
     if text is not None and any(p.waiting_for_button for p in getattr(text, "printers", ())):
         return False
     menu = ui.menu
+    # A field move chosen from the action menu (Surf/Strength) returns with its message
+    # ("No SURFING here!") and leaves the list with only Task_CancelAfterAorBPress running:
+    # the next A or B press cancels the menu (live-1127, #1006). The action byte, item id and
+    # the yes/no window in use are leftovers of that selection, with no task owning them —
+    # only B (party:cancel) is safe there, the same close-only contract as below.
+    if task_names and task_names <= _CANCEL_AFTER_A_OR_B:
+        if menu is not None:
+            for owner in ("multichoice", "list_menu"):
+                sub = getattr(menu, owner, None)
+                if sub is not None and sub.window_in_use:
+                    return False
+            yes_no = getattr(menu, "yes_no", None)
+            if (
+                yes_no is not None
+                and yes_no.window_in_use
+                and getattr(yes_no, "task_active", None) is not False
+            ):
+                return False
+        return True
+    if getattr(party, "item_id", None) is not None or party.action_name in _GIVE_ACTIONS:
+        return False
     if menu is not None:
         yes_no = getattr(menu, "yes_no", None)
         if yes_no is not None and yes_no.window_in_use:
