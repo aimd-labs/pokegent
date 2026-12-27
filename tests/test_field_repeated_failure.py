@@ -24,7 +24,7 @@ from pokegent.events import EventType, MemoryEventLog
 from pokegent.games.gen3.firered.maps import boulders as solver
 from pokegent.games.gen3.firered.maps.map_behaviors import MB
 from pokegent.games.gen3.firered.maps.map_schema import WarpInfo
-from pokegent.games.gen3.firered.reader.schemas import VarTable
+from pokegent.games.gen3.firered.reader.schemas import FlagSet, VarTable
 from pokegent.goals.models import Objective, Target
 from pokegent.goals.source import GoalView
 from pokegent.goals.validate import ResolvedObjective, ResolvedTarget
@@ -46,8 +46,20 @@ FIELD = SceneResult(scene_id="field.free", confidence=1)
 PUSH = "strength:1"
 
 
-def _runner(*, actor=None, interaction=None, no_progress_window=64, ledger=None):
+def _unarmed_snapshot():
+    """The same boulder with Strength not armed: the A-press is the legal Strength arm.
+
+    Once Strength is armed the press answers "STRENGTH made it possible to move boulders around."
+    and changes nothing, so the builder withholds the arming option (tests/test_summit_strength_
+    boulder.py); a pushable boulder is pushed by walking into it (``boulder_plan:*``).
+    """
     snap = _armed_snapshot()
+    state = snap.map.model_copy(update={"strength_active": False})
+    return snap.model_copy(update={"map": state, "flags": FlagSet(set_ids=())})
+
+
+def _runner(*, actor=None, interaction=None, no_progress_window=64, ledger=None):
+    snap = _unarmed_snapshot()
     state = snap.map.model_copy(update={"warps": (_warp(0, 1, 10),)})
     source = SimpleNamespace(snapshot=snap.model_copy(update={"map": state}), scene=FIELD)
     source.read_snapshot = lambda: source.snapshot
@@ -145,9 +157,7 @@ def test_repeated_failure_demotes_a_conditional_strength_approach():
     npc = _object(2, 3, 10, role="other").model_copy(
         update={"movement_type_name": "wander_up_and_down", "range_y": 2},
     )
-    state = _state(walls=walls, extra_objects=(npc,)).model_copy(
-        update={"strength_active": True},
-    )
+    state = _state(walls=walls, extra_objects=(npc,))
     source.snapshot = source.snapshot.model_copy(update={"map": state})
 
     for _ in range(2):
@@ -892,7 +902,6 @@ def test_unavailable_boulder_route_preserves_independent_pushes_and_serving_exit
     walls.remove((2, 6))
     state = _state(walls=walls, extra_objects=(_object(2, 4, 5),)).model_copy(update={
         "warps": (_warp(0, 10, 9), _warp(1, 1, 9)),
-        "strength_active": True,
     })
     snap = snap.model_copy(update={"map": state})
     target = "InventedRoom9"
