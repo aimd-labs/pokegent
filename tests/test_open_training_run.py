@@ -3,15 +3,17 @@
 The whole open frame of a synthetic room runs through the real builder, targets and executor lookup.
 """
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 from test_no_objective_local_movement import _context
 from test_open_objectives_movement import room
 
-from pokegent.actions.field import macros
+from pokegent.actions.field import macros, targets
 from pokegent.actions.field.builder import FieldBuilder
 from pokegent.actions.field.nav import Navigator
+from pokegent.games.gen3.firered.maps.map_schema import WarpInfo
 from pokegent.goals.models import Objective
 from pokegent.goals.validate import ResolvedObjective, ResolvedTarget
 from pokegent.navigation.serving import serves_goal
@@ -102,3 +104,26 @@ def test_the_other_choices_stay_open():
     trained, _, _ = frame(cave(), HERE)
     plain, _, _ = frame(cave(), ELSEWHERE)
     assert set(plain) <= set(trained)
+
+
+# -- the run never ends on a tile that leaves the map --------------------------------------
+
+STAIRS = WarpInfo(
+    index=1, x=1, y=0, elevation=0, dest_group=3, dest_number=42, dest_name=None,
+    dest_warp_id=0, dynamic=False, tile_behavior=0x44, tile_kind=None, trigger=None,
+    trigger_direction=None, knowledge="technical",
+)  # fmt: skip
+
+
+def test_a_warp_tile_is_never_an_endpoint_of_the_run():
+    """A stairs tile carries the land encounter attribute but ends the path (Victory Road 1F,
+    train:10:20 next to the 11:20 stairs): the builder must not offer it as a run endpoint."""
+    state = cave().model_copy(update={"warps": (STAIRS,)})
+    nav = Navigator(state)
+    search = nav.search()
+    assert search.best_at(1, 0) in search.terminal
+    for target in targets.cave_training_targets(state, nav):
+        for approach in target.approaches:
+            assert approach.stand != (1, 0)
+            plan = targets.plan_target(nav, search, replace(target, approaches=(approach,)))
+            assert plan is not None
