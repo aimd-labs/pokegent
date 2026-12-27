@@ -45,7 +45,7 @@ SUMMARIES = {
     R.PARTY_LIST: "The party. Choose a Pokemon.",
     R.PARTY_ACTION: "The menu of the chosen Pokemon.",
     R.PARTY_REORDER: "Swap places with which Pokemon?",
-    R.PARTY_HELD_ITEM: "The item of the chosen Pokemon.",
+    R.PARTY_HELD_ITEM: "Give or take the held item of the chosen Pokemon.",
 }
 START_EFFECTS = {
     "start:pokedex": "the Pokemon seen and caught",
