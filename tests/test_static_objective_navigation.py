@@ -121,3 +121,48 @@ def test_surf_gate_route25_to_power_plant_not_dropped_with_surf() -> None:
     assert with_surf.has("surf")
     assert graph.route((3, 44, 0), (1, 95), with_surf.capabilities) is not None
     assert graph.missing_for((3, 44, 0), (1, 95), with_surf.capabilities) == ()
+
+
+def _gone_world(gone_maps: set[tuple[int, int]]) -> SimpleNamespace:
+    world = _world()
+    world.static_encounter_gone = (
+        lambda snapshot, species, map_key: tuple(map_key) in gone_maps
+    )
+    return world
+
+
+def test_mewtwo_objective_reports_no_remaining_source_when_static_object_is_hidden() -> None:
+    resolved, _ = resolve_collect_navigation(
+        SimpleNamespace(), _resolved(150), _gone_world({(1, 74)})
+    )
+    assert resolved.navigation_target is None
+    assert resolved.navigation_reason == "no remaining static source for LEGENDARY (150)"
+
+
+def test_mewtwo_objective_still_targets_b1f_while_static_object_is_visible() -> None:
+    resolved, _ = resolve_collect_navigation(
+        SimpleNamespace(), _resolved(150), _gone_world(set())
+    )
+    assert resolved.navigation_target is not None
+    assert resolved.navigation_target.map_key == (1, 74)
+    assert resolved.navigation_reason is None
+
+
+def test_static_encounter_gone_reads_the_hide_flag_off_the_map_template(monkeypatch) -> None:
+    import pokegent.games.gen3.firered.maps.world as world_module
+
+    commands = (
+        SimpleNamespace(name="setwildbattle", u16=lambda: 150),
+        SimpleNamespace(name="special", u16=lambda: 312),
+    )
+    monkeypatch.setattr(world_module, "_commands", lambda rom, ptr: commands)
+    obj = SimpleNamespace(local_id=3, hidden_flag_id=0x081, script_ptr=1, live=None)
+    state = SimpleNamespace(objects=(obj,))
+    reader = SimpleNamespace(
+        read_static=lambda group, number: SimpleNamespace(usable=True, state=state)
+    )
+    world = SimpleNamespace(rom=b"", map_reader=reader)
+    hidden = SimpleNamespace(flags=SimpleNamespace(is_set=lambda flag: flag == 0x081), map=None)
+    visible = SimpleNamespace(flags=SimpleNamespace(is_set=lambda flag: False), map=None)
+    assert world_module.WorldAdapter.static_encounter_gone(world, hidden, 150, (1, 74)) is True
+    assert world_module.WorldAdapter.static_encounter_gone(world, visible, 150, (1, 74)) is False

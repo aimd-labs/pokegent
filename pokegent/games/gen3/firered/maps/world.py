@@ -944,6 +944,42 @@ class WorldAdapter:
                 return obj.local_id
         return None
 
+    def static_encounter_gone(
+        self, snapshot: StateSnapshot, species: int, map_key: tuple[int, int] | None = None
+    ) -> bool:
+        """True when this species' static wild object exists on the map but its hide flag is set.
+
+        FRLG's static battle script sets its own "fought" flag whatever the outcome, and the
+        map only clears the object's hide flag while that fought flag is unset.  A static
+        encounter therefore stays hidden for the rest of the save once it has been started.
+        """
+        flags = getattr(snapshot, "flags", None)
+        if flags is None:
+            return False
+        state = getattr(snapshot, "map", None)
+        if map_key is not None:
+            reader = getattr(self, "map_reader", None)
+            if reader is None:
+                return False
+            result = reader.read_static(*map_key)
+            state = result.state if result.usable else None
+        if state is None:
+            return False
+        for obj in state.objects:
+            if not (obj.hidden_flag_id and flags.is_set(obj.hidden_flag_id)):
+                continue
+            if obj.live is not None and not obj.live.invisible:
+                continue
+            cmds = _commands(self.rom, obj.script_ptr)
+            if any(
+                cmd.name == "dowildbattle" or (cmd.name == "special" and cmd.u16() == 312)
+                for cmd in cmds
+            ) and any(
+                cmd.name == "setwildbattle" and cmd.u16() == species for cmd in cmds
+            ):
+                return True
+        return False
+
     def collect_sources(self, snapshot: StateSnapshot, item_id: int) -> tuple[CollectSource, ...]:
         """Return every ROM-script source for ``item_id`` not already used in RAM."""
         rows = self._collect_sources_for(item_id)

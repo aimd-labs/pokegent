@@ -135,6 +135,11 @@ def resolve_collect_navigation(snapshot, resolved: ResolvedObjective | None, wor
         static_source = remaining[0]
     if static_source is not None:
         (group, number), map_name = static_source
+        gone = getattr(world, "static_encounter_gone", None)
+        if gone is not None and gone(snapshot, species, (group, number)):
+            name = world.tables.species_name(species)
+            reason = f"no remaining static source for {name} ({species})"
+            return replace(resolved, navigation_target=None, navigation_reason=reason), ()
         target = ResolvedTarget(group=group, number=number, map_name=map_name, species=species)
         return replace(resolved, navigation_target=target, navigation_reason=None), ()
     is_wild = (
