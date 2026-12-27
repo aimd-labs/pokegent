@@ -831,11 +831,19 @@ class FieldBuilder:
             result.error_code if failed and not interrupted and not clear_typed else None,
             clear=clear_typed, window=window,
         )
-        # A terminal APPLIED outcome (the executor's destination verifier is satisfied) retires
-        # the shared option/map/capability failure row.  The field macro no longer pre-pops on
-        # warp map-key match, so a rejected arrival (UNCERTAIN) keeps its prior failures and
-        # the option stays demotable until a landing is actually verified (Refs #719).
-        if state is not None and not interrupted and result.status is ActionStatus.APPLIED:
+        # A terminal APPLIED outcome whose postcondition the executor actually verified (the
+        # destination verifier is satisfied: ``verified_outcome is True``) retires the shared
+        # option/map/capability failure row.  APPLIED alone is not a landing: the executor
+        # returns APPLIED with ``verified_outcome`` unknown when the action ends on a scene
+        # handoff (a warp attempt that starts a battle, executor.py postcondition block), so
+        # anything less than an affirmative verdict keeps the prior failures and the option
+        # stays demotable (Refs #719, review of #887/#888).
+        if (
+            state is not None
+            and not interrupted
+            and result.status is ActionStatus.APPLIED
+            and result.verified_outcome is True
+        ):
             self.ledger.record_success(
                 self.ledger.key(
                     option_id,
