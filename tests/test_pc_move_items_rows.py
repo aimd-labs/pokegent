@@ -43,6 +43,23 @@ def test_move_items_offers_the_menu_of_every_pokemon_in_the_box_on_screen():
     assert option.executor_args == {"box": 0, "place": 0, "pid": 11}
 
 
+def test_move_items_offers_the_other_boxes_so_the_box_on_screen_is_not_a_wall():
+    """live-1115 (27.12. 04:31Z): the Player opened MOVE ITEMS to fetch the boxed GOLBAT's
+    EXP. SHARE (BOX3 slot 16), saw only the box on screen and no way to turn the page -> backed
+    out (#976/#979).  The other boxes are typed options now (same executor as the open form)."""
+    snapshot = _snapshot(_evidence(name=S.PC_STORAGE_TASK), storage=_storage3())
+    draft, verdict = _pc(snapshot, open_mode=False)
+    assert verdict.evidence["phase"] == "storage"
+    ids = _ids(draft)
+    assert "box:2" in ids and "box:3" in ids and "box:1" not in ids
+    option = draft.options[ids.index("box:2")]
+    assert option.legality is Legality.LEGAL
+    assert option.executor_ref == "storage.go_to_box"
+    assert option.executor_args == {"box": 1}
+    assert option.postcondition_ref == "storage.box_shown"
+    assert option.facts["operation"] == "items" and option.facts["box"] == 1
+
+
 def test_an_open_item_menu_offers_its_rows_read_from_the_pointed_pokemon():
     snapshot = _snapshot(_evidence(task=MON_MENU, rows=4), storage=_item_storage(EXP_SHARE))
     draft, verdict = _pc(snapshot, open_mode=False)

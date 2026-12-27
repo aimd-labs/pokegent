@@ -1064,6 +1064,33 @@ def _pc_main(
                 )
         elif phase == "storage":
             box = int(storage.current_box)
+            # The box on screen is not a wall: live 27.12. (live-1115, main 1700b5c) the Player
+            # read the hint to fetch the EXP. SHARE from the boxed GOLBAT (BOX3 slot 16), opened
+            # MOVE ITEMS, found only the 30 mons of the box on screen and no way to turn the page,
+            # and backed out.  The open-mode form ``box:<n>`` has an executor (storage.go_to_box);
+            # offer the other boxes as typed options too.
+            for target in range(len(storage.boxes)):
+                if target == box:
+                    continue
+                actions.append(
+                    Option(
+                        id=f"box:{target + 1}",
+                        label=f"Show box {target + 1}",
+                        description="Turn the pages to this box.",
+                        legality=Legality.LEGAL,
+                        executor_ref=screen.REF_GO,
+                        executor_args={"box": target},
+                        postcondition_ref=screen.POST_BOX,
+                        risk=Risk.LOW,
+                        verb="PAGE",
+                        facts={
+                            "operation": "items",
+                            "menu": "pc_storage",
+                            "phase": phase,
+                            "box": target,
+                        },
+                    )
+                )
             for slot, mon in enumerate(storage.boxes[box]):
                 if mon is None:
                     continue
