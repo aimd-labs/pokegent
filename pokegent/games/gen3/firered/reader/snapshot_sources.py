@@ -113,6 +113,23 @@ class _RangeReadPort:
         return int.from_bytes(self.read_range(addr, 4), "little")
 
 
+def _decode_failure_detail(read: object, exc: ValueError) -> str:
+    """The stale-reject reason for a snapshot that cannot be compared at all.
+
+    ``invalid core evidence`` alone does not say which read guard tripped (live-1116: 39 of 41
+    rejects were this, all ``battle.action`` during the League fights); the snapshot's
+    ``health.read_errors`` carry the code, so name up to three of them.
+    """
+    detail = str(exc)
+    if detail == "invalid core evidence":
+        health = getattr(getattr(read, "snapshot", None), "health", None)
+        errors = getattr(health, "read_errors", None) or ()
+        codes = sorted({str(getattr(err, "code", err)) for err in errors})
+        if codes:
+            detail = f"{detail}: {', '.join(codes[:3])}"
+    return f"decode: {detail}"[:120]
+
+
 class CompositeSnapshotSource:
     """``SnapshotSource`` yielding core + ``ui`` (+ ``map``) (+ ``battle``) + dialog text sidecar.
 
@@ -215,7 +232,7 @@ class CompositeSnapshotSource:
             try:
                 now = decision_facts(decoder.last, allow_invalid_core=allow_invalid_core)
             except ValueError as exc:
-                unchanged.idle_change = (f"decode: {exc}"[:80],)
+                unchanged.idle_change = (_decode_failure_detail(decoder.last, exc),)
                 raise
             matches = now == expected
             unchanged.idle_change = () if matches else changed_facts(expected, now)
