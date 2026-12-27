@@ -96,6 +96,7 @@ def _port(
     sb1_layout_id: int = DUG_OUT_ID,
     layout_ptr: int = BASE + LAYOUT_B,
     extra_header_byte: tuple[int, int] | None = None,
+    warps: dict[int, tuple[int, int]] | None = None,
 ) -> SnapshotMemoryReader:
     iwram, ewram = bytearray(0x8000), bytearray(0x4_0000)
     struct.pack_into("<I", iwram, 0x5008, SB1)  # gSaveBlock1Ptr
@@ -104,6 +105,8 @@ def _port(
     ewram[0x0004:0x0006] = bytes((0, 0))  # SaveBlock1.location (group, number)
     ewram[0x0030] = 0  # flashLevel
     struct.pack_into("<H", ewram, 0x0032, sb1_layout_id)  # SaveBlock1.mapLayoutId
+    for offset, (warp_group, warp_number) in (warps or {}).items():
+        struct.pack_into("<bb", ewram, offset, warp_group, warp_number)  # WarpData map pair
     header = bytearray(rom[HEADER : HEADER + 0x1C])
     struct.pack_into("<I", header, 0, layout_ptr)
     if extra_header_byte is not None:
