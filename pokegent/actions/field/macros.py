@@ -440,7 +440,8 @@ def _task_active(ui, name: str) -> bool:
 
 
 def _free_field_observation(obs) -> bool:
-    """The avatar takes input: overworld running, no script, controls not locked, no forced move.
+    """The avatar takes input: overworld running, no script holding it, controls not locked, no
+    forced move. A script parked in waitstate does not hold it (:func:`evidence.parked_script`).
 
     Every script and every menu the overworld opens, START included, locks the field controls
     (``sLockFieldControls``) until it is done. Window, list, bag and party structures are not
@@ -456,8 +457,8 @@ def _free_field_observation(obs) -> bool:
         obs.scene.scene_id in _MOVEMENT_SCENES
         and not obs.scene.busy
         and ui.main.callback2.name == "CB2_Overworld"
-        and ui.script.running is False
         and ui.script.controls_locked is False
+        and (ui.script.running is False or E.parked_script(ui))
         and ui.field.forced_movement is False
         # positively observed ready input: preventStep False, no pending forced move (#683)
         and E.input_withheld(snapshot, map_required=False) is None
