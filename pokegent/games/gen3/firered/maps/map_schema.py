@@ -399,6 +399,11 @@ class MapState(_Frozen):
     seen_tiles: int = 0  # how many caller-supplied seen tiles were applied (diagnostic)
     strength_active: bool | None = None  # FLAG_SYS_USE_STRENGTH (None: flags unreadable)
     flash_level: int | None = None  # SaveBlock1.flashLevel (0: lit, >0: dark)
+    # SaveBlock1 warp destinations, (mapGroup, mapNum): Teleport lands on ``lastHealLocation``
+    # and Dig on ``escapeWarp`` (src/party_menu.c Task_UseDigOrTeleport).  None when the
+    # profile does not carry the struct field; a Dig/Teleport arrival is then uncorroborated.
+    heal_destination: tuple[int, int] | None = None  # SaveBlock1.lastHealLocation
+    escape_destination: tuple[int, int] | None = None  # SaveBlock1.escapeWarp
 
     # -- geometry ------------------------------------------------------------------------------
 

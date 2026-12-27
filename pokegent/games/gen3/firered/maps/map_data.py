@@ -222,6 +222,28 @@ class MapReader:
     def _f(self, struct_name: str, field_name: str) -> int:
         return self._profile.field(struct_name, field_name).offset
 
+    def _optional_field(self, struct_name: str, field_name: str) -> int | None:
+        """Offset of a struct field the profile may not carry (None instead of ProfileError)."""
+        try:
+            return self._f(struct_name, field_name)
+        except ProfileError:
+            return None
+
+    def _warp_destination(self, head: bytes, field_name: str) -> tuple[int, int] | None:
+        """(mapGroup, mapNum) of a SaveBlock1 ``WarpData`` field, or None when unreadable.
+
+        ``lastHealLocation`` is the Teleport target and ``escapeWarp`` the Dig target
+        (src/party_menu.c Task_UseDigOrTeleport -> Overworld_GetMapHeaderByGroupAndId); the
+        struct starts with the signed map group and map number (include/global.h WarpData).
+        """
+        off = self._optional_field("SaveBlock1", field_name)
+        if off is None or off + 2 > len(head):
+            return None
+        group, number = struct.unpack_from("<bb", head, off)
+        if group < 0 or number < 0:
+            return None
+        return (group, number)
+
     def _ram(self, addr: int, size: int, what: str) -> bytes:
         try:
             return self._port.read_range(addr, size)
@@ -241,7 +263,12 @@ class MapReader:
             raise MapReadError("sb1_pointer_invalid", f"gSaveBlock1Ptr=0x{sb1_ptr:08X}", sb1_ptr)
         pos_off, loc_off = self._f("SaveBlock1", "pos"), self._f("SaveBlock1", "location")
         layout_off = self._f("SaveBlock1", "mapLayoutId")
-        head_size = max(layout_off + 2, self._f("SaveBlock1", "flashLevel") + 1)
+        head_needs = [layout_off + 2, self._f("SaveBlock1", "flashLevel") + 1]
+        for warp_field in ("lastHealLocation", "escapeWarp"):
+            off = self._optional_field("SaveBlock1", warp_field)
+            if off is not None:
+                head_needs.append(off + 2)
+        head_size = max(head_needs)
         head = self._ram(sb1_ptr, head_size, "SaveBlock1 head")
         save_x, save_y = struct.unpack_from("<hh", head, pos_off)
         group, number = head[loc_off], head[loc_off + 1]
@@ -329,6 +356,8 @@ class MapReader:
             grid=grid,
             player=player,
             flash_level=head[self._f("SaveBlock1", "flashLevel")],
+            heal_destination=self._warp_destination(head, "lastHealLocation"),
+            escape_destination=self._warp_destination(head, "escapeWarp"),
         )
         return self._assemble(
             partial, events, connections, live_objects, flag_set, policy, (group, number)
