@@ -38,6 +38,14 @@ class FireRedMapProvider:
         return reader.read_static(group, number)
 
     @staticmethod
+    def read_static_layout(rom: bytes, profile, group: int, number: int, layout_id: int):
+        port = SnapshotMemoryReader(
+            {0x0800_0000: rom, 0x0300_0000: bytes(0x8000), 0x0200_0000: bytes(0x40000)}
+        )
+        reader = map_data.MapReader(port, profile, cache=map_data.RomMapCache())
+        return reader.read_static_layout(group, number, layout_id)
+
+    @staticmethod
     def is_boulder_plan(value) -> bool:
         from pokegent.games.gen3.firered.maps.boulders import Plan
 
