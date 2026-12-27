@@ -125,12 +125,56 @@ def test_arrival_rejects_populated_incoherent_placement():
     SaveBlock/object-event placement is inconsistent -- must keep waiting, not 'arrive'."""
     snap = _arrival_snapshot({"position_consistent": False})
     assert snap.map.player.avatar_x is not None
-    assert FieldMacros()._dig_warp_arrival_placed(snap, _map_state()) is False
+    assert (
+        FieldMacros()._dig_warp_arrival_placed(snap, _map_state(), DESTINATION.map_key) is False
+    )
 
 
 def test_arrival_accepts_coherent_placement():
     snap = _arrival_snapshot()
-    assert FieldMacros()._dig_warp_arrival_placed(snap, _map_state()) is True
+    assert FieldMacros()._dig_warp_arrival_placed(snap, _map_state(), DESTINATION.map_key) is True
+
+
+def test_arrival_rejects_a_foreign_destination_map():
+    """A map change during the fade to any key other than the save block's Dig destination
+    (escapeWarp) is not the arrival, however coherent its placement (#864 QA)."""
+    snap = _arrival_snapshot()
+    source = _map_state()
+    other = (1, 1)
+    assert FieldMacros()._dig_warp_arrival_placed(snap, source, other) is False
+    # and the source snapshot's own escapeWarp is what names the destination
+    from pokegent.actions.field.macros import DIG_MOVE_ID, _dig_teleport_destination
+
+    assert _dig_teleport_destination(source, DIG_MOVE_ID) == DESTINATION.map_key
+    # Teleport reads lastHealLocation, Dig reads escapeWarp
+    split = _map_state(heal=(5, 4))
+    assert _dig_teleport_destination(split, 100) == (5, 4)
+    assert _dig_teleport_destination(split, DIG_MOVE_ID) == DESTINATION.map_key
+    assert _dig_teleport_destination(source, 15) is None  # not a warp field move
+
+
+def test_arrival_without_a_known_destination_is_not_evidence():
+    """Profile without the WarpData offsets (destination None): the arrival is uncorroborated
+    and the wait keeps going (fail closed), it does not accept any changed map."""
+    snap = _arrival_snapshot()
+    blind = _map_state(escape=None, heal=None)
+    assert FieldMacros()._dig_warp_arrival_placed(snap, blind, None) is False
+    assert FieldMacros()._dig_warp_arrival_placed(snap, blind, (1, 1)) is False
+
+
+def test_verifier_rejects_a_foreign_destination_map():
+    """dig_teleport_done: destination key must be the save block's destination, not just a
+    different map."""
+    source = _map_state()
+    foreign = _map_state(1, 1)
+    destination = _map_state(*DESTINATION.map_key)
+    assert FV.dig_teleport_done(_dig_verify_ctx(source, foreign)) is False
+    # Teleport (move id 100) reads lastHealLocation: the Dig destination proves nothing there
+    split = _map_state(heal=(5, 4))
+    assert FV.dig_teleport_done(_dig_verify_ctx(split, destination, 100)) is False
+    assert FV.dig_teleport_done(_dig_verify_ctx(split, _map_state(5, 4), 100)) is True
+    blind = _map_state(escape=None, heal=None)
+    assert FV.dig_teleport_done(_dig_verify_ctx(blind, destination)) is False
 
 
 def test_verifier_requires_placement_conformance():

@@ -20,6 +20,7 @@ from pokegent.actions.field import builder as B
 from pokegent.actions.field import cut_door, fishing, fly, thin_ice
 from pokegent.actions.field import evidence as E
 from pokegent.actions.field.boulder_options import PC_BOULDER
+from pokegent.actions.field.macros import _dig_teleport_destination
 from pokegent.actions.items import EffectClass, ItemCatalog
 from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info
 from pokegent.games.gen3.firered.maps.map_schema import MapState
@@ -321,19 +322,23 @@ def fly_map_ready(ctx: VerifyContext) -> bool:
 
 
 def dig_teleport_done(ctx: VerifyContext) -> bool:
-    """Dig/Teleport landed: the map key changed AND the destination placement is coherent.
+    """Dig/Teleport landed: the map key changed TO the save block's destination AND the
+    destination placement is coherent.
 
     A mid-fade snapshot can already carry the destination key while the avatar placement is
     still unreadable; that frame must not satisfy the postcondition, or the checkpoint that
     captures it is refused and the agent replans Dig from the pre-dig state (#864).
+    Teleport lands on SaveBlock1.lastHealLocation and Dig on SaveBlock1.escapeWarp
+    (src/party_menu.c Task_UseDigOrTeleport); a map change to any other key is not an arrival,
+    and a snapshot without the destination (older profile) confirms nothing.
     """
     before, after = ctx.before.map, ctx.after.map
     if not (before and after):
         return False
-    if (before.identity.group, before.identity.number) == (
-        after.identity.group,
-        after.identity.number,
-    ):
+    expected = _dig_teleport_destination(before, ctx.args.get("move_id"))
+    if expected is None:
+        return False
+    if (after.identity.group, after.identity.number) != tuple(expected):
         return False
     player = after.player
     return bool(

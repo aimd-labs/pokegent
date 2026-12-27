@@ -216,6 +216,25 @@ def _map_key(state: MapState) -> tuple[int, int]:
     return (state.identity.group, state.identity.number)
 
 
+#: Move ids of the two field moves that hand the avatar to a saved SaveBlock1 warp
+#: (src/party_menu.c Task_UseDigOrTeleport: Dig -> escapeWarp, Teleport -> lastHealLocation).
+DIG_MOVE_ID = 91
+TELEPORT_MOVE_ID = 100
+
+
+def _dig_teleport_destination(before, move_id) -> tuple[int, int] | None:
+    """(mapGroup, mapNum) the ROM's Dig/Teleport will land on, from ``before``'s save block.
+
+    None when the move id is neither or the snapshot does not carry the warp (older profile):
+    the arrival is then uncorroborated and must not be accepted (#864 QA).
+    """
+    if move_id == DIG_MOVE_ID:
+        return getattr(before, "escape_destination", None)
+    if move_id == TELEPORT_MOVE_ID:
+        return getattr(before, "heal_destination", None)
+    return None
+
+
 def _map_changed(before, current) -> bool:
     before_keys = E._snapshot_map_keys(before)
     current_keys = E._snapshot_map_keys(current.snapshot)
@@ -3390,9 +3409,9 @@ class FieldMacros:
             readback_retries=2,
             confirm_retries=2,
         )
-        yield from self._complete_dig_teleport(obs, before)
+        yield from self._complete_dig_teleport(obs, before, move_id)
 
-    def _complete_dig_teleport(self, obs, before):
+    def _complete_dig_teleport(self, obs, before, move_id):
         """Own the Dig/Teleport hand-off up to a source-verified arrival on the new map.
 
         The confirming A hands the screen to the exit-area YES/NO prompt
@@ -3426,21 +3445,28 @@ class FieldMacros:
             if menu.cursor_pos != menu.min_cursor_pos:
                 raise RuntimeError("Dig/Teleport confirmation cursor is not verified on YES")
             obs = yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
-        yield from self._await_dig_warp_arrival(obs, before)
+        expected = _dig_teleport_destination(before, move_id)
+        yield from self._await_dig_warp_arrival(obs, before, expected)
 
     @staticmethod
-    def _dig_warp_arrival_placed(snapshot, before) -> bool:
-        """The destination map is readable and the avatar placement is coherent.
+    def _dig_warp_arrival_placed(snapshot, before, expected=None) -> bool:
+        """The destination map is readable, is the one the save block names, and the veil of
+        the fade is gone: the avatar placement is coherent.
 
         Coherent means the checkpoint-conformance check the reader already computes:
         SaveBlock position equals the player object-event coordinates minus 7
         (``position_consistent``).  A populated-but-inconsistent placement (the live #864
         report) must keep waiting: accepting it would let a resume checkpoint capture a
-        mid-fade frame and re-enter the loop.
+        mid-fade frame and re-enter the loop.  The map key must equal ``expected`` (the
+        Teleport ``lastHealLocation`` / Dig ``escapeWarp`` destination from the source
+        snapshot) so a foreign map transition during the fade cannot pass as the arrival;
+        without ``expected`` the arrival is uncorroborated and not accepted (#864 QA).
         """
         m = snapshot.map
         return bool(
-            m is not None
+            expected is not None
+            and m is not None
+            and _map_key(m) == tuple(expected)
             and _map_key(m) != _map_key(before)
             and m.player is not None
             and isinstance(m.player.avatar_x, int)
@@ -3448,7 +3474,7 @@ class FieldMacros:
             and m.player.position_consistent is True
         )
 
-    def _await_dig_warp_arrival(self, obs, before):
+    def _await_dig_warp_arrival(self, obs, before, expected=None):
         """Bounded no-input wait for the warp landing; never presses during the fade.
 
         Advances in ``UNKNOWN_WAIT_FRAMES`` chunks inside the escape-rope chunk budget so
@@ -3459,7 +3485,7 @@ class FieldMacros:
         remaining = 8 * 300
         unknown_waits = 0
         while remaining:
-            if self._dig_warp_arrival_placed(obs.snapshot, before):
+            if self._dig_warp_arrival_placed(obs.snapshot, before, expected):
                 return
             if obs.scene.scene_id == UNKNOWN:
                 unknown_waits += 1

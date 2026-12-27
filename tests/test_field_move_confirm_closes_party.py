@@ -160,10 +160,19 @@ def _member(slot, moves):
     )
 
 
-def _map_state(group=0, number=0):
+_UNSET = object()
+
+
+def _map_state(group=0, number=0, *, heal=_UNSET, escape=_UNSET):
+    """A live map snapshot.  By default the save block's warp destinations (Teleport
+    lastHealLocation, Dig escapeWarp) point at DESTINATION, the map Dig lands on."""
     state = _state(())
     return state.model_copy(
-        update={"identity": state.identity.model_copy(update={"group": group, "number": number})}
+        update={
+            "identity": state.identity.model_copy(update={"group": group, "number": number}),
+            "heal_destination": DESTINATION.map_key if heal is _UNSET else heal,
+            "escape_destination": DESTINATION.map_key if escape is _UNSET else escape,
+        }
     )
 
 
@@ -447,7 +456,7 @@ def test_use_dig_teleport_answers_the_exit_yes_no_before_waits_out_the_fade():
     assert script.index == len(script.views) - 1
 
 
-def _dig_verify_ctx(before_map, after_map):
+def _dig_verify_ctx(before_map, after_map, move_id=DIG_MOVE):
     return VerifyContext(
         before=_snap(ui=_ui(), moves=(), state=before_map),
         after=_snap(ui=_ui(), moves=(), state=after_map),
@@ -455,7 +464,7 @@ def _dig_verify_ctx(before_map, after_map):
         option=SimpleNamespace(id="field.use_dig_teleport", facts={}, executor_args={},
                                action_contract=None),
         frame=SimpleNamespace(),
-        args={},
+        args={"move_id": move_id},
     )
 
 
