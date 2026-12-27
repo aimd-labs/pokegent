@@ -113,6 +113,26 @@ class _RangeReadPort:
         return int.from_bytes(self.read_range(addr, 4), "little")
 
 
+_TRANSIENT_READ_GUARDS = frozenset({"mon_bad_checksum"})
+
+
+def _transient_guard(read: object, exc: ValueError) -> bool:
+    """True when a read is uncomparable only because the game is rewriting a party mon.
+
+    In battle the game edits mon data in place (EXP, level, HP, PP) and recomputes the checksum
+    in the same update; an atomic read in between sees the old checksum with the new fields and
+    the reader flags ``mon_bad_checksum`` (live-1117: every ``decode: invalid core evidence``
+    stale reject in the Lorelei fight was this). There are no facts to compare for that frame, so
+    the decision guard keeps waiting and compares the next valid read to the same baseline;
+    ``Executor._revalidate`` still checks scene, fingerprint and option before any input.
+    """
+    if str(exc) != "invalid core evidence":
+        return False
+    health = getattr(getattr(read, "snapshot", None), "health", None)
+    codes = {str(getattr(err, "code", err)) for err in (getattr(health, "read_errors", None) or ())}
+    return bool(codes) and codes <= _TRANSIENT_READ_GUARDS
+
+
 def _decode_failure_detail(read: object, exc: ValueError) -> str:
     """The stale-reject reason for a snapshot that cannot be compared at all.
 
@@ -232,6 +252,8 @@ class CompositeSnapshotSource:
             try:
                 now = decision_facts(decoder.last, allow_invalid_core=allow_invalid_core)
             except ValueError as exc:
+                if _transient_guard(decoder.last, exc):
+                    return True
                 unchanged.idle_change = (_decode_failure_detail(decoder.last, exc),)
                 raise
             matches = now == expected
