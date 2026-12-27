@@ -20,11 +20,15 @@ def _bag(qty):
             NS(pocket="poke_balls", items=(NS(item_id=BALL, quantity=qty),)))
 
 
-def _obs(party, qty, scene, *, phase="", action=(0,), pocket=0, op=None, comm=(), used=0):
+def _obs(party, qty, scene, *, phase="", action=(0,), pocket=0, op=None, comm=(), used=0,
+         bag_open=None):
     ui_battle = NS(action_cursor=action, input_battlers=(0,), controllers=())
     block = S.BattleBlock(valid=True, active=True, input_battlers=(0,),
                           last_used_item=used, script_op=op, comm=comm)
-    menu = NS(bag=NS(pocket=pocket, active_hint=False),
+    bag_menu = {"pocket": pocket, "active_hint": False}
+    if bag_open is not None:
+        bag_menu["bag_open"] = bag_open
+    menu = NS(bag=NS(**bag_menu),
               list_menu=NS(scroll_offset=0, cursor_row=0, window_in_use=False),
               menu=NS(window_in_use=True, consistent=True, cursor_pos=0, max_cursor_pos=1),
               party=NS(slot_id=None, active_hint=False), yes_no=None, multichoice=None,
