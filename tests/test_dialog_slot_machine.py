@@ -6,6 +6,8 @@ src/slot_machine.c). Synthetic RAM only: no ROM, no save.
 
 import pytest
 from test_field_start_menu_entry import _snap
+from test_field_targets_hidden_flags import _state
+from test_yes_no_window_scene_claim import _yes_no_ui
 
 from pokegent.actions.menu.dialog import evidence as D
 from pokegent.actions.menu.dialog.builder import DialogBuilder
@@ -72,3 +74,16 @@ def test_the_quit_question_says_what_the_marked_row_answers():
 
 def test_the_screen_is_named_while_it_is_set_up():
     assert set(_options(_slot_ui(callback=0x0813F898))) == {None}
+
+
+def test_a_question_in_the_game_corner_is_a_question_like_any_other():
+    def answers(group, number):
+        state = _state(())
+        identity = state.identity.model_copy(update={"group": group, "number": number})
+        snap = _snap(ui=_yes_no_ui(task_active=True)).model_copy(
+            update={"map": state.model_copy(update={"identity": identity})})
+        scene = SceneResult(scene_id=D.YES_NO, confidence=1, detector="synthetic")
+        draft = DialogBuilder().build(BuildContext(snapshot=snap, scene=scene, goal_id=None))
+        return [(option.id, option.description) for option in draft.options]
+
+    assert answers(10, 14) == answers(10, 13)

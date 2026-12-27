@@ -391,25 +391,6 @@ class DialogBuilder:
             no_effect = ("Returns to the replacement question; not offered during recovery."
                          if stopping else "Declines replacement and asks whether to stop learning.")
             yes_facts = {"prompt_kind": "party_learning", "effect_known": True}
-        if (
-            mechanism == "script"
-            and snapshot.map is not None
-            and snapshot.map.identity.group == 10
-            and snapshot.map.identity.number == 14
-        ):
-            # Celadon Game Corner: a scripted yes/no that no other mechanism explains is a slot
-            # machine offer (live-1047: the sign text was unreadable, the child answered YES, and
-            # the unmodeled slot screen killed the run). Name the consequence so the decider can
-            # decline instead of gambling Coins.
-            yes_effect = (
-                "Starts the slot machine: bets Coins and plays the minigame (side content)."
-            )
-            no_effect = "Declines the slot machine offer; the story objective stays on track."
-            yes_facts = {
-                **yes_facts,
-                "prompt_kind": "game_corner_slot",
-                "effect_known": True,
-            }
         # Every yes/no adapter option participates in the common affirmative-first
         # ordering contract, including prompts that are not START-menu prompts.
         yes_facts = {**yes_facts, "affirmative": True}
