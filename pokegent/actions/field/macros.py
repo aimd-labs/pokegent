@@ -3102,18 +3102,18 @@ class FieldMacros:
             failure_reason="teach_tm did not return to field with the learned move in party RAM",
         )
 
-    def use_fly(self, ctx):
-        obs = yield from self._select_start(ctx, START_POKEMON)
-        party_slot = int(ctx.args["party_slot"])
-        obs = yield from self._select_party_slot(ctx, obs, party_slot)
+    def _await_party_actions(self, obs, party_slot: int, stable_key: str):
+        """The action menu of a chosen party member, once the game has built it.
 
-        # The A press first switches the party task to Task_TryCreateSelectionWindow; only the
-        # next task turn populates PartyMenuInternal.actions/numActions.  The old sMenu data is
-        # still readable in between, so the action list is the authoritative construction gate.
-        # A confirmation sent during the task handoff can be acknowledged by gMain yet ignored
-        # by the party handler.  Retry only while RAM proves the same slot and choose-mon handler
-        # still own the screen; no other party action can be triggered by these bounded retries.
-        def action_menu_ready(snapshot):
+        The A press first switches the party task to Task_TryCreateSelectionWindow; only the next
+        task turn populates PartyMenuInternal.actions/numActions.  The old sMenu data is still
+        readable in between, so the action list is the authoritative construction gate.  A press
+        sent during the task handoff can be acknowledged by gMain yet ignored by the party
+        handler: it is repeated only while RAM proves the same slot and the choose-mon handler
+        still own the screen, so no other party action can be triggered.
+        """
+
+        def ready(snapshot) -> bool:
             ui = snapshot.ui
             return bool(
                 ui is not None
@@ -3125,7 +3125,7 @@ class FieldMacros:
                 )
             )
 
-        def confirmation_retryable(snapshot):
+        def retryable(snapshot) -> bool:
             ui = snapshot.ui
             return bool(
                 ui is not None
@@ -3136,18 +3136,28 @@ class FieldMacros:
                 and any(task.func.name == "Task_HandleChooseMonInput" for task in ui.tasks.active)
             )
 
+        ui = obs.snapshot.ui
+        if ui is None or not ui.valid or ui.menu.party is None:
+            # The party screen itself is gone: never press into a menu nobody can prove.
+            from pokegent.actions._exec.menu_executor import CursorExecutionError, CursorFailure
+
+            raise CursorExecutionError(
+                CursorFailure(
+                    code="model_unreadable",
+                    reason="party action menu could not be decoded",
+                    stable_key=stable_key,
+                )
+            )
         for _ in range(3):
-            if action_menu_ready(obs.snapshot):
+            if ready(obs.snapshot):
                 break
             obs = yield WaitUntil(
-                lambda current: (
-                    action_menu_ready(current.snapshot) or confirmation_retryable(current.snapshot)
-                ),
+                lambda current: ready(current.snapshot) or retryable(current.snapshot),
                 max_frames=90,
             )
-            if action_menu_ready(obs.snapshot):
+            if ready(obs.snapshot):
                 break
-            if not confirmation_retryable(obs.snapshot):
+            if not retryable(obs.snapshot):
                 raise RuntimeError("party action menu did not reach a retryable input state")
             obs = yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
         else:
@@ -3155,7 +3165,15 @@ class FieldMacros:
         menu = self._s_menu(obs.snapshot)
         if menu.max_cursor_pos < menu.min_cursor_pos:
             raise RuntimeError("party action menu is unreadable")
+        return obs, menu
 
+    def use_fly(self, ctx):
+        obs = yield from self._select_start(ctx, START_POKEMON)
+        party_slot = int(ctx.args["party_slot"])
+        obs = yield from self._select_party_slot(ctx, obs, party_slot)
+        obs, menu = yield from self._await_party_actions(
+            obs, party_slot, f"party_action:field_move:{fly.FLY_MOVE_ID}"
+        )
         obs = yield from select_menu_entry(
             obs,
             f"party_action:field_move:{fly.FLY_MOVE_ID}",
@@ -3359,10 +3377,9 @@ class FieldMacros:
         party_slot = int(ctx.args["party_slot"])
         move_id = int(ctx.args["move_id"])
         obs = yield from self._select_party_slot(ctx, obs, party_slot)
-        menu = self._s_menu(obs.snapshot)
-        if menu.max_cursor_pos < menu.min_cursor_pos:
-            raise RuntimeError("party action menu is unreadable")
-
+        obs, menu = yield from self._await_party_actions(
+            obs, party_slot, f"party_action:field_move:{move_id}"
+        )
         obs = yield from select_menu_entry(
             obs,
             f"party_action:field_move:{move_id}",
@@ -3499,81 +3516,9 @@ class FieldMacros:
         party_slot = int(ctx.args["party_slot"])
         move_id = int(ctx.args["move_id"])
         obs = yield from self._select_party_slot(ctx, obs, party_slot)
-
-        # The A press first switches the party task to Task_TryCreateSelectionWindow; only the
-        # next task turn populates PartyMenuInternal.actions/numActions.  The old sMenu data is
-        # still readable in between, so the action list is the authoritative construction gate.
-        # A confirmation sent during the task handoff can be acknowledged by gMain yet ignored
-        # by the party handler.  Retry only while RAM proves the same slot and choose-mon handler
-        # still own the screen; no other party action can be triggered by these bounded retries.
-        # (Same gate as use_fly; without it a one-frame transitional action menu makes
-        # select_menu_entry fail model_unreadable before any input.)
-        def action_menu_ready(snapshot):
-            ui = snapshot.ui
-            return bool(
-                ui is not None
-                and ui.valid
-                and ui.menu.party is not None
-                and ui.menu.party.action_ids
-                and any(
-                    task.func.name == "Task_HandleSelectionMenuInput"
-                    for task in ui.tasks.active
-                )
-            )
-
-        def confirmation_retryable(snapshot):
-            ui = snapshot.ui
-            return bool(
-                ui is not None
-                and ui.valid
-                and ui.menu.party is not None
-                and ui.menu.party.slot_id == party_slot
-                and ui.field.fade_active is False
-                and any(task.func.name == "Task_HandleChooseMonInput" for task in ui.tasks.active)
-            )
-
-        # A menu that is entirely gone (no party model behind the window) is the pre-existing
-        # model_unreadable contract: never confirm into a menu the agent cannot prove.  Fail
-        # immediately, before any wait or retry A, so the surface behaviour is unchanged.
-        if (
-            obs.snapshot.ui is None
-            or not obs.snapshot.ui.valid
-            or obs.snapshot.ui.menu.party is None
-        ):
-            from pokegent.actions._exec.menu_executor import (
-                CursorExecutionError,
-                CursorFailure,
-            )
-
-            raise CursorExecutionError(
-                CursorFailure(
-                    code="model_unreadable",
-                    reason="party action menu could not be decoded",
-                    stable_key=f"party_action:field_move:{move_id}",
-                )
-            )
-
-        for _ in range(3):
-            if action_menu_ready(obs.snapshot):
-                break
-            obs = yield WaitUntil(
-                lambda current: (
-                    action_menu_ready(current.snapshot)
-                    or confirmation_retryable(current.snapshot)
-                ),
-                max_frames=90,
-            )
-            if action_menu_ready(obs.snapshot):
-                break
-            if not confirmation_retryable(obs.snapshot):
-                raise RuntimeError("party action menu did not reach a retryable input state")
-            obs = yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
-        else:
-            raise RuntimeError("party action menu was not built after bounded confirmation retries")
-        menu = self._s_menu(obs.snapshot)
-        if menu.max_cursor_pos < menu.min_cursor_pos:
-            raise RuntimeError("party action menu is unreadable")
-
+        obs, menu = yield from self._await_party_actions(
+            obs, party_slot, f"party_action:field_move:{move_id}"
+        )
         yield from select_menu_entry(
             obs,
             f"party_action:field_move:{move_id}",
