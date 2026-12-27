@@ -13,6 +13,7 @@ from pokegent.actions.menu.dialog import builder as B
 from pokegent.actions.menu.dialog import evidence as E
 from pokegent.actions.menu.dialog.macros import list_position
 from pokegent.actions.menu.dialog.text import TextSidecar
+from pokegent.games.gen3.firered.reader.ui_schemas import UiEvidence
 
 
 def _text_settled_for(sidecar: TextSidecar | None):
@@ -65,6 +66,19 @@ def _fallback_progressed_for(sidecar: TextSidecar | None):
     return check
 
 
+def _script_went_on(before: UiEvidence | None, after: UiEvidence) -> bool:
+    """The box on screen is the next one. A field script stands still at a box until it is
+    answered, so a later command means that the answered box is gone: the second page of the
+    Seagallop menu, a yes/no that follows a choice."""
+    if before is None or not before.valid:
+        return False
+    was, now = before.script, after.script
+    return bool(
+        was.running and now.running and was.script_ptr is not None and now.script_ptr is not None
+        and was.script_ptr != now.script_ptr
+    )
+
+
 def _prompt_closed(v: VerifyContext) -> bool:
     ui = v.after.ui
     if ui is None or not ui.valid:
@@ -76,9 +90,10 @@ def _prompt_closed(v: VerifyContext) -> bool:
         return bool(ui.tasks.valid and not any(
             task.func.name == learning_task for task in ui.tasks.active
         ))
-    if (E.yes_no_open(ui) or E.pc_storage_yes_no_open(ui)
-            or E.party_exit_yes_no_open(ui) or E.multichoice_open(ui)):
+    if E.pc_storage_yes_no_open(ui) or E.party_exit_yes_no_open(ui):
         return False
+    if E.yes_no_open(ui) or E.multichoice_open(ui):
+        return _script_went_on(v.before.ui, ui)
     expected = v.option.facts.get("return_phase") if v.option is not None else None
     if expected:
         if v.scene.scene_id == "field.free":
