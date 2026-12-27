@@ -184,3 +184,23 @@ def test_item_transfer_list_never_reads_idle_close_only() -> None:
     snap.ui.menu.party.item_id = 182
     scene = StartPartyDetector().detect(snap)
     assert scene is not None and scene.busy and scene.evidence["phase"] == "load_party"
+
+def test_party_list_with_cancel_after_a_or_b_press_is_close_only() -> None:
+    # #1006: a field move picked from the action menu leaves the list with only
+    # Task_CancelAfterAorBPress; it must be close-only (B), never a permanent busy load.
+    scene = StartPartyDetector().detect(_party_snapshot("Task_CancelAfterAorBPress"))
+    assert scene is not None and scene.scene_id == R.PARTY_LIST
+    assert not scene.busy
+    assert scene.evidence["phase"] == "close_only"
+
+
+def test_party_list_with_cancel_after_a_or_b_press_offers_cancel_only() -> None:
+    frame = _frame(_party_snapshot("Task_CancelAfterAorBPress"))
+    assert {opt.id for opt in frame.options} == {"party:cancel"}
+
+
+def test_cancel_after_a_or_b_press_beside_an_unknown_task_stays_busy() -> None:
+    scene = StartPartyDetector().detect(
+        _party_snapshot("Task_CancelAfterAorBPress", "Task_SomeOtherOwner")
+    )
+    assert scene is not None and scene.busy is True
