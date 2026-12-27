@@ -153,3 +153,52 @@ def test_reach_plan_uses_the_resolved_navigation_target():
         navigation_target=_objective(2, Y).target,
     )
     assert len(_offered([_unsupported_tile(2, Y)], resolved)) == 1
+
+
+def _item_ball(x, y, local_id=4):
+    return MapObject(
+        local_id=local_id, graphics_id=0, role="item_ball", x=x, y=y, elevation=3,
+        movement_type=0, movement_type_name="none", range_x=0, range_y=0, trainer_type=0,
+        trainer_range=0, script_ptr=None, hidden_flag_id=0, hidden_flag_set=False,
+        source="template", live=None, blocks_tile=False,
+    )  # fmt: skip
+
+
+def _unsupported_item(local_id):
+    return Option(
+        id=f"item:{local_id}", label="Pick up the item", description="invented",
+        legality=Legality.UNSUPPORTED,
+        facts={"target": {"kind": "item", "map": [1, 1], "local_id": local_id},
+               "reason": "needs_field_move"},
+    )  # fmt: skip
+
+
+def _with_item(x, y, local_id=4):
+    state = _state()
+    return state.model_copy(update={"objects": state.objects + (_item_ball(x, y, local_id),)})
+
+
+def test_item_ball_behind_boulders_gets_a_reach_plan():
+    """Live VictoryRoad_1F item:4 TM02: item:4 stayed needs_field_move with no plan (#1004)."""
+    state = _with_item(2, Y)
+    snapshot = SimpleNamespace(usable=True, player=None, party=(), map=state, bag=())
+    out = boulder_options(
+        BoulderPlans(), snapshot=snapshot, state=state, options=[_unsupported_item(4)],
+        objective=None, graph=None,
+    )  # fmt: skip
+    reach = [o for o in out if o.id.endswith(":reach:2:5")]
+    assert len(reach) == 1
+    # The synthetic snapshot carries no party, so the capability is unknown; the plan itself is
+    # the point: five pushes reach the item ball's tile.
+    assert reach[0].facts["pushes"] == 5
+    assert reach[0].facts["target"]["kind"] == "boulder_plan"
+
+
+def test_item_ball_already_reachable_gets_no_plan():
+    state = _with_item(11, Y)
+    snapshot = SimpleNamespace(usable=True, player=None, party=(), map=state, bag=())
+    out = boulder_options(
+        BoulderPlans(), snapshot=snapshot, state=state, options=[_unsupported_item(4)],
+        objective=None, graph=None,
+    )  # fmt: skip
+    assert [o for o in out if ":reach:" in o.id] == []
