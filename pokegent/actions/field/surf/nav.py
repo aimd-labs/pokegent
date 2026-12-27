@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING
 
 from pokegent.games.gen3.firered.maps import map_constants as K
 from pokegent.games.gen3.firered.maps.map_motion import traverse_forced
-from pokegent.games.gen3.firered.maps.map_schema import Facing
+from pokegent.games.gen3.firered.maps.map_schema import Facing, elevation_mismatch
 from pokegent.games.gen3.firered.maps.map_surf import LAND_ELEVATION, start_surf
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -63,7 +63,7 @@ def surf_step(nav: Navigator, node: Node, d: Facing) -> tuple[Node, Move] | None
         return None  # a waterfall is a wall without the Waterfall field move
     warp = nav.warp_at(nx, ny, e)
     if info.surfable:
-        if map_elev not in (0, 15) and map_elev != e:
+        if elevation_mismatch(e, map_elev):
             return None
         if nav.blocker_category(nx, ny, e) is not None:
             return None
