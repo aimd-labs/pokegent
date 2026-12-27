@@ -1355,6 +1355,36 @@ class FieldMacros:
         return ui
 
     @classmethod
+    def _decode_replacement_prompt(cls, snapshot):
+        """The YES/NO window of the TM/HM replacement prompt, or ``None`` when it is not up."""
+        # The prompt's opening text box is admitted before any menu window exists, so read the
+        # answer state through a menu that may still be unallocated (#693).
+        menu = cls._ui(snapshot).menu
+        yes_no = menu.yes_no if menu is not None else None
+        choice = menu.menu if menu is not None else None
+        if (
+            yes_no is None
+            or not yes_no.window_in_use
+            or choice is None
+            or not choice.window_in_use
+            or not choice.consistent
+            or choice.max_cursor_pos != 1
+        ):
+            return None
+        from pokegent.actions._exec.contracts import MenuEntry, MenuModel
+
+        entries = (
+            MenuEntry(stable_key="yes", label="YES"),
+            MenuEntry(stable_key="no", label="NO"),
+        )
+        return MenuModel(
+            surface="party.tm_replace",
+            entries=entries,
+            selected_key=entries[choice.cursor_pos].stable_key,
+            cancel=True,
+        )
+
+    @classmethod
     def _start_menu(cls, snapshot):
         menu = cls._ui(snapshot).menu.start_menu
         if menu is None or menu.task_active is False:
@@ -2177,14 +2207,7 @@ class FieldMacros:
         if sum(1 for move in mon.moves if move.move_id) >= 4:
             for _ in range(20):
                 obs = yield WaitUntil(_teach_prompt_observation, max_frames=240)
-                # The prompt's opening text box is admitted before any menu window exists, so
-                # read the answer state through a menu that may still be unallocated (issue #693).
-                menu = obs.snapshot.ui.menu
-                yes_no = menu.yes_no if menu is not None else None
-                choice = menu.menu if menu is not None else None
-                if (yes_no is not None and yes_no.task_active is True) or (
-                    choice is not None and choice.window_in_use and choice.max_cursor_pos == 1
-                ):
+                if self._decode_replacement_prompt(obs.snapshot) is not None:
                     break
                 obs = yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
             else:
@@ -2192,7 +2215,16 @@ class FieldMacros:
             # The yes/no window is allocated before its party-menu input task starts reading keys.
             # Let the party-menu callback finish installing its handler before confirming.
             obs = yield Advance(frames=30)
-            obs = yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
+            prompt = self._decode_replacement_prompt(obs.snapshot)
+            if prompt is None or prompt.selected_key != "yes":
+                raise RuntimeError(
+                    "HM replacement prompt changed or YES is not selected; A not pressed"
+                )
+            obs = yield from confirm_learning(
+                obs,
+                self._decode_replacement_prompt,
+                tap=lambda button: Tap(button, hold_frames=MENU_HOLD, wait_frames=MENU_WAIT),
+            )
             # The first A dismisses the YES/NO window; FireRed then prints one more message before
             # it opens the move summary.  Acknowledge that message from its live printer state.
             for _ in range(4):
@@ -2936,46 +2968,16 @@ class FieldMacros:
             return move_changed(current) and quantity_changed
 
         if sum(1 for move in mon.moves if move.move_id) >= 4:
-
-            def decode_replacement_prompt(snapshot):
-                ui = self._ui(snapshot)
-                # The prompt's opening text box is admitted before any menu window exists, so
-                # read the answer state through a menu that may still be unallocated (#693).
-                menu = ui.menu
-                yes_no = menu.yes_no if menu is not None else None
-                choice = menu.menu if menu is not None else None
-                if (
-                    yes_no is None
-                    or not yes_no.window_in_use
-                    or choice is None
-                    or not choice.window_in_use
-                    or not choice.consistent
-                    or choice.max_cursor_pos != 1
-                ):
-                    return None
-                from pokegent.actions._exec.contracts import MenuEntry, MenuModel
-
-                entries = (
-                    MenuEntry(stable_key="yes", label="YES"),
-                    MenuEntry(stable_key="no", label="NO"),
-                )
-                return MenuModel(
-                    surface="party.tm_replace",
-                    entries=entries,
-                    selected_key=entries[choice.cursor_pos].stable_key,
-                    cancel=True,
-                )
-
             for _ in range(20):
                 obs = yield WaitUntil(_teach_prompt_observation, max_frames=240)
-                if decode_replacement_prompt(obs.snapshot) is not None:
+                if self._decode_replacement_prompt(obs.snapshot) is not None:
                     break
                 obs = yield Tap("a", hold_frames=MENU_HOLD, wait_frames=MENU_WAIT)
             else:
                 raise RuntimeError("TM replacement prompt is not input-ready")
             obs = yield from confirm_learning(
                 obs,
-                decode_replacement_prompt,
+                self._decode_replacement_prompt,
                 tap=lambda button: Tap(button, hold_frames=MENU_HOLD, wait_frames=MENU_WAIT),
             )
             for _ in range(4):
