@@ -20,6 +20,7 @@ from pokegent.games.gen3.firered.maps.boulder_scan import (
     script_table,
 )
 from pokegent.games.gen3.firered.maps.map_motion import _walk_into_signpost
+from pokegent.games.gen3.firered.maps.map_schema import elevation_mismatch
 from pokegent.games.gen3.firered.maps.map_surf import start_surf_at
 from pokegent.games.gen3.firered.maps.obstacles import (
     FieldObstacle,
@@ -1472,12 +1473,7 @@ class NavigationGraph:
         )
         if info.surfable and not source_info.surfable and not surf_mount:
             return None
-        if (
-            not surf_mount
-            and not dismount
-            and node.elevation not in (0, 15)
-            and elevation not in (0, 15, node.elevation)
-        ):
+        if not surf_mount and not dismount and elevation_mismatch(node.elevation, elevation):
             return None
         requirements: list = []
         kind = "walk"

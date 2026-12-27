@@ -40,6 +40,25 @@ from pokegent.games.gen3.firered.maps.map_behaviors import TileKind, WarpTrigger
 MAP_SCHEMA_VERSION = "1.0"
 
 Facing = Literal["N", "S", "W", "E"]
+
+
+def elevation_mismatch(mover: int, destination: int) -> bool:
+    """``IsElevationMismatchAt`` (pret/pokefirered src/event_object_movement.c).
+
+    The mover's elevation 0 never mismatches; the destination's elevations 0 and 15 are
+    wildcards; otherwise the destination must equal the mover's elevation.  Only the
+    destination carries the 15 wildcard: a mover at 15 stepping onto 3 mismatches.
+
+    No FRLG map has an elevation-15 tile or object (all 425 maps in the ROM: tile and object
+    elevations are 0..5), so a mover at 15 does not arise from the data; the rule is written
+    symmetrically with the ROM anyway, one place for the walker, the surf swimmer, the motion
+    predicate and the static graph.
+    """
+    if mover == 0:
+        return False
+    if destination in (0, 15):
+        return False
+    return destination != mover
 Knowledge = Literal["observed", "technical"]
 Region = Literal["map", "connection", "border"]
 ObjectRole = Literal[

@@ -26,7 +26,12 @@ from typing import Literal
 
 from pokegent.games.gen3.firered.maps import map_constants as K
 from pokegent.games.gen3.firered.maps.map_behaviors import behavior_info, blocks_side
-from pokegent.games.gen3.firered.maps.map_schema import Facing, LiveObject, MapState
+from pokegent.games.gen3.firered.maps.map_schema import (
+    Facing,
+    LiveObject,
+    MapState,
+    elevation_mismatch,
+)
 from pokegent.games.gen3.firered.maps.obstacles import ROLES
 
 Outcome = Literal[
@@ -214,10 +219,7 @@ def _collision(
         cx, cy = camera_xy or (sx, sy)
         if state.border_id(cx + vx, cy + vy) == -1:  # CanCameraMoveInDirection
             return "outside", None
-    map_elevation = state.elevation(x, y)
-    # IsElevationMismatchAt (src/event_object_movement.c:8346-8351): a mover at elevation 0
-    # has no elevation mismatch (0 and 15 are the "no elevation"/wildcard levels).
-    if elevation not in (0, 15) and map_elevation not in (0, 15) and map_elevation != elevation:
+    if elevation_mismatch(elevation, state.elevation(x, y)):
         return "elevation", None
     blocker = _object_at(state, x, y, elevation, skip)
     if blocker is not None:

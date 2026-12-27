@@ -32,7 +32,13 @@ from pokegent.actions.field.surf import nav as surf_nav
 from pokegent.games.gen3.firered.maps import map_constants as K
 from pokegent.games.gen3.firered.maps.map_behaviors import BehaviorInfo, behavior_info, blocks_side
 from pokegent.games.gen3.firered.maps.map_motion import _walk_into_signpost, traverse_forced
-from pokegent.games.gen3.firered.maps.map_schema import Facing, MapObject, MapState, WarpInfo
+from pokegent.games.gen3.firered.maps.map_schema import (
+    Facing,
+    MapObject,
+    MapState,
+    WarpInfo,
+    elevation_mismatch,
+)
 from pokegent.games.gen3.firered.maps.map_surf import LAND_ELEVATION
 from pokegent.games.gen3.firered.maps.obstacles import KINDS, ROLES
 
@@ -393,12 +399,7 @@ class Navigator:
         if d in here.info.blocked_sides or OPPOSITE[d] in info.blocked_sides:
             return None
         map_elev = there.elevation
-        # IsElevationMismatchAt (src/event_object_movement.c:8346-8351) returns FALSE when
-        # the mover's currentElevation is 0, and 15 is the wildcard/elevator level: neither
-        # has an elevation mismatch. Elevation-0 tiles (rock stairs, cave floors, bridges)
-        # are the game's conduit between elevation regions, so a mover standing on one may
-        # step onto any elevation.
-        if e not in (0, 15) and map_elev not in (0, 15) and map_elev != e:
+        if elevation_mismatch(e, map_elev):
             return None
         if there.blocked and self.blocker_category(nx, ny, e) is not None:
             return None
