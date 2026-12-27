@@ -47,6 +47,10 @@ def decision_facts(read: CompositeRead | None, *, allow_invalid_core: bool = Fal
         raise ValueError("missing field map")
     # Elsewhere the box pointer names freed memory: it keeps changing and shows nothing.
     in_boxes = main.callback2 is not None and main.callback2.name == PC_STORAGE_CALLBACK
+    # Every menu the overworld opens locks the controls. While they are free, a window is
+    # decoration: the place-name banner takes and frees the slot an old menu still names.
+    walking = bool(main.callback2 and main.callback2.name == "CB2_Overworld"
+                   and ui.script.controls_locked is False)
     facts: dict[str, object] = {
         "screen": {
             "callback": main.callback2.ptr if main.callback2 else None,
@@ -63,9 +67,10 @@ def decision_facts(read: CompositeRead | None, *, allow_invalid_core: bool = Fal
             "printer": ui.text_printer,
         },
         "menu": {
-            "generic": _pick(menu.menu, "window_id", "window_in_use", "cursor_pos",
-                             "max_cursor_pos"),
-            "yes_no": _pick(menu.yes_no, "window_in_use", "task_active", "input_ready"),
+            "generic": _pick(None if walking else menu.menu, "window_id", "window_in_use",
+                             "cursor_pos", "max_cursor_pos"),
+            "yes_no": _pick(None if walking else menu.yes_no, "window_in_use", "task_active",
+                            "input_ready"),
             "multichoice": _pick(menu.multichoice, "multichoice_id"),
             "list": _pick(menu.list_menu, "total_items", "scroll_offset", "cursor_row"),
             "start": _pick(menu.start_menu, "task_active", "cursor_pos", "num_items"),
@@ -73,7 +78,7 @@ def decision_facts(read: CompositeRead | None, *, allow_invalid_core: bool = Fal
                            "action_ids", "item_id"),
             "bag": _pick(menu.bag, "bag_open", "pocket", "items_above", "cursor_pos"),
             "summary": [menu.summary_screen_open, menu.summary_cursor],
-            "quest_log": menu.quest_log_state,
+            "replay": menu.quest_log_state in (2, 3),
             "fly_map": _pick(ui.fly_map, "input_ready", "cursor_x", "cursor_y"),
             "naming": _pick(main, "naming_screen_state", "naming_screen_page", "naming_cursor_x",
                             "naming_cursor_y", "naming_text"),

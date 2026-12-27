@@ -88,6 +88,27 @@ def test_an_open_decision_is_not_withdrawn_by_what_no_answer_depends_on():
     assert before == after
 
 
+def test_a_window_is_decoration_while_the_player_can_walk():
+    """The banner with the place name takes the slot an old menu still names (#986)."""
+    def facts(*, locked, used, quest_log=0):
+        read = composite()
+        ui = read.snapshot.ui
+        ui = ui.model_copy(update={
+            "main": ui.main.model_copy(update={"callback2": NS(name="CB2_Overworld", ptr=8)}),
+            "script": ui.script.model_copy(update={"controls_locked": locked}),
+            "menu": ui.menu.model_copy(update={
+                "menu": NS(window_id=1, window_in_use=used, cursor_pos=0, max_cursor_pos=1),
+                "yes_no": NS(window_in_use=used, task_active=False, input_ready=False),
+                "quest_log_state": quest_log})})
+        return decision_facts(replace(read, snapshot=read.snapshot.model_copy(update={"ui": ui})))
+
+    walking = facts(locked=False, used=False)
+    assert changed_facts(walking, facts(locked=False, used=True, quest_log=1)) == ()
+    assert changed_facts(walking, facts(locked=False, used=False, quest_log=2))  # it plays back
+    assert changed_facts(facts(locked=True, used=False), facts(locked=True, used=True))
+    assert changed_facts(walking, facts(locked=True, used=True))  # a menu opens
+
+
 def test_a_finished_action_is_never_reported_as_stale_afterwards(monkeypatch):
     """The next frame may be withdrawn before it is served. That says nothing about the last one."""
     decider = _external_decider(monkeypatch)
