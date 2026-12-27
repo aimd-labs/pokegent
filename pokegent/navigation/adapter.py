@@ -236,8 +236,9 @@ class NavigationAdapter:
             )
             if objective_frame_budget_exhausted():
                 return self._abandon(cache_key, OBJECTIVE_FRAME_BUDGET_FACT)
+        # The person or tile an objective ends at says more than the maps it may lie on.
         wild_maps = getattr(resolved, "navigation_map_keys", frozenset())
-        if wild_maps and getattr(
+        if wild_maps and resolved.navigation_target is None and getattr(
             getattr(resolved.objective, "target", None), "encounter_method", None,
         ) is None:
             plan = self.planner.plan_to_maps(

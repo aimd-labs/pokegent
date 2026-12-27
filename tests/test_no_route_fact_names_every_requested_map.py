@@ -19,6 +19,7 @@ from test_wild_match_decision_fallback import (
     _wild_resolved,
 )
 
+from pokegent.goals.validate import ResolvedTarget
 from pokegent.navigation.adapter import NavigationAdapter
 
 
@@ -59,3 +60,15 @@ def test_a_single_requested_map_keeps_the_short_fact():
     assert plan.blocked_route_fact == (
         "no reachable ROM wild encounter map for the target; candidate map: RockTunnel_B1F"
     )
+
+
+def test_the_person_an_objective_ends_at_wins_over_the_maps():
+    """On the shop floor the way leads to the clerk, not to "you are on the right map"."""
+    resolved = replace(
+        _wild_resolved(), navigation_map_keys=frozenset({(1, 59), (1, 61)}),
+        navigation_target=ResolvedTarget(1, 59, "MtMoon_B2F", npc=3))  # fmt: skip
+
+    plan = NavigationAdapter(_FakeGraph((), names={(1, 59): "MtMoon_B2F"})).plan(
+        _snapshot(), resolved)
+
+    assert (plan.target.map_key, plan.target.local_id) == ((1, 59), 3)
