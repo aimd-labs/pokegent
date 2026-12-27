@@ -698,6 +698,10 @@ class FieldMacros:
                 }
             )
         )
+        # A stone use prints the evolution announcement ("What? SHELLDER is evolving!") as a
+        # plain dialog.printing window before the evolution scene (#1021).  Fishing never
+        # shows one, so its own spec keeps the stricter item_allowed set.
+        item_dialog_allowed = item_allowed | frozenset({"dialog.printing"})
         coord = Arg(int, min=0, max=1023)
         ident = Arg(int, min=-1, max=255)
         return [
@@ -951,7 +955,7 @@ class FieldMacros:
                     "forget_move": Arg(int, min=0, max=354),
                     "move_id": Arg(int, min=0, max=354),
                 },
-                allowed_scenes=item_allowed,
+                allowed_scenes=item_dialog_allowed,
                 max_inputs=90,
                 max_frames=7000,
                 settle_frames=1800,
@@ -982,7 +986,7 @@ class FieldMacros:
                 ExecutionKind.MACRO,
                 self._use_party_item,
                 args={"item_id": Arg(int, min=1, max=374), "party_slot": Arg(int, min=0, max=5)},
-                allowed_scenes=item_allowed,
+                allowed_scenes=item_dialog_allowed,
                 max_inputs=80,
                 max_frames=6000,
                 settle_frames=1800,
