@@ -151,8 +151,20 @@ class CompleteBattleBuilder(BattleBuilder):
         )
         return FrameDraft(
             options=options,
-            state_fingerprint=fingerprint(
-                ctx.scene.scene_id, domain=domain.model_dump(mode="json")
+            # Same discipline as every other battle frame: only decision-relevant facts may
+            # withdraw an open question.  A full ``domain`` dump also hashed the shown text and
+            # gBattleCommunication, which move while the decision is waited on, so every safari
+            # throw was rejected as E_FINGERPRINT_CHANGED and the run paused after 3 repeats.
+            state_fingerprint=self._fp(
+                ctx.scene.scene_id,
+                view,
+                safari=[
+                    block.safari_balls,
+                    block.safari_bait_turns,
+                    block.safari_rock_turns,
+                    block.safari_catch_factor,
+                    block.safari_escape_factor,
+                ],
             ),
             context=self._context(view, {"question": "What will the player throw?"}),
         )
