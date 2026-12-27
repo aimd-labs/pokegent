@@ -76,6 +76,17 @@ def team_review(ctx: Any, tables: Any) -> dict[str, Any]:
         exp["in_bag"] = bag
     if holders is not None:
         exp["holder_slots"] = holders
+    # A held item can sit on a Pokemon parked in the PC: party rows and the bag say nothing
+    # about it, and a player that only reads holder_slots/in_bag calls the item lost.
+    boxed_holders = read("exp_share.boxed_holders", lambda: [
+        {"box": names[bi] if bi < len(names) else bi + 1, "slot": si + 1, "species": species(mon)}
+        for bi, box in enumerate(snap.storage.boxes)
+        for si, mon in enumerate(box)
+        if mon is not None and getattr(mon, "held_item", None) == 182
+        for names in (getattr(snap.storage, "names", ()) or (),)
+    ])
+    if boxed_holders:
+        exp["boxed_holders"] = boxed_holders
     result["exp_share"] = exp
     boxed = read("box", lambda: [m for box in snap.storage.boxes for m in box if m is not None])
     if boxed is not None:

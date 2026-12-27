@@ -133,3 +133,23 @@ def test_damaging_count_works_with_rom_tables_that_only_expose_move():
     review = team_review(_ctx(members=2), tables)
     assert review["party"]["members"][0][-1] == 1
     assert "party.0.damaging" not in review["unknown"]
+
+
+def test_exp_share_held_by_a_boxed_mon_is_reported_with_its_box():
+    """Live-1105: the player looked at exp_share.holder_slots, read [] and concluded
+    nothing held it, while the Golbat in BOX3 slot 16 carried item 182 in the PC."""
+    from pokegent.actions.team_review import team_review
+
+    ctx = _ctx(boxes=0)
+    boxed = tuple(None if i != 15 else N(species=42, experience=1000, is_egg=False,
+                                          held_item=182) for i in range(30))
+    storage = N(boxes=(boxed,), names=("BOX1",))
+    ctx = replace(ctx, snapshot=ctx.snapshot.model_copy(update={"storage": storage}))
+    review = team_review(ctx, _tables())
+    assert review["exp_share"]["boxed_holders"] == [
+        {"box": "BOX1", "slot": 16, "species": "Species42"}]
+    # A boxed mon without the item adds nothing, so the fact stays small.
+    plain = N(boxes=((N(species=7, experience=1000, is_egg=False, held_item=0),),),
+              names=("BOX1",))
+    ctx = replace(ctx, snapshot=ctx.snapshot.model_copy(update={"storage": plain}))
+    assert "boxed_holders" not in team_review(ctx, _tables())["exp_share"]
