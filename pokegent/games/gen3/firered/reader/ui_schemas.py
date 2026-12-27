@@ -466,7 +466,7 @@ def stale_generic_window(ui: UiEvidence) -> bool:
     * no party or bag list drawing (``active_hint`` False),
     * no multichoice or list menu drawing on the same window (``_live_menu_on_window``),
     * no summary screen and no message box waiting for a button press,
-    * no live yes/no pair (a non-stale yes/no box keeps the gate whatever sMenu says),
+    * no yes/no box (its task runs, or ``yes_no_window_open``); its window id alone says nothing,
     * the field is otherwise input-ready (overworld callback, no script lock, no forced move), so
       the window slot is the ONLY thing standing between the agent and a legal press.
     """
@@ -487,7 +487,7 @@ def stale_generic_window(ui: UiEvidence) -> bool:
     if ui.text is not None and ui.text.waiting_for_button is not False:
         return False
     yn = menu.yes_no
-    if yn is not None and yn.window_in_use and not stale_yes_no_window(ui):
+    if yes_no_window_open(ui) or yn is not None and yn.task_active is True:
         return False
     if ui.main.callback2 is None or ui.main.callback2.name != "CB2_Overworld":
         return False
