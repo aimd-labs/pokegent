@@ -120,10 +120,16 @@ def test_a_warp_tile_is_never_an_endpoint_of_the_run(at):
     """A stairs tile carries the land encounter attribute but ends the path (Victory Road 1F,
     train:10:20 next to the 11:20 stairs): the builder must not offer it as a run endpoint,
     including when the player stands on it and it is the search start (live-1104 00:15:03Z)."""
-    state = cave(at=at).model_copy(update={"warps": (STAIRS,)})
+    room_rows = ((FLOOR, FLOOR, FLOOR, FLOOR), (FLOOR, WALL, WALL, FLOOR))
+    state = cave(room_rows, at=at).model_copy(update={"warps": (STAIRS,)})
     nav = Navigator(state)
     search = nav.search()
-    for target in targets.cave_training_targets(state, nav):
+    offered = targets.cave_training_targets(state, nav)
+    assert len(offered) == 1, "the rest of the floor is still a run: the loop below is not vacuous"
+    ends = offered[0].info["endpoints"]
+    assert len(ends) == 2 and set(ends) <= {(0, 0), (1, 0), (2, 0), (3, 0), (3, 1), (0, 1)}
+    assert (1, 0) not in ends
+    for target in offered:
         for approach in target.approaches:
             assert approach.stand != (1, 0)
             plan = targets.plan_target(nav, search, replace(target, approaches=(approach,)))

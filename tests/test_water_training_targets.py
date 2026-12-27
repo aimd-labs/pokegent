@@ -135,3 +135,45 @@ def test_run_pole_span_is_globally_maximal_across_reachable():
     # same build yields the same run pole (deterministic)
     again = water_training_targets(state, Navigator(state))
     assert again == targets
+
+
+# -- the run never ends on a water tile that leaves the map (QA on #973) ----------------------
+
+from dataclasses import replace  # noqa: E402
+
+from pokegent.actions.field import targets as field_targets  # noqa: E402
+from pokegent.games.gen3.firered.maps.map_schema import WarpInfo  # noqa: E402
+
+
+def _water_warp(x, y, elevation=1):
+    return WarpInfo(
+        index=0, x=x, y=y, elevation=elevation, dest_group=0, dest_number=0, dest_name=None,
+        dest_warp_id=0, dynamic=False, tile_behavior=0x64, tile_kind=None, trigger=None,
+        trigger_direction=None, knowledge="technical",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("player", [(1, 1), (3, 1)], ids=["beside the warp", "on the warp"])
+def test_a_water_warp_tile_is_never_a_run_pole(player):
+    """A surfable warp tile (same elevation as the water nodes) is a pole the executor cannot
+    finish: the search marks it terminal, and standing ON it makes it the search start at cost 0
+    and never terminal. It must not be offered, and both poles must stay executable."""
+    state = _build([(1, 1), (2, 1), (3, 1)], player=player).model_copy(
+        update={"warps": (_water_warp(3, 1),)}
+    )
+    nav = Navigator(state)
+    search = nav.search()
+    offered = water_training_targets(state, nav)
+    assert len(offered) == 1, "a two-pole run beside the warp water tile must still be offered"
+    first, last = offered[0].info["endpoints"]
+    assert (3, 1) not in (first, last)
+    for approach in offered[0].approaches:
+        plan = field_targets.plan_target(nav, search, replace(offered[0], approaches=(approach,)))
+        assert plan is not None, f"pole {approach.stand} is offered but not plannable"
+
+
+def test_a_pond_whose_only_second_tile_is_a_warp_emits_no_run():
+    state = _build([(2, 2), (2, 3)], player=(2, 2)).model_copy(
+        update={"warps": (_water_warp(2, 3),)}
+    )
+    assert water_training_targets(state, Navigator(state)) == []
