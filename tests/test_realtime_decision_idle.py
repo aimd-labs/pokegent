@@ -25,12 +25,11 @@ from pokegent.errors import ErrorCode
 from pokegent.events import EventType, MemoryEventLog
 from pokegent.games.gen3.firered.maps.map_schema import MapObject, MapState, PlayerPlacement
 from pokegent.games.gen3.firered.reader.battle_reader import BattleSnapshot
-from pokegent.games.gen3.firered.reader.decision_idle import observable_difference, observable_state
+from pokegent.games.gen3.firered.reader.decision_idle import changed_facts, decision_facts
 from pokegent.games.gen3.firered.reader.schemas import (
     FlagSet,
     Health,
     Player,
-    PlayTime,
     StateSnapshot,
     VarTable,
 )
@@ -102,11 +101,11 @@ def change_observable(read, case):
         snapshot = snapshot.model_copy(update={"map": snapshot.map.model_copy(
             update={"identity": identity})})
     elif case == "script":
-        script = ui.script.model_copy(update={"script_ptr": 0x08000011})
+        script = ui.script.model_copy(update={"running": True,
+                                              "controls_locked": True})
         snapshot = snapshot.model_copy(update={"ui": ui.model_copy(update={"script": script})})
     elif case == "battle_phase":
-        snapshot = snapshot.model_copy(update={"battle": read.battle.model_copy(
-            update={"input_battlers": (0,), "main_func": 0x08000011})})
+        return with_battle(read, input_battlers=(0,), main_func=0x08000011)
     else:
         raise AssertionError(case)
     return replace(read, snapshot=snapshot)
@@ -239,126 +238,59 @@ def test_idle_latches_transitions_and_always_stops(actor, mode):
     assert not backend.pressed_keys()
 
 
-def test_observable_identity_ignores_clocks_but_detects_all_scene_facts():
+def with_battle(read, **update):
+    block = read.battle.model_copy(update=update)
+    return replace(read, battle=block,
+                   snapshot=read.snapshot.model_copy(update={"battle": block}))
+
+
+def with_ui(read, section, **update):
+    ui = read.snapshot.ui
+    part = getattr(ui, section).model_copy(update=update)
+    return replace(read, snapshot=read.snapshot.model_copy(
+        update={"ui": ui.model_copy(update={section: part})}))
+
+
+def test_facts_name_the_screen_the_place_and_the_selection():
     read = composite()
-    expected = observable_state(read)
-    snapshot = read.snapshot
-    ui = snapshot.ui
-    player = snapshot.player.model_copy(update={
-        "play_time": PlayTime(hours=0, minutes=1, seconds=2),
-    })
-    timed = snapshot.model_copy(update={"player": player, "snapshot_seq": 99,
-                                       "emulator_frame": 99, "state_hash": "different",
-                                       "ui": ui.model_copy(update={"main": ui.main.model_copy(
-                                           update={"held_keys": 1, "new_keys": 1})})})
-    assert observable_state(replace(read, snapshot=timed)) == expected
-    assert observable_state(change_observable(read, "npc_movement")) == expected
-    # gBattleCommunication: scratch slots re-read from the ROM tick during every battle script;
-    # only the yes/no cursor, and only while a yes/no box awaits input, can stale an offer.
-    from pokegent.actions.battle.state import OP_YESNOBOX
-
-    base = read.battle
-    comm_block = base.model_copy(update={"comm": (0,) * 8})
-    comm_read = replace(read, snapshot=snapshot.model_copy(update={"battle": comm_block}))
-    scratch = replace(read, snapshot=snapshot.model_copy(
-        update={"battle": comm_block.model_copy(update={"comm": (0, 0, 0, 0, 0, 7, 0, 0)})}))
-    assert observable_state(scratch) == observable_state(comm_read)
-    cursor_block = comm_block.model_copy(
-        update={"comm": (0, 1) + (0,) * 6, "script_op": OP_YESNOBOX})
-    cursor_read = replace(read, snapshot=snapshot.model_copy(update={"battle": cursor_block}))
-    assert observable_state(cursor_read) == observable_state(comm_read)  # box not drawn yet
-    prompt_block = cursor_block.model_copy(update={"comm": (1, 0) + (0,) * 6})
-    prompt_read = replace(read, snapshot=snapshot.model_copy(update={"battle": prompt_block}))
-    moved_read = replace(read, snapshot=snapshot.model_copy(
-        update={"battle": prompt_block.model_copy(update={"comm": (1, 1) + (0,) * 6})}))
-    assert observable_state(moved_read) != observable_state(prompt_read)
-    # learn-move and stop-learning boxes are ready on gBattleScripting.learn_move_state, not on
-    # gBattleCommunication[COMM_MULTIUSE_STATE] (actions/battle/detect.yes_no_state), and the
-    # projected prompt keeps the box kind: same cursor, different box = different prompt.
-    from pokegent.actions.battle.state import OP_YESNOBOXLEARNMOVE, OP_YESNOBOXSTOPLEARNING
-
-    learn_block = comm_block.model_copy(update={
-        "script_op": OP_YESNOBOXLEARNMOVE, "learn_move_state": 1, "comm": (0, 0) + (0,) * 6})
-    learn_read = replace(read, snapshot=snapshot.model_copy(update={"battle": learn_block}))
-    learn_moved = replace(read, snapshot=snapshot.model_copy(update={
-        "battle": learn_block.model_copy(update={"comm": (0, 1) + (0,) * 6})}))
-    learn_state = observable_state(learn_read)[0]["battle"]
-    assert (learn_state["yes_no_prompt"], learn_state["yes_no_cursor"]) == ("learn_move", 0)
-    assert observable_difference(observable_state(learn_read), observable_state(learn_moved)) == (
-        "state.battle.yes_no_cursor",)
-    stop_block = learn_block.model_copy(update={"script_op": OP_YESNOBOXSTOPLEARNING})
-    stop_read = replace(read, snapshot=snapshot.model_copy(update={"battle": stop_block}))
-    assert observable_state(stop_read)[0]["battle"]["yes_no_prompt"] == "stop_learning"
-    assert observable_state(stop_read) != observable_state(learn_read)
-    # A cursor byte outside {0, 1} means the box is not drawn yet: neither kind nor cursor counts.
-    undrawn_block = learn_block.model_copy(update={"comm": (0, 2) + (0,) * 6})
-    undrawn = observable_state(replace(read, snapshot=snapshot.model_copy(
-        update={"battle": undrawn_block})))[0]["battle"]
-    assert (undrawn["yes_no_prompt"], undrawn["yes_no_cursor"]) == (None, None)
-    closed = observable_state(replace(read, snapshot=snapshot.model_copy(
-        update={"battle": prompt_block.model_copy(update={"comm": (2, 0) + (0,) * 6})})))[0]
-    assert (closed["battle"]["yes_no_prompt"], closed["battle"]["yes_no_cursor"]) == (None, None)
-    # learn_move_state that has left 1 is not a readable prompt either.
-    late_block = learn_block.model_copy(update={"learn_move_state": 2})
-    late = observable_state(replace(read, snapshot=snapshot.model_copy(
-        update={"battle": late_block})))[0]["battle"]
-    assert (late["yes_no_prompt"], late["yes_no_cursor"]) == (None, None)
-    # running_state is the avatar's walk/turn animation byte (moving/turning carry the facts).
-    from pokegent.games.gen3.firered.maps.map_schema import PlayerPlacement
-
-    placement = PlayerPlacement(
-        save_x=0, save_y=0, avatar_x=0, avatar_y=0, prev_x=0, prev_y=0, x=0, y=0,
-        position_consistent=True, facing=None, elevation=0, object_event_id=1, avatar_flags=0,
-        surfing=False, underwater=False, biking=False, controllable_flag=False, forced=False,
-        moving=False, tile_transition_state=0, running_state=0)
-    placed = snapshot.model_copy(update={"map": snapshot.map.model_copy(
-        update={"player": placement})})
-    player_read = replace(read, snapshot=placed)
-    stepped = replace(read, snapshot=placed.model_copy(update={"map": placed.map.model_copy(
-        update={"player": placement.model_copy(update={"running_state": 2})})}))
-    assert observable_state(stepped) == observable_state(player_read)
-    animated = replace(player_read, snapshot=placed.model_copy(update={"ui": ui.model_copy(
-        update={"field": ui.field.model_copy(update={"running_state": "moving"})})}))
-    assert observable_state(animated) == observable_state(player_read)
-    # chosen_move / chosen_action / move_targets record a submitted choice, not an input.
-    from pokegent.actions.battle import state as battle_state
-
-    foe_turn = battle_state.Battler.model_construct(
-        battler=1, side="opponent", present=True, hp=10, max_hp=10, chosen_move=0,
-        chosen_action=0)
-    with_battle = snapshot.model_copy(update={"battle": battle_state.BattleBlock(
-        active=True, kind="wild", battlers_count=2, battlers=(foe_turn,), move_targets=(0,))})
-    before_choice = replace(read, snapshot=with_battle)
-    after_choice = replace(read, snapshot=with_battle.model_copy(update={
-        "battle": with_battle.battle.model_copy(update={
-            "move_targets": (1,),
-            "battlers": (foe_turn.model_copy(
-                update={"chosen_move": 2, "chosen_action": 1}),),
-        })}) )
-    assert observable_state(after_choice) == observable_state(before_choice)
-    variants = [
-        snapshot.model_copy(update={"player": snapshot.player.model_copy(update={"x": 1})}),
-        snapshot.model_copy(update={"player": snapshot.player.model_copy(update={"money": 1})}),
-        snapshot.model_copy(update={"vars": VarTable(nonzero=((0x4000, 1),))}),
-        snapshot.model_copy(update={"ui": ui.model_copy(update={"cursor": 1})}),
-        snapshot.model_copy(update={"ui": ui.model_copy(update={"main": ui.main.model_copy(
-            update={"state": 2})})}),
-        snapshot.model_copy(update={"ui": ui.model_copy(update={"script": ui.script.model_copy(
-            update={"script_ptr": 0x08000011})})}),
-        snapshot.model_copy(update={"map": snapshot.map.model_copy(update={"flash_level": 1})}),
-        snapshot.model_copy(update={"battle": read.battle.model_copy(update={"turn": 1})}),
-        moved_read.snapshot,
-    ]
-    for changed in variants:
-        assert observable_state(replace(read, snapshot=changed)) != expected
+    expected = decision_facts(read)
     text = DialogText(pages=("A synthetic page",), source="printing")
     first_page = replace(read, text=text)
-    assert observable_state(first_page) != expected
-    assert observable_state(replace(first_page, text=replace(text, page_index=1))) != (
-        observable_state(first_page)
-    )
+    for changed in (
+        change_observable(read, "menu_cursor"),
+        change_observable(read, "map_change"),
+        with_ui(read, "script", controls_locked=True),
+        with_ui(read, "field", fade_active=True),
+        first_page,
+    ):
+        assert decision_facts(changed) != expected
+    assert decision_facts(replace(first_page, text=replace(text, page_index=1))) != (
+        decision_facts(first_page))
+    # The same printed text decoded from another source is still the same text.
+    assert decision_facts(replace(first_page, text=replace(text, source="window1_printer"))) == (
+        decision_facts(first_page))
     with pytest.raises(ValueError):
-        observable_state(replace(read, snapshot=snapshot.model_copy(update={"map": None})))
+        decision_facts(replace(read, snapshot=read.snapshot.model_copy(update={"map": None})))
+
+
+@pytest.mark.parametrize("op,ready,kind", [
+    ("OP_YESNOBOX", {"comm": (1, 0) + (0,) * 6}, "yesnobox"),
+    ("OP_TRYGIVECAUGHTMONNICK", {"comm": (1, 0) + (0,) * 6}, "nickname"),
+    ("OP_YESNOBOXLEARNMOVE", {"comm": (0,) * 8, "learn_move_state": 1}, "learn_move"),
+    ("OP_YESNOBOXSTOPLEARNING", {"comm": (0,) * 8, "learn_move_state": 1}, "stop_learning"),
+])
+def test_battle_yes_no_box_and_its_cursor_are_facts_only_while_it_waits(op, ready, kind):
+    from pokegent.actions.battle import state
+
+    read = composite(battle=True)
+    waiting = with_battle(read, script_op=getattr(state, op), **ready)
+    comm = ready["comm"]
+    moved = with_battle(waiting, comm=(comm[0], 1) + comm[2:])
+    assert decision_facts(waiting)["battle"]["prompt"] == kind
+    assert changed_facts(decision_facts(waiting), decision_facts(moved)) == (
+        "battle.prompt_cursor",)
+    undrawn = decision_facts(with_battle(waiting, comm=(comm[0], 2) + comm[2:]))["battle"]
+    assert (undrawn["prompt"], undrawn["prompt_cursor"]) == (None, None)
 
 
 def test_live_forced_player_step_is_stale_even_before_saved_position_changes():
@@ -377,7 +309,7 @@ def test_live_forced_player_step_is_stale_even_before_saved_position_changes():
             "avatar_x": 1, "moving": True, "position_consistent": False,
         })})}))
     assert after.snapshot.player == before.snapshot.player
-    assert observable_state(after) != observable_state(before)
+    assert decision_facts(after) != decision_facts(before)
 
 
 def synthetic_source(actor, monkeypatch, *, transition=False):
@@ -387,7 +319,7 @@ def synthetic_source(actor, monkeypatch, *, transition=False):
         structs={"Dummy": dict(size=1, fields={}, source="synthetic")},
         symbols={"dummy": dict(address=0x02001000, source="synthetic")},
     ))
-    baseline = composite()
+    baseline = composite(battle=transition == "battle_phase")
     atomic = actor.read_atomic_snapshot()
 
     def build(self, sample):
@@ -473,32 +405,15 @@ def test_runner_rejects_idle_change_or_passes_through_ram_verifier(actor, monkey
 
 
 @pytest.mark.parametrize("case,expected", [
-    ("menu_cursor", "ui.menu.start_menu.cursor_pos"),
-    ("battle_phase", "state.battle.input_battlers"),
-    ("dialog_page", "text"),
+    ("menu_cursor", "menu.start.cursor_pos"),
+    ("map_change", "place.map[1]"),
+    ("dialog_page", "text.pages"),
 ])
-def test_observable_difference_names_the_changed_component(case, expected):
-    from pokegent.games.gen3.firered.reader.decision_idle import observable_difference
-
+def test_changed_facts_names_the_changed_fact(case, expected):
     read = composite()
-    before = observable_state(read)
-    after = observable_state(change_observable(read, case))
-    assert expected in observable_difference(before, after)
-    assert observable_difference(before, before) == ()
-
-
-def test_observable_difference_names_the_yes_no_cursor():
-    from pokegent.actions.battle.state import OP_YESNOBOX
-    from pokegent.games.gen3.firered.reader.decision_idle import observable_difference
-
-    read = composite()
-    block = read.battle.model_copy(
-        update={"comm": (1, 0) + (0,) * 6, "script_op": OP_YESNOBOX})
-    before = replace(read, snapshot=read.snapshot.model_copy(update={"battle": block}))
-    moved = block.model_copy(update={"comm": (1, 1) + (0,) * 6})
-    after = replace(read, snapshot=read.snapshot.model_copy(update={"battle": moved}))
-    assert observable_difference(observable_state(before), observable_state(after)) == (
-        "state.battle.yes_no_cursor",)
+    before = decision_facts(read)
+    assert expected in changed_facts(before, decision_facts(change_observable(read, case)))
+    assert changed_facts(before, before) == ()
 
 
 def test_idle_rejection_names_the_changed_field(actor, monkeypatch):
@@ -522,7 +437,7 @@ def test_idle_rejection_names_the_changed_field(actor, monkeypatch):
     rejected = events.events[-1]
     assert rejected.type == EventType.OPTION_REJECTED
     assert rejected.details["phase"] in {"settle", "idle"}
-    assert any(path.startswith("state.battle") for path in rejected.details["changed"])
+    assert any(path.startswith("battle.") for path in rejected.details["changed"])
 
 
 def test_external_stale_choice_uses_http_409_and_unblocks_for_fresh_decision(monkeypatch):
@@ -955,14 +870,15 @@ def test_byte_prefilter_uses_real_decoder_and_ignores_background_counters(monkey
     assert not guard(replace(atomic, load_epoch=atomic.load_epoch + 1))
 
 
-@pytest.mark.parametrize("field", ["money", "flags", "vars", "pos"])
-def test_real_decoder_prefilter_never_hides_core_changes(field):
+@pytest.mark.parametrize("field", ["money", "flags", "vars"])
+def test_core_values_alone_do_not_withdraw_a_decision(field):
+    """Whether they matter to the chosen option is checked by the executor before the input."""
     source, atomic = real_decoder_source()
     guard = source.decision_guard(atomic.frame + atomic.load_epoch)
     offset = source.profile.field("SaveBlock1", field).offset
     if field == "flags":
         offset += 1  # flag zero is reserved and intentionally absent from decoded flags
-    assert not guard(ram_change(atomic, 0x02004000 + offset, b"\x01"))
+    assert guard(ram_change(atomic, 0x02004000 + offset, b"\x01"))
 
 
 def test_external_silent_wait_emits_liveness_and_late_answer_lands(monkeypatch):

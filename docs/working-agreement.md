@@ -34,7 +34,8 @@ There is no second long-lived branch: no `next`, no `live`, no integration branc
 - **A closed PR takes its branch with it.** GitHub keeps the commits under the PR.
 - **Reports, diffs and logs belong in the PR text**, not in the tree.
 
-`next` still exists only until the live game has moved. It is frozen: nothing new goes there.
+`next` is frozen: nothing new goes there. The live game left it on 25 December 2026; it goes as soon as the
+rest of its tests is sorted (#917).
 
 ## Before you write a fix
 
@@ -47,7 +48,12 @@ There is no second long-lived branch: no `next`, no `live`, no integration branc
    and open one issue about the rule.
 4. **Do not take anything away.** Refusing a goal or hiding a choice is not a fix for a bad plan.
    A bad goal gets a hint and stays allowed. The agent may be wrong, like a person.
-5. **Deleting code is a good fix.** Say in the PR what the change replaces.
+5. **The promises stay green.** `tests/test_open_play_rules.py` holds what open play must never lose. If your
+   change turns it red, the change is wrong, not the test. Only Falk takes a promise out. Moving code from
+   `next` or fixing something else is no reason to drop an `open` rule on the way.
+6. **Never filter noise case by case.** If a check needs a second exception, turn it around and name what
+   counts. Seven pull requests in 80 minutes for one comparison (#962 to #972) were one wrong rule.
+7. **Deleting code is a good fix.** Say in the PR what the change replaces.
 
 A PR answers in its text: which rule was wrong, on which `main` commit it was reproduced, and what
 the change makes unnecessary. It includes a test that fails before and passes after.
@@ -66,3 +72,6 @@ then something a person can do and the agent cannot, then speed, then comfort.
 
 A change is accepted when the Player has done the thing in the live game on a commit of `main`
 that contains it. Green checks alone do not close a gameplay issue.
+
+**The measure is the game, not the number of fixes:** badges, the Elite Four, the credits. When the run could go
+on, going on comes before the next improvement.

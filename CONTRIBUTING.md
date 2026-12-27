@@ -13,6 +13,7 @@ the only long-lived branch, and what counts as a fix.
 3. **Work on a branch or fork** named `fix/…`, `feat/…`, `docs/…` or `chore/…`, cut from `main`. Never push to
    `main`. Keep your working copy apart from a live game.
 4. **Change the rule, not the case.** Add a test that fails before and passes after, with invented data.
+   `tests/test_open_play_rules.py` holds the promises of open play: add to it, never weaken it.
 5. **Open one small pull request to `main`.** Say which rule was wrong, what you ran with which result, what
    you did not check and how to undo it. Say when AI wrote a substantial part; you are responsible for it.
 6. **Answer the review.** A new commit needs green checks again.

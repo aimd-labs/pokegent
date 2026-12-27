@@ -320,3 +320,41 @@ def test_raw_party_printer_pause_until_press_is_input_ready(state, ready):
     assert (verdict is not None and verdict.scene_id == E.ADVANCE) is ready
     if not ready:
         assert StartPartyDetector().detect(snap).busy
+
+
+def animation(printers):
+    snap = snapshot()
+    snap.ui.main.callback2.name = E.ANIMATION_CALLBACK
+    snap.ui.tasks.active = ()
+    snap.ui.text = NS(valid=True, printers=printers)
+    return snap
+
+
+def test_the_forgotten_move_animation_waits_for_a_and_is_never_an_unknown_screen():
+    """"1, 2, and... Poof!": a person presses A here, so the agent gets that button."""
+    waiting = E.classify(animation((NS(waiting_for_button=True),)))
+    assert (waiting.scene_id, waiting.busy) == (E.ADVANCE, False)
+    playing = E.classify(animation((NS(waiting_for_button=False),)))
+    assert playing.busy and playing.scene_id == E.PRINTING
+
+
+def test_forgetting_a_move_reads_the_messages_until_the_new_move_is_there(monkeypatch):
+    from pokegent.actions._exec.models import Advance, Tap
+    from pokegent.actions.menu.system_flow import forget
+
+    seen = NS(moves=(1, 2, 3, 4), open=True, cursor=1, waiting=False)
+    monkeypatch.setattr(forget, "_moves", lambda snap: seen.moves)
+    monkeypatch.setattr(forget, "is_open", lambda ui: seen.open)
+    monkeypatch.setattr(forget, "animation_message_waiting", lambda ui: seen.waiting)
+    obs = NS(snapshot=NS(ui=NS(menu=NS(summary_cursor=1))))
+    steps = forget._forget(NS(args={"slot": 1, "move": 2}))
+    assert isinstance(next(steps), Advance)
+    assert steps.send(obs).buttons == "a"  # the row is chosen
+    seen.open = False
+    assert isinstance(steps.send(obs), Advance)  # the animation plays: no button
+    seen.waiting = True
+    step = steps.send(obs)
+    assert isinstance(step, Tap) and step.buttons == "a"
+    seen.moves = (1, 9, 3, 4)
+    with pytest.raises(StopIteration):
+        steps.send(obs)

@@ -16,6 +16,7 @@ from pokegent.actions._exec.registry import (
     VerifierSpec,
     VerifyContext,
 )
+from pokegent.actions.menu.dialog.evidence import animation_message_waiting
 from pokegent.games.gen3.firered.reader.screen_text import FORGET_TASK
 from pokegent.games.gen3.firered.rom.move_mappings import HM_MOVE_IDS
 from pokegent.options.models import Legality, Option, Risk, fingerprint
@@ -83,10 +84,17 @@ def _forget(ctx: StepContext):
         if not is_open(snapshot.ui) or cursor is None or moves[slot : slot + 1] != (move,):
             raise RuntimeError("the move list is not the one that was read; A not pressed")
         if cursor == slot:
-            yield Tap("a", hold_frames=4, wait_frames=4)
-            return
+            obs = yield Tap("a", hold_frames=4, wait_frames=4)
+            break
         obs = yield Tap("down" if cursor < slot else "up", hold_frames=4, wait_frames=12)
-    raise RuntimeError(f"the cursor did not reach row {slot}; A not pressed")
+    else:
+        raise RuntimeError(f"the cursor did not reach row {slot}; A not pressed")
+    # "1, 2, and... Poof!": the game writes the new move only after its messages were read.
+    for _ in range(1200 // 8):
+        if _moves(obs.snapshot)[slot : slot + 1] not in ((), (move,)):
+            return
+        ready = animation_message_waiting(obs.snapshot.ui)
+        obs = yield Tap("a", hold_frames=4, wait_frames=4) if ready else Advance(8)
 
 
 def _forgotten(ctx: VerifyContext) -> bool:
@@ -98,6 +106,9 @@ def _forgotten(ctx: VerifyContext) -> bool:
 EXECUTOR = ExecutorSpec(
     REF_FORGET, ExecutionKind.MACRO, _forget,
     args={"slot": Arg(int, min=0, max=3), "move": Arg(int, min=1, max=1000)},
-    max_inputs=42, max_frames=900, settle_frames=900, settle_wall_s=60.0,
+    # The screens between the list and the message; A is pressed only on a message that waits.
+    allowed_scenes=frozenset({"party.summary", "dialog.printing", "dialog.advance",
+                              "scene.unknown"}),
+    max_inputs=60, max_frames=2000, settle_frames=900, settle_wall_s=60.0,
 )  # fmt: skip
 VERIFIER = VerifierSpec(POST_FORGOTTEN, _forgotten, max_frames=900, max_wall_s=30.0)

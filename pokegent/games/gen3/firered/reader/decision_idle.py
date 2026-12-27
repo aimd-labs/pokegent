@@ -4,15 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pokegent.actions.battle.state import (
-    COMM_CURSOR_POSITION,
-    COMM_MULTIUSE_STATE,
-    OP_TRYGIVECAUGHTMONNICK,
-    OP_YESNOBOX,
-    OP_YESNOBOXLEARNMOVE,
-    OP_YESNOBOXSTOPLEARNING,
-)
-from pokegent.actions.menu.system_flow.symbols import PRE_GAME_CALLBACKS
+from pokegent.actions.menu.system_flow.symbols import PC_STORAGE_CALLBACK, PRE_GAME_CALLBACKS
 from pokegent.emulator import AtomicSnapshot
 from pokegent.games.gen3.firered.reader import ui_symbols as U
 from pokegent.games.gen3.firered.rom import constants as C
@@ -21,97 +13,108 @@ if TYPE_CHECKING:
     from pokegent.games.gen3.firered.reader.snapshot_sources import CompositeRead
 
 
-def observable_state(read: CompositeRead | None, *, allow_invalid_core: bool = False) -> object:
+def _pick(source: object, *names: str) -> dict[str, object]:
+    """An unread section and one that says nothing are the same to the player."""
+    return {name: getattr(source, name, None) for name in names}
+
+
+def decision_facts(read: CompositeRead | None, *, allow_invalid_core: bool = False) -> dict:
+    """What makes this the same question to the player: the screen, the place, the selection.
+
+    Only facts named here can withdraw an open decision. This is an early notice, not the safety
+    check: before any input the executor rebuilds the frame and compares scene, fingerprint and
+    option (``Executor._revalidate``). So a fact missing here costs at most one refused answer,
+    while an animation byte listed here makes a menu unanswerable. Never compare a whole model.
+    """
     if read is None:
         raise ValueError("missing composite read")
     snapshot = read.snapshot
     ui = snapshot.ui
     if ui is None or not ui.valid or ui.read_errors:
         raise ValueError("incomplete UI/map evidence")
-    pre_game = bool(ui.main.callback2 and ui.main.callback2.name in PRE_GAME_CALLBACKS)
+    main, menu, field = ui.main, ui.menu, ui.field
+    pre_game = bool(main.callback2 and main.callback2.name in PRE_GAME_CALLBACKS)
     if read.map_errors and not pre_game:
         raise ValueError("incomplete map evidence")
     # Pre-game snapshots may lack an avatar. The ordinary executor still owns whether such
-    # scenes are usable. Idle guards compare their health and complete UI evidence as well.
+    # scenes are usable.
     if not snapshot.health.valid and not allow_invalid_core:
         raise ValueError("invalid core evidence")
-    if ui.main.in_battle:
+    if main.in_battle:
         if read.battle is None or not read.battle.valid:
             raise ValueError("incomplete battle evidence")
     elif snapshot.usable and snapshot.map is None and not pre_game:
         raise ValueError("missing field map")
-    state = snapshot.model_dump(mode="json", exclude={
-        "run_id", "snapshot_seq", "emulator_frame", "state_hash", "ui",
-    })
-    if state.get("player") is not None:
-        state["player"].pop("play_time", None)
-    if state.get("map") is not None:
-        # Retain MapState.player: avatar coordinates can lead/lag the saved position during
-        # scripted movement. Wandering NPCs do not change the player's queued selection.
-        state["map"].pop("objects", None)
-        player_state = state["map"].get("player")
-        if isinstance(player_state, dict):
-            # running_state is the avatar's walk/turn animation byte; it ticks on every step or
-            # turn. A choice reads position, facing and `moving` (all kept), never the animation.
-            player_state.pop("running_state", None)
-    if state.get("battle") is not None:
-        battle = state["battle"]
-        comm = battle.get("comm")
-        script_op = battle.get("script_op")
-        learn_move_state = battle.get("learn_move_state")
-        for key in ("turn_marker", "active_battler", "script_ptr", "script_op"):
-            battle.pop(key, None)
-        # gBattleCommunication is the battle script engine's scratch array: its slots tick
-        # while any script or animation runs, so the raw array cannot make an offered frame
-        # stale (the live battle action menu rejected every offer on it). A choice reads only
-        # the yes/no prompt: which box awaits input and the cursor it shows, exactly as
-        # actions/battle/detect.yes_no_state decides it. The plain yes/no box and the
-        # caught-mon nickname box are ready on gBattleCommunication[COMM_MULTIUSE_STATE],
-        # the learn-move and stop-learning boxes on gBattleScripting's learn_move_state;
-        # a cursor outside {0, 1} means the box is not drawn yet.
-        battle.pop("comm", None)
-        comm_readable = (
-            isinstance(comm, list) and len(comm) > max(COMM_MULTIUSE_STATE, COMM_CURSOR_POSITION)
-        )
-        command_state = comm[COMM_MULTIUSE_STATE] if comm_readable else None
-        if script_op == OP_YESNOBOX and command_state == 1:
-            prompt = "yesnobox"
-        elif script_op == OP_YESNOBOXLEARNMOVE and learn_move_state == 1:
-            prompt = "learn_move"
-        elif script_op == OP_YESNOBOXSTOPLEARNING and learn_move_state == 1:
-            prompt = "stop_learning"
-        elif script_op == OP_TRYGIVECAUGHTMONNICK and command_state == 1:
-            prompt = "nickname"
-        else:
-            prompt = None
-        cursor = comm[COMM_CURSOR_POSITION] if comm_readable and prompt is not None else None
-        if cursor not in (0, 1):
-            prompt, cursor = None, None
-        battle["yes_no_prompt"] = prompt
-        battle["yes_no_cursor"] = cursor
-        # chosen_move, chosen_action and move_targets record the choice a battler has already
-        # submitted; only the action verifiers read them, after the action. The turn start
-        # writes the foe's record while an action menu offer is still settling (live-1101),
-        # and neither field can change the option set.
-        battle.pop("move_targets", None)
-        for battler in battle.get("battlers") or ():
-            if isinstance(battler, dict):
-                battler.pop("chosen_move", None)
-                battler.pop("chosen_action", None)
-    evidence = ui.model_dump(mode="json")
-    evidence["main"].pop("held_keys", None)
-    evidence["main"].pop("new_keys", None)
-    for task in evidence["tasks"]["active"]:
-        task.pop("data", None)  # stable task identity, as in UiEvidence.scene_digest
-    if evidence.get("battle") is not None:
-        evidence["battle"].pop("active_battler", None)
-    fanfare = evidence["field"].pop("fanfare_counter", None)
-    evidence["field"]["fanfare_done"] = None if fanfare is None else fanfare == 0
-    evidence["field"].pop("fade_y", None)
-    evidence["field"].pop("running_state", None)  # avatar animation, as map.player.running_state
-    for printer in evidence["text"]["printers"]:
-        printer.pop("delay_counter", None)
-    return state, evidence, read.text, read.map_errors
+    # Elsewhere the box pointer names freed memory: it keeps changing and shows nothing.
+    in_boxes = main.callback2 is not None and main.callback2.name == PC_STORAGE_CALLBACK
+    # Every menu the overworld opens locks the controls. While they are free, a window is
+    # decoration: the place-name banner takes and frees the slot an old menu still names.
+    walking = bool(main.callback2 and main.callback2.name == "CB2_Overworld"
+                   and ui.script.controls_locked is False)
+    facts: dict[str, object] = {
+        "screen": {
+            "callback": main.callback2.ptr if main.callback2 else None,
+            "in_battle": main.in_battle,
+            "script_running": ui.script.running,
+            "controls_locked": ui.script.controls_locked,
+            "fade_active": field.fade_active,
+            "warp_pending": field.warp_pending,
+        },
+        "text": {
+            "pages": read.text.pages if read.text else None,
+            "page": read.text.page_index if read.text else None,
+            "prompt": read.text.prompt_index if read.text else None,
+            "printer": ui.text_printer,
+        },
+        "menu": {
+            "generic": _pick(None if walking else menu.menu, "window_id", "window_in_use",
+                             "cursor_pos", "max_cursor_pos"),
+            "yes_no": _pick(None if walking else menu.yes_no, "window_in_use", "task_active",
+                            "input_ready"),
+            "multichoice": _pick(menu.multichoice, "multichoice_id"),
+            "list": _pick(menu.list_menu, "total_items", "scroll_offset", "cursor_row"),
+            "start": _pick(menu.start_menu, "task_active", "cursor_pos", "num_items"),
+            "party": _pick(menu.party, "active_hint", "menu_type", "action", "slot_id",
+                           "action_ids", "item_id"),
+            "bag": _pick(menu.bag, "bag_open", "pocket", "items_above", "cursor_pos"),
+            "summary": [menu.summary_screen_open, menu.summary_cursor],
+            "replay": menu.quest_log_state in (2, 3),
+            "fly_map": _pick(ui.fly_map, "input_ready", "cursor_x", "cursor_y"),
+            "naming": _pick(main, "naming_screen_state", "naming_screen_page", "naming_cursor_x",
+                            "naming_cursor_y", "naming_text"),
+            "box": _pick(snapshot.storage if in_boxes else None, "ui_state", "box_option",
+                         "cursor_area", "cursor_position", "deposit_box_cursor", "is_holding_mon"),
+        },
+    }
+    if snapshot.map is not None:
+        facts["place"] = {
+            "map": [snapshot.map.identity.group, snapshot.map.identity.number],
+            # The avatar can lead or lag the saved position during scripted movement.
+            "player": _pick(snapshot.map.player, "x", "y", "avatar_x", "avatar_y", "elevation",
+                            "facing", "moving", "forced", "surfing", "biking"),
+        }
+    if main.in_battle:
+        facts["battle"] = _battle_facts(read.battle, ui.battle)
+    return facts
+
+
+def _battle_facts(block, evidence) -> dict[str, object]:
+    from pokegent.actions.battle.detect import yes_no_state
+
+    prompt = yes_no_state(block)
+    return {
+        **_pick(block, "kind", "turn", "input_battlers", "party_indexes", "outcome", "shown",
+                "move_to_learn", "dex_registration_state", "safari_balls"),
+        "prompt": prompt,
+        "prompt_cursor": block.yes_no_cursor if prompt else None,
+        "phases": [c.phase for c in evidence.controllers] if evidence else None,
+        "cursors": _pick(evidence, "action_cursor", "move_cursor", "target_cursor"),
+        "battlers": [
+            [b.battler, b.present, b.species, b.hp, b.status1, b.status2,
+             [[m.move_id, m.pp] for m in b.moves]]
+            for b in block.battlers
+        ],
+    }
 
 
 def _difference(prefix: str, old: object, new: object, out: list[str], limit: int) -> None:
@@ -129,29 +132,18 @@ def _difference(prefix: str, old: object, new: object, out: list[str], limit: in
         out.append(prefix)
 
 
-def observable_difference(expected: object, current: object, *, limit: int = 4) -> tuple[str, ...]:
-    """Name the field paths in which two :func:`observable_state` results differ.
-
-    Telemetry only: a guard that rejects a decision frame reports which part of the
-    observable state moved, so a run can tell a real scene change from a clock that was
-    not filtered. Values never leave this function; only short field paths do.
-    """
-    if not (isinstance(expected, tuple) and isinstance(current, tuple)) or len(expected) != 4:
-        return ("state",)
-    names = ("state", "ui", "text", "map_errors")
+def changed_facts(expected: object, current: object, *, limit: int = 4) -> tuple[str, ...]:
+    """The names, never the values, of the facts in which two :func:`decision_facts` differ."""
     out: list[str] = []
-    for name, before, after in zip(names, expected, current):
-        _difference(name, before, after, out, limit)
-        if len(out) >= limit:
-            break
-    return tuple(out[:limit])
+    _difference("", expected, current, out, limit)
+    return tuple(out)
 
 
 class DecisionReadTrace:
     """Record decoder RAM dependencies, including pointer targets, without actor reads.
 
     Comparing these byte ranges is only a prefilter: any change still gets a complete decode.
-    Unlisted clocks may cause extra decoding, never acceptance of changed observable state.
+    Unlisted clocks may cause extra decoding, never acceptance of a changed fact.
     """
 
     def __init__(self, atomic: AtomicSnapshot):
@@ -167,7 +159,7 @@ class DecisionReadTrace:
         return self.atomic.read_range(address, size)
 
     def probe_ranges(self, profile, read: CompositeRead) -> tuple[tuple[int, int], ...]:
-        """Merge dependencies and omit only raw inputs excluded by observable_state.
+        """Merge dependencies and omit only raw inputs decision_facts never reads.
 
         Menu task data stays in the probe because derived cursor/readiness fields use it.
         Ordinary background task counters and non-player object animation do not.

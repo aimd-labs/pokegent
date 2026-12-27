@@ -43,6 +43,7 @@ YES_NO = "dialog.yes_no"
 PARTY_EXIT_TASK = "Task_HandleFieldMoveExitAreaYesNoInput"
 PARTY_REPLACE_TASK = "Task_HandleReplaceMoveYesNoInput"
 PARTY_STOP_TASK = "Task_HandleStopLearningMoveYesNoInput"
+ANIMATION_CALLBACK = "CB2_PSA"  # src/pokemon_special_anim.c
 PARTY_CLOSE_TASK = "Task_ClosePartyMenuAfterText"
 MULTICHOICE = "dialog.multichoice"
 GRID_CHOICE = "dialog.grid_choice"
@@ -228,6 +229,14 @@ def party_close_message_waiting(ui: UiEvidence) -> bool:
         and any(t.func.name == PARTY_CLOSE_TASK and t.func.verified for t in ui.tasks.active)
         and any(w.window_id == 6 for w in ui.text.windows)
         and any(p.window_id == 6 and p.waiting_for_button for p in ui.text.printers)
+    )
+
+
+def animation_message_waiting(ui: UiEvidence) -> bool:
+    """A Pokemon shown alone (item used, move forgotten: "1, 2, and... Poof!") waits for A."""
+    return bool(
+        ui.valid and ui.main.valid and ui.text.valid and callback_name(ui) == ANIMATION_CALLBACK
+        and any(p.waiting_for_button for p in ui.text.printers)
     )
 
 
@@ -447,6 +456,10 @@ def classify(snapshot: StateSnapshot, text: DialogText | None = None) -> Verdict
              "source_task": PARTY_CLOSE_TASK},
         )
 
+    if cb == ANIMATION_CALLBACK:
+        waiting = animation_message_waiting(ui)
+        return Verdict(ADVANCE if waiting else PRINTING, 0.95, not waiting,
+                       {"callback": cb, "mechanism": "pokemon_animation"})
     if cb == "CB2_WhiteOut":
         return Verdict(WHITEOUT, 0.9, True, {"phase": "white_out_callback", "callback": cb})
     if cb in U.SEAGALLOP_CALLBACKS:

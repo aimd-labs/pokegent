@@ -209,13 +209,10 @@ choice still passes fresh legality, repeat, no-progress and unknown-scene recove
 as `queued` can still be rejected if the state changes before the wait closes; its next action feedback reports
 `status: stale` and `applied: false`. `queued` never means applied.
 
-The guard compares player position/facing/map (including the live avatar during forced or
-scripted movement), party, bag, flags, vars, storage, UI/menu selections, dialog page/printer
-state and battle phase/controllers. It excludes NPC objects, raw task data counters, play time,
-frame identity, previous keys, printer delays, battle RNG/dispatcher/script clocks and fade
-intensity. Derived menu cursors/readiness still count, even when sourced from task data.
-Fanfare countdowns retain their completion boundary. Missing required evidence and decode
-failures fail closed; fresh legality and RAM verification still apply.
+The guard compares one short list: the screen, the place, the selection, the text shown and the battle
+phase with HP, PP and status ([realtime idle](realtime-idle.md)). Everything else, such as animation
+bytes, money, flags or storage, cannot withdraw a decision. It is an early notice: missing required
+evidence and decode failures fail closed, and the executor compares the rebuilt frame before every input.
 
 A cheap comparison of the decoder's RAM dependencies precedes full decoding; pointer targets
 are tracked too. Background task counters, NPC movement, key samples and printer delays are

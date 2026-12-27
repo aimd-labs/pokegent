@@ -1951,6 +1951,7 @@ class ExternalDecider:
                 self._outcome = outcome
                 self._actions_since_decision.append(outcome)
                 self._agent_choice_pending = False
+                self._choice = None  # reported: a later withdrawal is not about this choice
                 self._condition.notify_all()
             finally:
                 self._autoplay_pending = None
