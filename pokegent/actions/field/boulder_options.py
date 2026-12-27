@@ -138,6 +138,15 @@ def _exit_goals(options: list[Option], state: MapState, objective: Any) -> tuple
             if at is not None:
                 out.append(Goal("reach", at))
             continue
+        # An item ball whose tile the boulders cut off (#1004, VictoryRoad_1F item:4 TM02):
+        # the ordinary item option stays needs_field_move, so plan the pushes to its tile the
+        # same way exits are planned.  The field frame re-plans the A-press once it is reachable.
+        if o.facts.get("reason") == "needs_field_move" and t.get("kind") == "item":
+            local_id = t.get("local_id")
+            obj = state.object_by_local_id(local_id) if isinstance(local_id, int) else None
+            if obj is not None:
+                out.append(Goal("reach", (obj.x, obj.y)))
+            continue
         if t.get("kind") == "warp":
             out.append(Goal("warp", (int(t["index"]),)))
         elif t.get("kind") == "edge":
