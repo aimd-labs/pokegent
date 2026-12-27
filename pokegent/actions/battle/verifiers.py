@@ -158,6 +158,33 @@ def item_used(ctx: VerifyContext) -> bool:
     )
 
 
+def ball_thrown(ctx: VerifyContext) -> bool:
+    """The ball left the bag AND the bag is closed behind it (the throw is on screen).
+
+    The bag count drops on USE while the bag window is still up and closing.  ``item_used``
+    accepted that moment, so the runner built the next frame on the closing bag: scene
+    ``battle.bag`` (ready, 0.94) with the single option ``back``, and the systemone's answer
+    was rejected stale twice per throw because the storage went unreadable, the ball count
+    changed and the fade started in the same second (live-1112, main-6b79919: 4 throws,
+    8 rejected battle.bag decisions — 02:44:55, 02:45:41, 02:46:05, 02:46:24Z).
+    A consumed ball is always followed by the bag closing, so waiting for that is safe.
+    """
+    _check_abort(ctx)
+    if not ctx.args.get("_done"):
+        return False
+    item = ctx.args["item_id"]
+
+    def qty(snapshot) -> int:
+        return sum(i.quantity for p in snapshot.bag for i in p.items if i.item_id == item)
+
+    if qty(ctx.after) >= qty(ctx.before):
+        return False
+    ui = ctx.after.ui
+    menu = ui.menu if ui is not None and getattr(ui, "valid", False) else None
+    bag = getattr(menu, "bag", None) if menu is not None else None
+    return not getattr(bag, "bag_open", False)
+
+
 def escape_committed(ctx: VerifyContext) -> bool:
     _check_abort(ctx)
     return bool(ctx.args.get("_done"))
@@ -248,7 +275,7 @@ def verifiers() -> tuple[VerifierSpec, ...]:
         VerifierSpec(R.PC_SWITCH, switch_done, max_frames=1500, max_wall_s=30.0, check_every=4),
         VerifierSpec(R.PC_SENDOUT, switch_done, max_frames=1500, max_wall_s=30.0, check_every=4),
         VerifierSpec(R.PC_ITEM, item_used, max_frames=1200, max_wall_s=25.0, check_every=4),
-        VerifierSpec(R.PC_BALL, item_used, max_frames=1200, max_wall_s=25.0, check_every=4),
+        VerifierSpec(R.PC_BALL, ball_thrown, max_frames=1200, max_wall_s=25.0, check_every=4),
         VerifierSpec(R.PC_ESCAPE, escape_committed, max_frames=600, max_wall_s=15.0, check_every=4),
         VerifierSpec(R.PC_TEXT, text_advanced, max_frames=120, check_every=2),
         VerifierSpec(R.PC_LEVELUP, text_advanced, max_frames=120, check_every=2),
