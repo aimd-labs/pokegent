@@ -97,7 +97,14 @@ KINDS: dict[str, ObstacleKind] = {
         "strength",
         "field_move",
         "strength",
-        "object_gone",   # was "strength_active": a boulder only clears when it physically moves
+        # Pressing A on a boulder runs EventScript_StrengthBoulder (data/scripts/field_moves.inc):
+        # with FLAG_SYS_USE_STRENGTH clear it asks to use STRENGTH and then only sets the flag
+        # ("X's STRENGTH made it possible to move boulders around!"); with the flag already set it
+        # answers "STRENGTH made it possible to move boulders around." and nothing changes. The
+        # boulder itself moves only when the player walks into it (the map_boulders push edges of
+        # boulder_plan / the navigation graph), never from this interaction. So the A-press
+        # completes when Strength is armed, not when the object disappears.
+        "strength_active",
         "Use Strength on the boulder",
         "strength",
     ),
