@@ -463,6 +463,23 @@ def _shop_objective_reason(world_view, resolved: ResolvedObjective, ident, world
     return f"unmet: {item_name} is not sold on {ident.name} (stock: {stock})"
 
 
+def _shop_clerk_context(world_view) -> list[dict]:
+    """The clerks on this map that sell something (#1001).
+
+    ``world_view.marts`` is ``((local_id, offers), ...)`` from the decoded ``pokemart``
+    command in each object's script.  The field options call the same person
+    ``talk:<local_id>``, so the frame names the pair: a model that has just whitened out
+    can see that ``talk:3`` is the Mart clerk without a Coach hint.
+    """
+    clerks: list[dict] = []
+    for local_id, offers in world_view.marts:
+        names = list(dict.fromkeys(offer.name for offer in offers if offer.name))
+        if not names:
+            continue
+        clerks.append({"option": f"talk:{local_id}", "sells": names[:16]})
+    return clerks
+
+
 def _start_menu_openable(ctx: BuildContext, snapshot) -> bool:
     """Whether this frame is a decoder-proven controllable overworld where START can open."""
     verdict = E.classify(snapshot) if snapshot.ui is not None else None
@@ -1634,6 +1651,8 @@ class FieldBuilder:
             if unmet:
                 context["unmet_success_probes"] = [self._probe_text(probe) for probe in unmet]
         if world_view is not None:
+            if world_view.marts:
+                context["shops"] = _shop_clerk_context(world_view)
             context["pokedex"] = {
                 "seen": world_view.dex.seen_count,
                 "caught": world_view.dex.caught_count,
