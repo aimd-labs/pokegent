@@ -958,7 +958,10 @@ class WorldAdapter:
             return False
         state = getattr(snapshot, "map", None)
         if map_key is not None:
-            result = self.map_reader.read_static(*map_key)
+            reader = getattr(self, "map_reader", None)
+            if reader is None:
+                return False
+            result = reader.read_static(*map_key)
             state = result.state if result.usable else None
         if state is None:
             return False
