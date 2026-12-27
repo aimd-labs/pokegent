@@ -63,6 +63,199 @@ def _status(value: int) -> str:
     )
 
 
+#: Missing-species rows a briefing names, and the wild locations shown for one species.
+DEX_TARGET_LIMIT = 8
+#: FireRed's Kanto Pokedex (national 1..151): the only entries a no-source count may name.
+KANTO_DEX_COUNT = 151
+DEX_TARGET_LOCATIONS = 2
+_WILD_METHOD_LABEL = {
+    "land": "land",
+    "water": "Surf",
+    "rock_smash": "Rock Smash",
+    "old_rod": "Old Rod",
+    "good_rod": "Good Rod",
+    "super_rod": "Super Rod",
+}
+
+
+def _map_key_label(key: Any) -> str:
+    """Readable place name for a ``(group, number)`` map key, or its ids when unnamed."""
+    try:
+        name = map_names.map_name(int(key[0]), int(key[1]))
+    except (KeyError, TypeError, ValueError, IndexError, RuntimeError):
+        name = None
+    if not name:
+        return f"map {key[0]}:{key[1]}"
+    return _map_label(name) or name
+
+
+def _dex_targets(
+    snapshot: Any, world: Any, tables: Any
+) -> tuple[list[dict[str, Any]], int] | None:
+    """Where the missing species can still be obtained, from the ROM sources.
+
+    ``wild_encounters`` and ``side_objectives.uncaught_species`` only describe the map the
+    player stands on, so a dex objective otherwise walks into routes whose rows are already
+    owned, or hunts a species that has no source at all.  Each row names one unowned species
+    with the ROM wild maps (method and slot chance) or the ROM gift / owned evolution source
+    that can still supply it; species without any of those are counted, not named.
+    """
+    pokedex = getattr(snapshot, "pokedex", None)
+    if pokedex is None or world is None or tables is None:
+        return None
+    if not hasattr(world, "wild_encounter_maps") or not hasattr(world, "wild_encounters"):
+        return None
+    owned = {int(number) for number in getattr(pokedex, "owned", ())}
+    if not owned:
+        return None
+    try:
+        species_rows = tuple(tables.all_species)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    if not species_rows:
+        return None
+    species: list[int] = []
+    numbers: dict[int, int] = {}
+    for row in species_rows:
+        try:
+            species_id = int(row.species_id)
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if species_id <= 0:
+            continue
+        try:
+            number = tables.national_dex(species_id)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            number = None
+        numbers[species_id] = int(number) if number else species_id
+        species.append(species_id)
+
+    # An owned species' next evolution is a missing entry without a search.
+    evolves_from: dict[int, int] = {}
+    if hasattr(tables, "evolutions_for"):
+        from pokegent.games.gen3.firered.rom.rom_tables import DRIVEABLE_EVOLUTION_METHODS
+
+        for base in species:
+            if numbers[base] not in owned:
+                continue
+            try:
+                rows = tables.evolutions_for(base)
+            except (KeyError, TypeError, ValueError):
+                continue
+            for row in rows:
+                target = int(getattr(row, "target_species", 0) or 0)
+                if (
+                    target not in numbers
+                    or numbers[target] in owned
+                    or target in evolves_from
+                    or getattr(row, "method", None) not in DRIVEABLE_EVOLUTION_METHODS
+                ):
+                    continue
+                evolves_from[target] = base
+
+    targets: list[dict[str, Any]] = []
+    wildless: list[int] = []
+    for species_id in species:
+        number = numbers[species_id]
+        if number in owned:
+            continue
+        best: dict[tuple[Any, str], float] = {}
+        try:
+            maps = world.wild_encounter_maps(species_id)
+        except (KeyError, TypeError, ValueError):
+            maps = ()
+        for map_key in maps:
+            try:
+                rows = world.wild_encounters(map_key)
+            except (KeyError, TypeError, ValueError):
+                continue
+            for row in rows:
+                if len(row) < 3 or row[1] != species_id:
+                    continue
+                method = str(row[0])
+                try:
+                    chance = float(row[2])
+                except (TypeError, ValueError):
+                    continue
+                key = (tuple(map_key), method)
+                if key not in best or chance > best[key]:
+                    best[key] = chance
+        if not best:
+            wildless.append(species_id)
+            continue
+        locations = sorted(
+            best.items(),
+            key=lambda item: (-item[1], _map_key_label(item[0][0]), item[0][1]),
+        )
+        where = [
+            {
+                "map": _map_key_label(map_key),
+                "method": _WILD_METHOD_LABEL.get(method, method),
+                "chance": round(chance, 2),
+            }
+            for (map_key, method), chance in locations[:DEX_TARGET_LOCATIONS]
+        ]
+        targets.append(
+            {
+                "species": number,
+                "name": _name(tables, "species_name", species_id, f"species {number}"),
+                "how": "wild",
+                "where": where,
+            }
+        )
+
+    gifts: dict[int, Any] = {}
+    if wildless and hasattr(world, "pokemon_gift_sources"):
+        try:
+            for source in world.pokemon_gift_sources(snapshot, None):
+                if getattr(source, "status", None) == "used":
+                    continue
+                gifts.setdefault(int(source.species), source)
+        except (AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+            gifts = {}
+    no_source = 0
+    for species_id in wildless:
+        number = numbers[species_id]
+        name = _name(tables, "species_name", species_id, f"species {number}")
+        if species_id in evolves_from:
+            base = evolves_from[species_id]
+            targets.append(
+                {
+                    "species": number,
+                    "name": name,
+                    "how": "evolve",
+                    "from": _name(tables, "species_name", base, f"species {numbers[base]}"),
+                }
+            )
+            continue
+        source = gifts.get(species_id)
+        if source is not None:
+            where: dict[str, Any] = {
+                "map": _map_key_label(source.map_key),
+                "status": getattr(source, "status", "unknown"),
+            }
+            if getattr(source, "level", None):
+                where["level"] = int(source.level)
+            targets.append(
+                {"species": number, "name": name, "how": "gift", "where": [where]}
+            )
+            continue
+        # The national dex lists 386 species, but most beyond Kanto exist only in trades the
+        # game cannot make; counting those would drown the Kanto leftovers that matter.
+        if number <= KANTO_DEX_COUNT:
+            no_source += 1
+
+    rank = {"evolve": 0, "gift": 1, "wild": 2}
+    targets.sort(
+        key=lambda row: (
+            rank.get(row["how"], 3),
+            -float(row["where"][0].get("chance", 0.0)) if row.get("where") else 0.0,
+            row["species"],
+        )
+    )
+    return targets[:DEX_TARGET_LIMIT], no_source
+
+
 #: Room for a full bag and all PC boxes of a normal game; read on request, not on every frame.
 BRIEFING_MAX_BYTES = 16384
 
@@ -97,6 +290,10 @@ def trim_briefing(result: dict[str, Any], *, max_bytes: int = BRIEFING_MAX_BYTES
                 changed = True
         if changed:
             mark("side_objectives")
+    dex_rows = result.get("dex_targets")
+    if isinstance(dex_rows, list) and len(dex_rows) > DEX_TARGET_LIMIT:
+        result["dex_targets"] = dex_rows[:DEX_TARGET_LIMIT]
+        mark("dex_targets")
     pc = result.get("pc_highlights")
     if isinstance(pc, list) and len(pc) > 6:
         result["pc_highlights"] = pc[:6]
@@ -429,6 +626,9 @@ def build_briefing(
             }
             for row in world_view.dex.encounters
         ]
+    dex_rows = _dex_targets(snapshot, world, tables)
+    if dex_rows is not None:
+        result["dex_targets"], result["dex_no_source"] = dex_rows
     summary = f"At {_map_label(location) or 'an unknown place'} with {len(team)} Pokémon."
     if objective is not None:
         try:
