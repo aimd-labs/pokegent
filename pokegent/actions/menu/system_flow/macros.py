@@ -1193,6 +1193,50 @@ def _pc_menu_choice_for(menus):
     return choose
 
 
+def _pc_item_row(ctx: StepContext):
+    """Choose one row of a boxed Pokemon's item menu (MOVE ITEMS, storage_menu phase).
+
+    The rows come from the same rule the builder used (``build_pc.typed_item_menu_rows``: the
+    pointed Pokemon's held item and the sMenu's own count), so the cursor model can only be
+    decoded when the prediction still matches the screen; a moved item (GIVE/SWITCH) or any other
+    mismatch raises CursorMismatch and no key is sent.
+    """
+    from types import SimpleNamespace
+
+    from pokegent.actions.menu.system_flow import build_pc
+
+    key = str(ctx.args["stable_key"])
+
+    def model(snapshot):
+        rows = build_pc.typed_item_menu_rows(snapshot)
+        if not rows:
+            return None
+        entries = tuple(SimpleNamespace(stable_key=k, label=label) for k, label in rows)
+        return _cursor_model(snapshot, entries, "pc.storage.item_menu")
+
+    yield from select_menu_entry(
+        ctx,
+        key,
+        model,
+        tap=lambda button: Tap(button, hold_frames=HOLD, wait_frames=RELEASE),
+        max_moves=8,
+    )
+    yield WaitUntil(
+        lambda current: _item_menu_closed(current.snapshot),
+        failure_reason="the item menu of the boxed Pokemon did not close",
+        max_frames=1200,
+        max_wall_s=60.0,
+        check_every=CHECK_EVERY,
+    )
+
+
+def _item_menu_closed(snapshot) -> bool:
+    """The storage mon menu is no longer on the screen (sMenu.windowInUse clear)."""
+    ui = getattr(snapshot, "ui", None)
+    menu = ui.menu.menu if ui is not None and getattr(ui, "valid", False) else None
+    return menu is None or not menu.window_in_use
+
+
 def _generic_yes_no(snapshot) -> bool:
     ui = snapshot.ui
     return bool(
@@ -1567,6 +1611,21 @@ def executor_specs(foreign: frozenset[str] = frozenset(), menus=None) -> tuple[E
             max_frames=2400,
             settle_frames=2400,
             settle_wall_s=120.0,
+            macro_manages_busy=True,
+        ),
+        ExecutorSpec(
+            R.REF_PC_ITEM_ROW,
+            ExecutionKind.MACRO,
+            _pc_item_row,
+            args={
+                "row": Arg(int, min=0, max=6),
+                "stable_key": Arg(str),
+            },
+            allowed_scenes=frozenset({R.PC_MAIN}),
+            max_inputs=8,
+            max_frames=1800,
+            settle_frames=1800,
+            settle_wall_s=90.0,
             macro_manages_busy=True,
         ),
         ExecutorSpec(

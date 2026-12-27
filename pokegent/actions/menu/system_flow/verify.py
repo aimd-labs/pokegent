@@ -270,6 +270,13 @@ def _item_quantity(snapshot, item_id: int, *, pc: bool) -> int:
     return sum(int(item.quantity) for item in items if int(item.item_id) == item_id)
 
 
+def _pc_item_menu_closed(v: VerifyContext) -> bool:
+    """The storage mon menu closed after its row was chosen (sMenu.windowInUse clear)."""
+    ui = getattr(v.after, "ui", None)
+    menu = ui.menu.menu if ui is not None and getattr(ui, "valid", False) else None
+    return menu is None or not menu.window_in_use
+
+
 def _pc_item_changed(v: VerifyContext) -> bool:
     item_id = int(v.args["item_id"])
     direction = str(v.args["direction"])
@@ -420,6 +427,7 @@ def verifier_specs(foreign: frozenset[str] = frozenset()) -> tuple[VerifierSpec,
             failure_reason=lambda v: "move_cancel_prompt_not_observed",
         ),
         VerifierSpec(R.POST_PC_ITEM_CHANGED, _pc_item_changed, max_frames=2400, max_wall_s=120.0),
+        VerifierSpec(R.POST_MENU_CLOSED, _pc_item_menu_closed, max_frames=600, max_wall_s=30.0),
         VerifierSpec(R.POST_FIELD_FREE, _field_free_unchanged, max_frames=900, max_wall_s=60.0),
         # FireRed can spend just over 1,000 frames printing the storage-menu farewell before
         # exposing the choice box.  Keep this bounded, but allow that documented transition.

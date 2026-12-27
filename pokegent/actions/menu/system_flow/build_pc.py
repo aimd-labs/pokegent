@@ -169,6 +169,59 @@ def _menu_count(snapshot: Any) -> int | None:
     return menu.max_cursor_pos - menu.min_cursor_pos + 1
 
 
+#: ``storage.box_option`` while FireRed's storage is in OPTION_MOVE_ITEMS (held items).
+ITEMS = 3
+#: ITEM_ORANGE_MAIL .. ITEM_RETRO_MAIL: ``ItemIsMail`` in pret/pokefirered item.h.
+_MAIL_ITEMS = frozenset(range(121, 133))
+
+
+def _item_menu_mon(snapshot: Any) -> Any:
+    """The boxed Pokemon under the storage cursor (area and place counted from 0 as in RAM)."""
+    storage = getattr(snapshot, "storage", None)
+    if storage is None:
+        return None
+    area, at = getattr(storage, "cursor_area", None), getattr(storage, "cursor_position", None)
+    if area != 0 or at is None:
+        return None
+    box = int(storage.current_box)
+    boxes = storage.boxes
+    if 0 <= box < len(boxes) and 0 <= int(at) < len(boxes[box]):
+        return boxes[box][int(at)]
+    return None
+
+
+def item_menu_rows(mon: Any) -> tuple[tuple[str, str], ...] | None:
+    """The rows the storage mon menu shows in MOVE ITEMS, with no item being carried.
+
+    pret/pokefirered ``src/pokemon_storage_system_data.c::SetMenuTextsForItem``: an egg has no
+    menu; a mon without a held item offers GIVE and CANCEL; a held non-mail item offers TAKE, BAG,
+    INFO and CANCEL; mail offers INFO and CANCEL. The rows are only offered when their count
+    matches the menu on the screen (``typed_item_menu_rows``), so the item-being-moved menu
+    (GIVE/SWITCH) and any unknown state offer nothing instead of a guess.
+    """
+    if mon is None or getattr(mon, "is_egg", False):
+        return None
+    if int(getattr(mon, "species", 0) or 0) <= 0:
+        return None
+    item = int(getattr(mon, "held_item", 0) or 0)
+    if item == 0:
+        return (("give", "Give"), ("cancel", "Cancel"))
+    if item in _MAIL_ITEMS:
+        return (("info", "Info"), ("cancel", "Cancel"))
+    return (("take", "Take"), ("bag", "Bag"), ("info", "Info"), ("cancel", "Cancel"))
+
+
+def typed_item_menu_rows(snapshot: Any) -> tuple[tuple[str, str], ...] | None:
+    """The mon menu rows the typed builder can prove: MOVE ITEMS mode and the menu's own count."""
+    storage = getattr(snapshot, "storage", None)
+    if storage is None or getattr(storage, "box_option", None) != ITEMS:
+        return None
+    rows = item_menu_rows(_item_menu_mon(snapshot))
+    if rows is None or _menu_count(snapshot) != len(rows):
+        return None
+    return rows
+
+
 def _box_content_facts(storage: Any) -> tuple[dict[str, Any], ...]:
     if storage is None:
         return ()
@@ -742,7 +795,9 @@ def pc_main(
     if evidence.get("menu") == "pc_storage" and storage is not None:
         if ctx.open and evidence["phase"] != "storage":
             return screen.question(snapshot, verdict)
-        if evidence["phase"] == "storage_menu":  # without the open mode B is the only answer
+        if evidence["phase"] == "storage_menu" and not (
+            not ctx.open and typed_item_menu_rows(snapshot) is not None
+        ):  # without the open mode B is the only answer (MOVE ITEMS rows are modelled below)
             phase = "storage_error" if int(storage.ui_state) == 2 else "storage_other"
             verdict = replace(verdict, evidence={**evidence, "phase": phase})
     if ctx.open and evidence.get("menu") in {"player_pc", "player_pc_items"}:
@@ -980,6 +1035,62 @@ def _pc_main(
                     facts={"operation": "move", "move_phase": "cancel", "escape": True},
                 )
             )
+    if mode == ITEMS and storage is not None:
+        # MOVE ITEMS (OPTION_MOVE_ITEMS): A on a boxed Pokemon opens its item menu
+        # (SetMenuTextsForItem); the rows are then on the screen with the cursor in the sMenu.
+        if phase == "storage_menu":
+            for index, (key, label) in enumerate(typed_item_menu_rows(snapshot) or ()):
+                actions.append(
+                    Option(
+                        id=f"row:{key}",
+                        label=label,
+                        description=f"Choose {label} in the open menu of the boxed Pokemon.",
+                        legality=Legality.LEGAL,
+                        executor_ref=R.REF_PC_ITEM_ROW,
+                        executor_args={"row": index, "stable_key": key},
+                        postcondition_ref=R.POST_MENU_CLOSED,
+                        risk=Risk.LOW,
+                        verb=key.upper(),
+                        action_contract=ActionContract(cursor_key=f"pc.items.menu:{key}"),
+                        facts={
+                            "operation": "items",
+                            "menu": "pc_storage",
+                            "phase": phase,
+                            "row": index,
+                            "row_key": key,
+                            "escape": key == "cancel",
+                        },
+                    )
+                )
+        elif phase == "storage":
+            box = int(storage.current_box)
+            for slot, mon in enumerate(storage.boxes[box]):
+                if mon is None:
+                    continue
+                facts = facts_for(mon)
+                facts.update(
+                    {
+                        "box": box,
+                        "slot": slot,
+                        "menu": "pc_storage",
+                        "operation": "items",
+                        "held_item": int(getattr(mon, "held_item", 0) or 0),
+                    }
+                )
+                actions.append(
+                    Option(
+                        id=f"menu:{int(mon.personality)}",
+                        label=f"Open the menu of {_mon_label(facts)}",
+                        description="Put the storage cursor on it and press A: its own menu opens.",
+                        legality=Legality.LEGAL,
+                        executor_ref=screen.REF_MENU,
+                        executor_args={"box": box, "place": slot, "pid": int(mon.personality)},
+                        postcondition_ref=screen.POST_MENU,
+                        risk=Risk.LOW,
+                        verb="MENU",
+                        facts=facts,
+                    )
+                )
     return FrameDraft(
         options=(back, *actions, back_to_menu) if back_to_menu is not None else (back, *actions),
         state_fingerprint=fingerprint(
