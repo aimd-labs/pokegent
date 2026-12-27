@@ -14,6 +14,9 @@ import pytest
 
 from pokegent.actions._exec.models import Advance, Tap, WaitUntil
 from pokegent.actions.field import macros
+from pokegent.actions.items.options import ItemOptionBuilder
+from pokegent.games.gen3.firered.reader.schemas import VarTable
+from pokegent.games.gen3.firered.rom import constants as C
 
 
 class _FreeFieldScreen:
@@ -135,3 +138,14 @@ def test_free_field_is_the_only_exit():
     assert macros._free_field_observation(_FreeFieldScreen.free())
     assert not macros._free_field_observation(_FreeFieldScreen.message_box())
     assert not macros._free_field_observation(_FreeFieldScreen.start_menu())
+
+
+@pytest.mark.parametrize("left", [0, 1, 200])
+def test_a_repel_is_of_no_use_while_an_earlier_one_works(left):
+    """The game only answers that the effect lingers, and takes nothing from the bag."""
+    record = SimpleNamespace(capability=SimpleNamespace(field_action="repel"))
+    table = VarTable(nonzero=((C.VAR_REPEL_STEP_COUNT, left),) if left else ())
+    verdict = ItemOptionBuilder._without_target(
+        None, SimpleNamespace(vars=table), record, "field", None)
+    assert verdict.chooseable is (left == 0)
+    assert (f"{left} steps" in verdict.reason) is (left > 0)

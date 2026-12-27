@@ -17,6 +17,7 @@ The [document index](docs/README.md) finds the rest. For a run that cannot go on
 ## In short
 
 - The agent plays like a person. Never refuse a goal or hide a choice to work around a gap.
+- `tests/test_open_play_rules.py` holds what open play must never lose. If it turns red, the change is wrong.
 - Reproduce on current `main` first. Fix the general rule, once, in one place.
 - An action is checked before the input and verified in memory after it. An unknown state is never treated
   as a legal action; the agent gets the screen and the buttons instead.

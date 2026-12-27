@@ -103,9 +103,9 @@ def test_a_yes_no_task_still_wins_over_the_window_claim():
 def test_the_window_only_claim_serves_both_answers():
     draft = DialogBuilder().build(
         SimpleNamespace(snapshot=_snap(ui=_yes_no_ui()), scene=_scene(), goal_id=None,
-                        objective_kind=None)
+                        objective_kind=None, open=True)
     )
-    assert [option.id for option in draft.options] == ["yes", "no"]
+    assert [option.id for option in draft.options if option.legality.chooseable] == ["yes", "no"]
 
 
 def test_a_bare_stale_window_id_is_not_a_prompt():

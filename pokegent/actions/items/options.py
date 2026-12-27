@@ -10,6 +10,7 @@ from pokegent.games.gen3 import mechanics_constants as K
 from pokegent.games.gen3.firered.maps.map_motion import _collision
 from pokegent.games.gen3.firered.maps.map_schema import snapshot_map_identity
 from pokegent.games.gen3.firered.maps.map_surf import LAND_ELEVATION
+from pokegent.games.gen3.firered.rom import constants as C
 from pokegent.games.gen3.firered.rom.item_catalog import (
     EffectClass,
     ItemCatalog,
@@ -529,7 +530,13 @@ class ItemOptionBuilder:
             )
             return ItemVerdict(Legality.LEGAL, facts=facts)
         if context == "field" and action == "repel":
-            facts["outcome"] = "starts or extends Repel's encounter protection"
+            # src/item_use.c FieldUseFunc_Repel: while one works, the game only says so.
+            table = getattr(snapshot, "vars", None)
+            left = table.get(C.VAR_REPEL_STEP_COUNT) if table is not None else 0
+            if left:
+                why = f"an earlier Repel still works for {left} steps"
+                return ItemVerdict(Legality.UNAVAILABLE, why, facts)
+            facts["outcome"] = "starts Repel's encounter protection"
             return ItemVerdict(Legality.LEGAL, facts=facts)
         if context == "field" and action == "rod":
             state = getattr(snapshot, "map", None)

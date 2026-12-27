@@ -73,6 +73,7 @@ FLAG_SYS_CAN_LINK_WITH_RS = SYS_FLAGS + 0x44
 FLAG_WORLD_MAP_ONE_ISLAND = SYS_FLAGS + 0x9B
 VAR_NATIONAL_DEX = 0x404E
 NATIONAL_DEX_VAR_VALUE = 0x6258  # EnableNationalPokedex(); the SaveBlock2 magic is not read
+VAR_REPEL_STEP_COUNT = 0x4020
 # Celio's scene: 1 met (Tri-Pass), 3 detour done, 4 Ruby requested, 5 Ruby given (Rainbow Pass),
 # 6 Sapphire given (Network Machine restored), 7 quest done.
 VAR_MAP_SCENE_ONE_ISLAND_POKEMON_CENTER_1F = 0x4076

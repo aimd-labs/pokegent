@@ -401,9 +401,15 @@ class DialogBuilder:
         # Every yes/no adapter option participates in the common affirmative-first
         # ordering contract, including prompts that are not START-menu prompts.
         yes_facts = {**yes_facts, "affirmative": True}
+        if ctx.open:  # a person can always give either answer; what it costs is said with it
+            yes_leg = no_leg = Legality.LEGAL
+            if learning_task is not None and stopping:
+                no_effect = "Returns to the question whether to replace a move."
+            elif learning_task is not None:
+                yes_effect = "Opens the known moves; none is lost until one is chosen."
         irreversible_yes = (
             info.kind is PromptKind.DESTRUCTIVE or info.irreversible
-        ) and yes_leg.chooseable
+        ) and yes_leg.chooseable and learning_task is None  # the move picker still follows
         no_facts = {
             k: v
             for k, v in yes_facts.items()
