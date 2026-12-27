@@ -3620,8 +3620,8 @@ class FieldMacros:
         """Walk to the planned surf-side tile and invoke Waterfall there.
 
         The route supplies the exact facing tile; this deliberately does not search for a
-        nearby waterfall.  The dialog family owns the ROM's confirmation prompt, after which
-        the field action's postcondition observes the resulting top-side position.
+        nearby waterfall.  The dialog family owns the ROM's confirmation prompt, and
+        its YES verifies the arrival above the waterfall.
         """
         source = (ctx.args["source_x"], ctx.args["source_y"])
         direction = ctx.args["direction"]

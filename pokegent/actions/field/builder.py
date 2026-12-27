@@ -3261,8 +3261,8 @@ class FieldBuilder:
                         label="Climb the waterfall",
                         description=(
                             f"Use Waterfall while surfing from ({source.x},{source.y}) "
-                            f"toward the planned waterfall tile ({destination.x},{destination.y}); "
-                            "arrival at the top is verified from map RAM."
+                            f"toward the planned waterfall tile ({destination.x},{destination.y}). "
+                            "The game asks first; after YES the climb goes to the top."
                         ),
                         legality=Legality.LEGAL,
                         facts={
@@ -3288,7 +3288,8 @@ class FieldBuilder:
                             "destination_x": destination.x,
                             "destination_y": destination.y,
                         },
-                        postcondition_ref=PC_WATERFALL,
+                        # It opens the game's question; the YES owns the arrival.
+                        postcondition_ref=PC_INTERACTION,
                         verb="USE_WATERFALL",
                     )
                 )

@@ -119,17 +119,19 @@ def interaction_started(ctx: VerifyContext) -> bool:
 
 
 def waterfall_failure_reason(ctx: VerifyContext) -> str | None:
-    after = ctx.after.map
-    before = ctx.before.map
-    if after is None or after.player is None or before is None:
+    """Waterfall lifts the player up the whole face in one go and leaves them above it, in the
+    column they started in. The route plans one tile at a time, so its next tile is no arrival."""
+    after, before = ctx.after.map, ctx.before.map
+    if after is None or after.player is None or before is None or before.player is None:
         return "waterfall_arrival_unreadable"
     if _key(after) != _key(before):
         return "waterfall_arrival_map_changed"
-    destination = ctx.option.facts.get("waterfall_destination")
-    if destination is None:
-        destination = (ctx.args["destination_x"], ctx.args["destination_y"])
-    if (after.player.avatar_x, after.player.avatar_y) != tuple(destination):
+    start, now = before.player, after.player
+    if now.avatar_x != start.avatar_x or now.avatar_y >= start.avatar_y:
         return "waterfall_arrival_mismatch"
+    if (now.moving or now.tile_transition_state != 0
+            or behavior_info(after.behavior(now.avatar_x, now.avatar_y)).waterfall):
+        return "waterfall_still_climbing"
     return None
 
 
