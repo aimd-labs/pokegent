@@ -538,12 +538,10 @@ def validate(
     found.extend(_check_event_claims(objective, probes))
     if found:
         return Validation(False, tuple(found), None, objective)
-    if objective.kind == "shop":
-        admission = _shop_admission_reason(target, directory, observation)
-        if admission is not None:
-            return Validation(False, (admission,), None, objective)
     navigation_target: ResolvedTarget | None = None
     navigation_reason: str | None = None
+    if objective.kind == "shop":  # a hint: the shop may be behind a door of the named place
+        navigation_reason = _shop_absence(target, directory, observation)
     badge = next(
         (probe.badge for probe in objective.success_probes if isinstance(probe, BadgeProbe)),
         None,
@@ -569,12 +567,12 @@ def validate(
     )
 
 
-def _shop_admission_reason(
+def _shop_absence(
     target: ResolvedTarget,
     directory: MapDirectory | None,
     observation: Callable[[], ShopObservation | None] | None,
-) -> Reason | None:
-    """A negative SHOP fact only; every missing or failed input stays UNKNOWN."""
+) -> str | None:
+    """Nobody on the named map sells it; every missing or failed input stays UNKNOWN."""
     if observation is None or target.map_key is None:
         return None
     if not isinstance(target.item, int) or isinstance(target.item, bool):
@@ -596,14 +594,13 @@ def _shop_admission_reason(
         facts = stock(*target.map_key)
     except Exception:  # optional admission fact: never suppress ordinary validation
         return None
-    detail = absent_from_possible_stock(
+    return absent_from_possible_stock(
         map_key=target.map_key,
         item_id=target.item,
         quantity=wanted,
         observation=current,
         facts=facts,
     )
-    return Reason("shop_method_unavailable", "target.item", detail) if detail else None
 
 
 def _check_target(
