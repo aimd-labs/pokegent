@@ -267,6 +267,19 @@ def resolve_map(name: str) -> tuple[int, int] | None:
 _FLOOR_TOKEN = re.compile(r"^[a-z]*\d+[a-z]*$", re.I)
 
 
+def _is_floor_of(label: str, raw: str) -> bool:
+    """Whether the map ``label`` is a floor of the place ``raw``, in any spelling of it.
+
+    The label is cut at its words, so "Route 10" is no floor of "Route 1".
+    """
+    words = [names.fold(word) for word in map_names.map_label(label).split()]
+    place = normalize_map_name(raw)
+    while len(words) > 1 and _FLOOR_TOKEN.match(words.pop()):
+        if "".join(words) == place:
+            return True
+    return False
+
+
 def prefer_standing_floor(
     raw: str,
     standing: tuple[int, int] | None,
@@ -279,9 +292,7 @@ def prefer_standing_floor(
     floor whose readable name begins with the same words ("Victory Road 2F") and the
     remaining tokens are floor suffixes, the standing floor is the intended target --
     routing to the lowest floor is often impossible (the frame then reports "no way
-    to Victory Road 1F is known from here").  Word-token matching keeps ``"Route 1"``
-    from preferring ``"Route 10"`` and an exact "Victory Road 2F" from hijacking a
-    different floor.
+    to Victory Road 1F is known from here").
 
     ``standing_name`` is the standing map's pret identity name (``VictoryRoad_2F``);
     it is always available offline.  When callers omit it (isolated rule tests), the
@@ -296,19 +307,7 @@ def prefer_standing_floor(
             label = None  # no local map index: fail open
     else:
         label = map_names.map_label(standing_name)
-    if not label:
-        return None
-    raw_words = [names.fold(word) for word in raw.split() if word.strip()]
-    here_words = [names.fold(word) for word in map_names.map_label(label).split()]
-    if (
-        not raw_words
-        or len(raw_words) >= len(here_words)
-        or here_words[: len(raw_words)] != raw_words
-    ):
-        return None
-    if not all(_FLOOR_TOKEN.match(word) for word in here_words[len(raw_words):]):
-        return None
-    return standing
+    return standing if label and _is_floor_of(label, raw) else None
 
 
 @lru_cache(maxsize=64)
@@ -318,27 +317,12 @@ def _family_floors(raw: str) -> tuple[tuple[int, int], ...]:
     Empty when ``raw`` is not a bare family name or the map index is unavailable
     (fail open: callers then keep the stateless first-floor resolution).
     """
-    raw_words = [names.fold(word) for word in raw.split() if word.strip()]
-    if not raw_words:
-        return ()
     try:
         keys = sorted(set(_name_index().values()))
         labels = {key: map_names.map_name(*key) for key in keys}
     except Exception:  # no local map index: fail open
         return ()
-    floors: list[tuple[int, int]] = []
-    for key in keys:
-        label = labels.get(key)
-        if not label:
-            continue
-        words = [names.fold(word) for word in map_names.map_label(label).split()]
-        if (
-            len(words) > len(raw_words)
-            and words[: len(raw_words)] == raw_words
-            and all(_FLOOR_TOKEN.match(word) for word in words[len(raw_words):])
-        ):
-            floors.append(key)
-    return tuple(floors)
+    return tuple(key for key, label in labels.items() if label and _is_floor_of(label, raw))
 
 
 def bare_family_name(raw: str) -> bool:
