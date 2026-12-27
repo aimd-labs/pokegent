@@ -7,6 +7,7 @@ other field moves waited for the list; Dig and Teleport did not.
 
 import pytest
 from test_field_move_confirm_closes_party import (
+    DESTINATION,
     _ctx,
     _party,
     _party_open_view,
@@ -63,9 +64,10 @@ def _action_window(cursor=0, maximum=1):
 
 
 def _map_state():
-    state = _state(())
+    """Where the save block says Dig ends."""
+    state, (group, number) = _state(()), DESTINATION.map_key
     return state.model_copy(
-        update={"identity": state.identity.model_copy(update={"group": 1, "number": 87})}
+        update={"identity": state.identity.model_copy(update={"group": group, "number": number})}
     )
 
 
