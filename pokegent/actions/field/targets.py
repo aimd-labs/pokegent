@@ -522,17 +522,23 @@ def grass_patches(state: MapState) -> list[tuple[tuple[int, int], ...]]:
     return patches
 
 
-def _standable(search: N.Search, xy: tuple[int, int]) -> bool:
-    """Can a training run stop on ``xy``? Reachable **and** not a terminal node.
+def _standable(nav: N.Navigator, search: N.Search, xy: tuple[int, int]) -> bool:
+    """Can a training run stop on ``xy``? Reachable, and stepping on it stays in the map.
 
     ``plan_target`` refuses a terminal node (a warp event or a map-connection ring tile: the
     path ends there because stepping on it leaves the map) as a standing place for a ``none``
     target, while ``nav.step`` still walks onto it.  A run endpoint taken from such a tile is
     offered as executable and then fails ``unreachable:no_path`` at its second hop (Victory Road
     1F, the stairs tile at 11:20: train:10:20, live-1100/live-1103).
+
+    The terminal node test alone is not enough: when the player happens to stand ON the stairs
+    tile it is the search start at cost 0 and never marked terminal, so the pair was offered
+    again (live-1104 00:15:03Z after the first fix).  Ask the tile itself instead.
     """
     node = search.best_at(*xy)
-    return node is not None and node not in search.terminal
+    if node is None:
+        return False
+    return nav.warp_at(xy[0], xy[1], node[2]) is None and node not in search.terminal
 
 
 def grass_targets(
@@ -553,11 +559,11 @@ def grass_targets(
     search = nav.search()
     surf_search = None
     for patch in grass_patches(state):
-        on_foot = [xy for xy in patch if _standable(search, xy)]
+        on_foot = [xy for xy in patch if _standable(nav, search, xy)]
         if len(on_foot) < 2 and len(patch) >= 2 and surf_capable:
             if surf_search is None:
                 surf_search = _surf_reachable_search(nav)
-            on_foot = [xy for xy in patch if _standable(surf_search, xy)]
+            on_foot = [xy for xy in patch if _standable(nav, surf_search, xy)]
         if len(on_foot) < 2:
             continue
         first, last = on_foot[0], on_foot[-1]
@@ -602,12 +608,12 @@ def cave_training_targets(state: MapState, nav: N.Navigator) -> list[Target]:
     direction = {(1, 0): "E", (0, 1): "S"}
     reverse = {"E": "W", "S": "N"}
     for first in sorted(floor):
-        if not _standable(search, first):
+        if not _standable(nav, search, first):
             continue
         node = search.best_at(*first)
         for vector, facing in direction.items():
             last = first[0] + vector[0], first[1] + vector[1]
-            if last not in floor or not _standable(search, last):
+            if last not in floor or not _standable(nav, search, last):
                 continue
             forward = nav.step(node, facing)
             if forward is None or forward[0][:2] != last:

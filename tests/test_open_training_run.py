@@ -115,13 +115,14 @@ STAIRS = WarpInfo(
 )  # fmt: skip
 
 
-def test_a_warp_tile_is_never_an_endpoint_of_the_run():
+@pytest.mark.parametrize("at", [(0, 0), (1, 0)], ids=["beside the stairs", "on the stairs"])
+def test_a_warp_tile_is_never_an_endpoint_of_the_run(at):
     """A stairs tile carries the land encounter attribute but ends the path (Victory Road 1F,
-    train:10:20 next to the 11:20 stairs): the builder must not offer it as a run endpoint."""
-    state = cave().model_copy(update={"warps": (STAIRS,)})
+    train:10:20 next to the 11:20 stairs): the builder must not offer it as a run endpoint,
+    including when the player stands on it and it is the search start (live-1104 00:15:03Z)."""
+    state = cave(at=at).model_copy(update={"warps": (STAIRS,)})
     nav = Navigator(state)
     search = nav.search()
-    assert search.best_at(1, 0) in search.terminal
     for target in targets.cave_training_targets(state, nav):
         for approach in target.approaches:
             assert approach.stand != (1, 0)
