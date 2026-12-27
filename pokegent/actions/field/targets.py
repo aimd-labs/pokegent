@@ -522,6 +522,19 @@ def grass_patches(state: MapState) -> list[tuple[tuple[int, int], ...]]:
     return patches
 
 
+def _standable(search: N.Search, xy: tuple[int, int]) -> bool:
+    """Can a training run stop on ``xy``? Reachable **and** not a terminal node.
+
+    ``plan_target`` refuses a terminal node (a warp event or a map-connection ring tile: the
+    path ends there because stepping on it leaves the map) as a standing place for a ``none``
+    target, while ``nav.step`` still walks onto it.  A run endpoint taken from such a tile is
+    offered as executable and then fails ``unreachable:no_path`` at its second hop (Victory Road
+    1F, the stairs tile at 11:20: train:10:20, live-1100/live-1103).
+    """
+    node = search.best_at(*xy)
+    return node is not None and node not in search.terminal
+
+
 def grass_targets(
     state: MapState, nav: N.Navigator, *, surf_capable: bool = False
 ) -> list[Target]:
@@ -540,14 +553,14 @@ def grass_targets(
     search = nav.search()
     surf_search = None
     for patch in grass_patches(state):
-        on_foot = any(search.best_at(*xy) is not None for xy in patch)
-        if not on_foot and len(patch) >= 2 and surf_capable:
+        on_foot = [xy for xy in patch if _standable(search, xy)]
+        if len(on_foot) < 2 and len(patch) >= 2 and surf_capable:
             if surf_search is None:
                 surf_search = _surf_reachable_search(nav)
-            on_foot = any(surf_search.best_at(*xy) is not None for xy in patch)
-        if len(patch) < 2 or not on_foot:
+            on_foot = [xy for xy in patch if _standable(surf_search, xy)]
+        if len(on_foot) < 2:
             continue
-        first, last = patch[0], patch[-1]
+        first, last = on_foot[0], on_foot[-1]
         out.append(
             Target(
                 f"grass:{first[0]}:{first[1]}",
@@ -589,12 +602,12 @@ def cave_training_targets(state: MapState, nav: N.Navigator) -> list[Target]:
     direction = {(1, 0): "E", (0, 1): "S"}
     reverse = {"E": "W", "S": "N"}
     for first in sorted(floor):
-        node = search.best_at(*first)
-        if node is None:
+        if not _standable(search, first):
             continue
+        node = search.best_at(*first)
         for vector, facing in direction.items():
             last = first[0] + vector[0], first[1] + vector[1]
-            if last not in floor:
+            if last not in floor or not _standable(search, last):
                 continue
             forward = nav.step(node, facing)
             if forward is None or forward[0][:2] != last:
@@ -603,8 +616,6 @@ def cave_training_targets(state: MapState, nav: N.Navigator) -> list[Target]:
             if back is None or back[0][:2] != first:
                 continue
             last_node = search.best_at(*last)
-            if last_node is None:
-                continue
             pairs.append((min(search.cost[node], search.cost[last_node]),
                           max(search.cost[node], search.cost[last_node]), first, last))  # fmt: skip
     if not pairs:
@@ -655,7 +666,11 @@ def water_training_targets(state: MapState, nav: N.Navigator) -> list[Target]:
             if not tile.surfable:
                 continue
             node = search.best_at(x, y)
-            if node is not None and is_swimmer(nav, node):  # is_swimmer excludes waterfalls
+            if (
+                node is not None
+                and node not in search.terminal
+                and is_swimmer(nav, node)  # is_swimmer excludes waterfalls
+            ):
                 reachable.add((x, y))
     if len(reachable) < 2:
         return []
