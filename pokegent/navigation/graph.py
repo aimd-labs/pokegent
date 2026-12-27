@@ -412,9 +412,10 @@ class NavigationGraph:
         self._on_load_warp_openings = self._effect_on_load_warp_openings()
         self._on_load_barrier_labels = self._effect_on_load_barrier_labels()
         self._on_load_metatiles = self._effect_on_load_metatiles()
+        self._on_load_layouts = self._effect_on_load_layouts()
         self._stateful_flags = frozenset(
             flag
-            for rows in self._on_load_metatiles.values()
+            for rows in (*self._on_load_metatiles.values(), *self._on_load_layouts.values())
             for flags, _command in rows
             for flag in flags
         )
@@ -658,6 +659,20 @@ class NavigationGraph:
         state = self.state(map_key, live)
         if state is None or not capabilities.flags_known:
             return state
+        layout_rows = (getattr(self, "_on_load_layouts", None) or {}).get(map_key, ())
+        if layout_rows:
+            chosen = next(
+                (
+                    layout
+                    for flags, layout in reversed(layout_rows)
+                    if all(flag in capabilities.flags for flag in flags)
+                ),
+                None,
+            )
+            if chosen is not None and state.identity.layout_id != chosen:
+                swapped = self._layout_state(map_key, chosen)
+                if swapped is not None:
+                    state = swapped
         rows = self._on_load_metatiles.get(map_key, ())
         if not rows:
             return state
@@ -2146,6 +2161,63 @@ class NavigationGraph:
             if rows:
                 result[key] = tuple(sorted(rows, key=lambda row: (row[0], row[1].source)))
         return result
+
+    def _effect_on_load_layouts(
+        self,
+    ) -> dict[tuple[int, int], tuple[tuple[tuple[int, ...], int], ...]]:
+        """Layouts a map script swaps in with ``setmaplayoutindex`` (#1014).
+
+        Seafoam B4F switches to its current-stopped layout when both boulders are down
+        (pret: ON_TRANSITION ``call_if_set FLAG_STOPPED_SEAFOAM_B4F_CURRENT`` ->
+        ``setmaplayoutindex``).  The static map keeps the header layout; the rows below name
+        the positive flag state that selects an alternate ``gMapLayouts`` id.
+        """
+        result: dict[tuple[int, int], tuple[tuple[tuple[int, ...], int], ...]] = {}
+        for key in self.maps:
+            rows = {
+                (
+                    tuple(
+                        sorted(
+                            0x500 + guard.subject if guard.kind == "trainer" else guard.subject
+                            for guard in effect.guards
+                            if guard.kind in {"flag", "badge", "trainer"}
+                            and guard.operator == "eq"
+                            and guard.value is True
+                        )
+                    ),
+                    int(effect.value("layout")),
+                )
+                for script_type in (1, 3)  # ON_LOAD, ON_TRANSITION
+                for effect in self._map_effects(key, script_type, reader="on_load_layouts")
+                if effect.kind == "setmaplayoutindex"
+                and effect.value("layout")
+                and any(
+                    guard.kind in {"flag", "badge", "trainer"}
+                    and guard.operator == "eq"
+                    and guard.value is True
+                    for guard in effect.guards
+                )
+            }
+            if rows:
+                result[key] = tuple(sorted(rows))
+        return result
+
+    def _layout_state(self, map_key: tuple[int, int], layout_id: int) -> Any | None:
+        """The static map state drawn with one swapped ROM layout, built once per layout."""
+        layouts = self.__dict__.setdefault("_layout_states", {})
+        state = layouts.get((map_key, layout_id))
+        if state is not None or (map_key, layout_id) in layouts:
+            return state
+        reader = getattr(self.provider, "read_static_layout", None)
+        state = None
+        if reader is not None and self._profile is not None:
+            result = reader(self.rom, self._profile, *map_key, layout_id)
+            if getattr(result, "usable", False):
+                state = result.state
+        if len(layouts) >= 256:
+            layouts.clear()
+        layouts[(map_key, layout_id)] = state
+        return state
 
     def _effect_on_load_barriers(
         self,

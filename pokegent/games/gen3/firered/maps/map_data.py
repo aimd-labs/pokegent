@@ -414,12 +414,40 @@ class MapReader:
         except MemoryReadError as exc:
             return MapReadResult(None, (self._error("read_failed", str(exc), exc.addr),))
 
-    def _read_static(self, group: int, number: int) -> MapState:
+    def read_static_layout(self, group: int, number: int, layout_id: int) -> MapReadResult:
+        """Any map from the ROM with a layout a map script swaps in (``setmaplayoutindex``).
+
+        pret ``SetCurrentMapLayout`` switches ``gMapHeader.mapLayout`` to ``gMapLayouts[id-1]``
+        while the rest of the header (events, connections, music) stays.  The resulting state is
+        the map as it is drawn after the swap, with the header's own layout id replaced.
+        """
+        try:
+            return MapReadResult(self._read_static(group, number, layout_id=layout_id))
+        except MapReadError as exc:
+            return MapReadResult(None, (self._error(exc.code, exc.message, exc.addr),))
+        except MemoryReadError as exc:
+            return MapReadResult(None, (self._error("read_failed", str(exc), exc.addr),))
+
+    def _layout_table_ptr(self, layout_id: int) -> int:
+        entry = self._profile.symbol("gMapLayouts")
+        if entry.size is None or layout_id < 1 or 4 * layout_id > entry.size:
+            raise MapReadError("unknown_layout", f"layout id {layout_id} is outside gMapLayouts")
+        return self._rom.u32(entry.address + 4 * (layout_id - 1), "gMapLayouts entry")
+
+    def _read_static(
+        self, group: int, number: int, layout_id: int | None = None
+    ) -> MapState:
         address = self.rom_header_address(group, number)
         if address is None:
             raise MapReadError("unknown_map", f"map ({group}, {number}) is not in the group table")
         header = self._parse_header(self._rom.read(address, 0x1C, f"MapHeader({group},{number})"))
-        layout = self._layout(header.layout_ptr)
+        chosen_layout_id = header.layout_id if layout_id is None else layout_id
+        layout_ptr = (
+            header.layout_ptr
+            if chosen_layout_id == header.layout_id
+            else self._layout_table_ptr(chosen_layout_id)
+        )
+        layout = self._layout(layout_ptr)
         columns, rows = layout.width + K.MAP_OFFSET_W, layout.height + K.MAP_OFFSET_H
         if columns * rows > K.MAX_MAP_DATA_SIZE:
             raise MapReadError("vmap_too_large", f"map grid {columns}x{rows} exceeds the game's")
@@ -438,8 +466,8 @@ class MapReader:
             attributes=self._attributes_for(layout, blocks),
         )
         base = MapState(
-            identity=self._identity(group, number, header, True, header.layout_id),
-            layout=self._layout_info(header, layout, header.layout_ptr),
+            identity=self._identity(group, number, header, True, chosen_layout_id),
+            layout=self._layout_info(header, layout, layout_ptr),
             grid=grid,
         )
         return self._assemble(
