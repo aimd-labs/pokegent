@@ -14,6 +14,7 @@ post-step busy wait treats an input-waiting party prompt as busy and exhausts it
 Synthetic evidence only; it is not proof of live RAM, named live tasks or a live transfer.
 """
 
+import sys
 from types import SimpleNamespace as NS
 
 import pytest
@@ -608,6 +609,57 @@ def test_bound_existing_held_swap_taps_yes_once_and_verifies(monkeypatch):
         if expected.kind == "item_count_changed" and expected.item_id == OLD_ITEM
     ]
     assert returned and returned[0].delta == 1
+
+
+def test_give_retaps_while_the_bag_stays_open_after_the_item_row(monkeypatch):
+    """The game drops an A right after the bag opens; the row tap is repeated (live-1169, #1044)."""
+    registries, option, spec, before = _give_setup(monkeypatch, held_item=OLD_ITEM)
+    bag = _bag_snapshot(held_item=OLD_ITEM, quantity=2)
+    prompt = _swap_prompt_snapshot()
+    after = _after_snapshot()
+    after.bag = _bag_pairs((EXP_SHARE, 1), (OLD_ITEM, 1))
+    dropped = _obs(bag, _bag_scene(registries, bag))
+
+    class TapCountingPerceiver(_Perceiver):
+        def __init__(self, *args, ref, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._ref = ref
+            self._dropped = False
+
+        def observe(self):
+            # the row tap is the 2nd tap; the game drops it once while the bag stays open
+            if self._ref["taps"] == 2 and not self._dropped:
+                self._dropped = True
+                return dropped
+            return super().observe()
+
+    ref = {"taps": 0}
+
+    class CountingActor(_Actor):
+        def tap(self, buttons, hold_frames=2, wait_frames=1):
+            ref["taps"] += 1
+            return super().tap(buttons, hold_frames, wait_frames)
+
+    monkeypatch.setattr(sys.modules[__name__], "_Actor", CountingActor)
+    perceiver = TapCountingPerceiver(
+        [
+            _obs(before, _party_scene(before)),
+            _obs(bag, _bag_scene(registries, bag)),
+            _obs(bag, _bag_scene(registries, bag)),
+            _obs(prompt, _party_scene(prompt)),
+            _obs(prompt, _party_scene(prompt)),
+            _obs(prompt, _party_scene(prompt)),
+            _obs(after, _party_scene(after)),
+        ],
+        _obs(after, _party_scene(after)),
+        ref=ref,
+    )
+
+    result, actor = _run(registries, option, spec, before, perceiver)
+
+    assert result.status is ActionStatus.APPLIED, result.reason
+    assert result.verified_outcome is True
+    assert tuple(actor.taps) == ("a", "a", "a", "a")
 
 
 def test_bound_swap_prompt_with_field_controls_locked_still_taps_yes_once(monkeypatch):
