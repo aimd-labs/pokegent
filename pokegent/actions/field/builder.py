@@ -1843,7 +1843,10 @@ class FieldBuilder:
             if unreachable_tile is not None:
                 context["objective_unreachable"] = unreachable_tile
         else:
-            context["objective"] = "none set: choose by the facts of each option"
+            context["objective"] = (
+                "none set: choose by the facts of each option, or set one with"
+                " pokejev_set_objective; missing dex targets are listed in dex_targets"
+            )
         if shop_objective_reason:
             context["objective_unmet_reason"] = shop_objective_reason.removeprefix(
                 "unmet: "
