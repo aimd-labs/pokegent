@@ -8,6 +8,7 @@ unknown fact is ever recorded. Synthetic frames and stand-in executor only: no R
 network, provider or wall clock.
 """
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -390,3 +391,41 @@ def test_menu_scenes_have_their_own_no_progress_budget():
     assert summary.status is RunStatus.ESCALATED
     assert summary.stop_details["reason"].startswith("menu_decision_limit:")
     assert summary.stop_details["recovery_reason"] == "decision_limit"
+
+
+class _MenuResetPerceiver(_Perceiver):
+    """Menu frames whose RAM snapshot gains flag 7 after `progress_at` perceivies."""
+
+    def __init__(self, *, progress_at, **kw):
+        super().__init__(**kw)
+        self.progress_at = progress_at
+
+    def perceive(self, decision_id, *args, **kwargs):
+        perception = super().perceive(decision_id, *args, **kwargs)
+        if self.seq > self.progress_at:
+            return replace(perception, snapshot=snapshot(flag=True))
+        return perception
+
+
+def test_runner_menu_budget_resets_on_observed_ram_progress():
+    # Sixteen menu decisions would trip the menu budget; a RAM-observed state change
+    # (flag 7 set) resets it, so the run stops only after a fresh 16 menu decisions.
+    options = tuple(f"party:row{i}" for i in range(40))
+    executor = SimpleNamespace(
+        perceiver=True, last_emulator_frame=None, bind_perceiver=lambda _p: None,
+        executors={}, actor=None,
+        execute=lambda frame, option: ActionResult(
+            status="applied", option_id=option, progressed=False, verified_outcome=True),
+    )
+    summary, events = _run(
+        executor,
+        scene="party.list",
+        perceiver=_MenuResetPerceiver(progress_at=10, scene="party.list", options=options),
+        decider=_CyclingDecider(options),
+        max_steps=60,
+        no_progress_limit=2,
+    )
+
+    assert summary.status is RunStatus.ESCALATED
+    assert summary.stop_details["reason"].startswith("menu_decision_limit:")
+    assert summary.iterations > 16
