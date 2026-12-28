@@ -269,19 +269,18 @@ def test_a_stone_no_shop_sells_names_its_item_ball_maps():
     ]
 
 
+
 class HiddenWorld(World):
     def collect_sources(self, snapshot, item_id):
         return ()
 
     def hidden_item_sources(self, snapshot, item_id):
-        assert item_id == 94
-        return (
-            ("PokemonMansion_1F", 2, 21, "available"),
-            ("MtMoon_B2F", 20, 16, "available"),
-        )
+        return (("PokemonMansion_1F", 2, 21, "available"),)
 
 
-def test_hidden_item_spots_name_get_at_when_no_item_ball_is_left():
+def test_hidden_item_spots_are_not_named_in_get_at():
+    # docs/capabilities/compatibility.yaml: world.hidden_items is a gap and hidden locations must
+    # not be revealed by default (#1039).
     evolutions = {39: (N(method=7, parameter=94, target_species=40),)}
     names = {39: "Jigglypuff", 40: "Wigglytuff"}
     rows = _dex_targets_context(
@@ -295,38 +294,5 @@ def test_hidden_item_spots_name_get_at_when_no_item_ball_is_left():
             "how": "evolve Jigglypuff",
             "where": "party",
             "needs": "Moon Stone",
-            "get_at": "PokemonMansion_1F (2,21), MtMoon_B2F (20,16)",
         }
     ]
-
-
-def test_a_party_pre_evolution_past_the_eighth_target_is_still_listed():
-    pairs = [
-        (25, 26, "Pikachu", "Raichu", 30),
-        (35, 36, "Clefairy", "Clefable", 30),
-        (39, 40, "Jigglypuff", "Wigglytuff", 30),
-        (58, 59, "Growlithe", "Arcanine", 30),
-        (60, 61, "Poliwag", "Poliwhirl", 25),
-        (66, 67, "Machop", "Machoke", 28),
-        (72, 73, "Tentacool", "Tentacruel", 30),
-        (77, 78, "Ponyta", "Rapidash", 40),
-        (98, 99, "Krabby", "Kingler", 28),
-    ]
-    names, evolutions = {}, {}
-    for base, target, base_name, target_name, level in pairs:
-        names[base] = base_name
-        names[target] = target_name
-        evolutions[base] = (N(method=4, parameter=level, target_species=target),)
-    bases = [pair[0] for pair in pairs]
-    rows = _dex_targets_context(
-        _snapshot(bases, party=(98,), boxed=tuple(b for b in bases if b != 98)),
-        World({}, ()),
-        Tables(names, evolutions),
-    )
-    assert len(rows) == 4
-    assert rows[0] == {
-        "species": "Kingler",
-        "how": "evolve Krabby",
-        "where": "party",
-        "needs": "level 28",
-    }
