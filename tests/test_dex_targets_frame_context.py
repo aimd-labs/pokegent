@@ -296,3 +296,39 @@ def test_hidden_item_spots_are_not_named_in_get_at():
             "needs": "Moon Stone",
         }
     ]
+
+
+def test_friendship_evolution_offers_the_friendship_requirement():
+    # EVO_FRIENDSHIP (1) is the level-up friendship evolution (threshold 220), parameter 0.
+    evolutions = {42: (N(method=1, parameter=0, target_species=169),)}
+    names = {42: "Golbat", 169: "Crobat"}
+    rows = _dex_targets_context(
+        _snapshot((42,), party=(42,)),
+        World({}, ()),
+        Tables(names, evolutions),
+    )
+    assert rows == [
+        {
+            "species": "Crobat",
+            "how": "evolve Golbat",
+            "where": "party",
+            "needs": "friendship",
+        }
+    ]
+
+
+def test_time_of_day_friendship_evolutions_are_not_advertised():
+    # EVO_FRIENDSHIP_DAY (2) and EVO_FRIENDSHIP_NIGHT (3) are commented out in pokefirered.
+    evolutions = {
+        133: (
+            N(method=2, parameter=0, target_species=134),
+            N(method=3, parameter=0, target_species=135),
+        )
+    }
+    names = {133: "Eevee", 134: "Vaporeon", 135: "Jolteon"}
+    rows = _dex_targets_context(
+        _snapshot((133,), party=(133,)),
+        World({}, ()),
+        Tables(names, evolutions),
+    )
+    assert not rows or all(row["species"] not in ("Vaporeon", "Jolteon") for row in rows)

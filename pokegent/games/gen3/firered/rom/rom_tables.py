@@ -244,10 +244,11 @@ class EvolutionData:
     target_species: int
 
 
-#: evolution methods the engine can actually drive (FRLG layout).  Level-up (1/4),
-#: item/stone (7) and friendship (2/3) evolutions are driveable; trade (5) and
-#: trade-with-item (6, e.g. Porygon->Porygon2 with Upgrade) are not.
-DRIVEABLE_EVOLUTION_METHODS = frozenset({1, 2, 3, 4, 7})
+#: evolution methods the engine can actually drive (FRLG, pret constants/pokemon.h and the
+#: switch in src/pokemon.c): EVO_FRIENDSHIP (1, threshold 220 on level-up), EVO_LEVEL (4) and
+#: EVO_ITEM (7, stone).  EVO_FRIENDSHIP_DAY (2) and EVO_FRIENDSHIP_NIGHT (3) are commented out
+#: in pokefirered (no RTC) and never evolve; trade (5) and trade-with-item (6) are not driveable.
+DRIVEABLE_EVOLUTION_METHODS = frozenset({1, 4, 7})
 
 
 @lru_cache(maxsize=1)
