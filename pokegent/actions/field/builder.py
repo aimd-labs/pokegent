@@ -473,6 +473,53 @@ def _shop_objective_reason(world_view, resolved: ResolvedObjective, ident, world
 _DEX_TARGETS_MEMO: dict[tuple[Any, ...], tuple[Any, Any, list[dict[str, Any]] | None]] = {}
 
 
+def _evolve_need(tables: Any, base_name: Any, target_name: Any) -> str | None:
+    """How the pre-evolution reaches the missing species (level N, stone name, friendship)."""
+    if not isinstance(base_name, str) or not isinstance(target_name, str):
+        return None
+    try:
+        from pokegent.games.gen3.firered.rom.rom_tables import DRIVEABLE_EVOLUTION_METHODS
+    except ImportError:  # pragma: no cover - ROM tables always ship with the package
+        return None
+    by_name: dict[str, int] = {}
+    try:
+        for entry in tables.all_species:
+            species_id = int(getattr(entry, "species_id", 0) or 0)
+            if species_id <= 0:
+                continue
+            label = getattr(entry, "name", None)
+            if isinstance(label, str) and label:
+                by_name.setdefault(label.title(), species_id)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    base_id = by_name.get(base_name.title())
+    target_id = by_name.get(target_name.title())
+    if base_id is None or target_id is None:
+        return None
+    try:
+        evolutions = tuple(tables.evolutions_for(base_id))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    for evolution in evolutions:
+        if int(getattr(evolution, "target_species", 0) or 0) != target_id:
+            continue
+        method = getattr(evolution, "method", None)
+        if method not in DRIVEABLE_EVOLUTION_METHODS:
+            continue
+        parameter = int(getattr(evolution, "parameter", 0) or 0)
+        if method in (1, 4):
+            return f"level {parameter}" if parameter > 0 else None
+        if method == 7:
+            try:
+                item = str(tables.item_name(parameter)).title()
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+                return None
+            return item or None
+        if method in (2, 3):
+            return "friendship"
+    return None
+
+
 def _dex_targets_context(
     snapshot: Any, world: Any, tables: Any
 ) -> list[dict[str, Any]] | None:
@@ -537,6 +584,9 @@ def _dex_targets_context(
                     entry["where"] = "party"
                 elif base in boxed:
                     entry["where"] = "box"
+                needs = _evolve_need(tables, base, name)
+                if needs:
+                    entry["needs"] = needs
                 rows.append(entry)
             elif how == "gift":
                 where = (row.get("where") or [{}])[0]

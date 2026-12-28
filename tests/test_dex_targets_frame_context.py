@@ -45,8 +45,35 @@ def test_evolve_rows_say_where_the_pre_evolution_is():
         Tables(NAMES, EVOLUTIONS),
     )
     assert rows[:2] == [
-        {"species": "Ivysaur", "how": "evolve Bulbasaur", "where": "party"},
-        {"species": "Gyarados", "how": "evolve Magikarp", "where": "box"},
+        {"species": "Ivysaur", "how": "evolve Bulbasaur", "where": "party", "needs": "level 16"},
+        {"species": "Gyarados", "how": "evolve Magikarp", "where": "box", "needs": "level 20"},
+    ]
+
+
+class ItemTables(Tables):
+    """Tables with an item name table so a stone evolution can name its stone."""
+
+    ITEMS = {96: "THUNDERSTONE"}
+
+    def item_name(self, item_id):
+        return self.ITEMS[item_id]
+
+
+def test_stone_evolution_names_the_stone():
+    evolutions = {25: (N(method=7, parameter=96, target_species=26),)}
+    names = {25: "Pikachu", 26: "Raichu"}
+    rows = _dex_targets_context(
+        _snapshot((25,), party=(25,)),
+        World({}, ()),
+        ItemTables(names, evolutions),
+    )
+    assert rows == [
+        {
+            "species": "Raichu",
+            "how": "evolve Pikachu",
+            "where": "party",
+            "needs": "Thunderstone",
+        }
     ]
 
 
@@ -76,8 +103,8 @@ def test_raw_upper_case_species_names_still_match_the_evolve_row():
         Tables(upper, EVOLUTIONS),
     )
     assert rows[:2] == [
-        {"species": "Ivysaur", "how": "evolve Bulbasaur", "where": "party"},
-        {"species": "Gyarados", "how": "evolve Magikarp", "where": "box"},
+        {"species": "Ivysaur", "how": "evolve Bulbasaur", "where": "party", "needs": "level 16"},
+        {"species": "Gyarados", "how": "evolve Magikarp", "where": "box", "needs": "level 20"},
     ]
 
 
