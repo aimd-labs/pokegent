@@ -539,6 +539,20 @@ def _shop_places(world: Any) -> dict[int, str]:
     return {item_id: places(keys) for item_id, keys in sites.items()}
 
 
+def _dex_targets_for_context(
+    objective: Any, snapshot: Any, world: Any, tables: Any
+) -> list[dict[str, Any]] | None:
+    """The compact missing-species rows for a ``dex`` objective or for free play (#1013).
+
+    ``objective is None`` is the window after one objective completes and before the next is
+    set (live-1152/1153, 28.12. 01:23Z: Kingler evolved, pokedex 119, no objective for 5 min):
+    the frame keeps the list so the agent can pick its next dex target from facts.
+    """
+    if objective is None or getattr(objective, "kind", None) == "dex":
+        return _dex_targets_context(snapshot, world, tables)
+    return None
+
+
 def _dex_targets_context(
     snapshot: Any, world: Any, tables: Any
 ) -> list[dict[str, Any]] | None:
@@ -1851,10 +1865,11 @@ class FieldBuilder:
                     "caught": world_view.dex.oak_next_count,
                     "reward": world_view.dex.oak_next_reward,
                 }
-            if objective is not None and objective.kind == "dex":
-                dex_rows = _dex_targets_context(snap, self.world, self.tables)
-                if dex_rows:
-                    context["dex_targets"] = dex_rows
+            dex_rows = _dex_targets_for_context(
+                objective, snap, self.world, self.tables
+            )
+            if dex_rows:
+                context["dex_targets"] = dex_rows
             if world_view.party_need:
                 context["team_needs"] = list(world_view.party_need)
             if not snap.party:
