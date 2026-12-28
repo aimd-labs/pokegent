@@ -39,3 +39,42 @@ def test_no_exp_share_anywhere_is_none():
         storage=N(boxes=((N(species=1, held_item=None),),)),
     )
     assert _exp_share_context(snap, _Tables()) is None
+
+
+def test_train_battle_frame_names_the_boxed_holder(monkeypatch):
+    from pokegent.actions.battle import builder as B
+    from pokegent.options.models import Legality, Option
+    from pokegent.options.registry import BuildContext
+
+    def opt(oid):
+        return Option(id=oid, label=oid, description="d.", legality=Legality.UNAVAILABLE, verb="V")
+
+    b = B.BattleBuilder()
+    monkeypatch.setattr(b, "_move_options", lambda *a, **k: [opt("move:0")])
+    monkeypatch.setattr(b, "_switch_options", lambda *a, **k: [])
+    monkeypatch.setattr(b, "_item_options", lambda *a: [])
+    monkeypatch.setattr(b, "_ball_options", lambda *a: [])
+    monkeypatch.setattr(b, "_escape_option", lambda v: None)
+    monkeypatch.setattr(b, "_context", lambda v, extra=None: dict(extra or {}))
+    monkeypatch.setattr(b, "_fight_context", lambda *a: {})
+    monkeypatch.setattr(b, "_fp", lambda *a, **k: "fp")
+    monkeypatch.setattr(B, "foe_facts", lambda *a: {})
+    monkeypatch.setattr(B, "_training_targets", lambda *a, **k: [])
+    party = (N(level=12, fainted=False, is_egg=False, hp_percent=9, slot=1, name="m"),)
+    view = N(kind="wild", opponent=N(species=1, hp_percent=100), tables=None, party=party)
+    snapshot = N(
+        pokedex=None,
+        party=(N(species=1, held_item=None),),
+        bag=(),
+        storage=N(boxes=((N(species=98, held_item=182),),)),
+    )
+    ctx = BuildContext(
+        scene=N(scene_id="s"),
+        snapshot=snapshot,
+        objective=None,
+        objective_kind="train",
+        objective_levels=((None, None, 20),),
+    )
+    draft = b._action(ctx, view, "p")
+    row = draft.context["exp_share"]["boxed_holders"][0]
+    assert row["box"] == 1 and row["slot"] == 1

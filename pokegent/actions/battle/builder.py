@@ -44,6 +44,7 @@ from pokegent.actions.battle.view import (
     MoveFactsProvider,
     make_view,
 )
+from pokegent.actions.field.exp_share import exp_share_context
 from pokegent.actions.menu.start_party.builder import _training_targets
 from pokegent.actions.menu.system_flow.moves import HM_MOVE_IDS
 from pokegent.games.gen3.firered.rom.constants import PARTY_SIZE
@@ -431,6 +432,9 @@ class BattleBuilder:
                     f"{target['name']} Lv{target['level']} to Lv{target['goal_level']}"
                     for target in _training_targets(ctx, self._facts_tables())
                 ]
+                share = exp_share_context(ctx.snapshot, self._facts_tables())
+                if share:
+                    extra["exp_share"] = share
         return FrameDraft(
             options=tuple(options),
             state_fingerprint=self._fp(ctx.scene.scene_id, view),
