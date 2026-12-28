@@ -954,6 +954,12 @@ class FieldBuilder:
         resolved, _sources = resolve_collect_navigation(ctx.snapshot, resolved, self.world)
         return objective, resolved
 
+    def dex_targets(
+        self, objective: Objective | None, snapshot: StateSnapshot
+    ) -> list[dict[str, Any]] | None:
+        """The frame's ``dex_targets`` rows: one rule for the planner and the open frame."""
+        return _dex_targets_for_context(objective, snapshot, self.world, self.tables)
+
     def target_options(
         self, ctx: BuildContext, targets, nav: N.Navigator, search: N.Search, signature: str
     ) -> list[Option]:
@@ -1907,9 +1913,7 @@ class FieldBuilder:
                     "caught": world_view.dex.oak_next_count,
                     "reward": world_view.dex.oak_next_reward,
                 }
-            dex_rows = _dex_targets_for_context(
-                objective, snap, self.world, self.tables
-            )
+            dex_rows = self.dex_targets(objective, snap)
             if dex_rows:
                 context["dex_targets"] = dex_rows
             if world_view.party_need:

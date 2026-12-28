@@ -70,6 +70,9 @@ def draft(builder: FieldBuilder, ctx: BuildContext) -> FrameDraft:
         "objective": objective.summary(resolved and resolved.target.what) if objective
         else "none set",
     }
+    dex_rows = builder.dex_targets(objective, snap)
+    if dex_rows:
+        context["dex_targets"] = dex_rows
     if player.surfing or player.biking:
         context["mode"] = "surfing" if player.surfing else "biking"
     # What the world decides, not what is offered: a person walking past must not turn the
