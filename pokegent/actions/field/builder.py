@@ -507,16 +507,16 @@ def _evolve_need(tables: Any, base_name: Any, target_name: Any) -> tuple[str, in
         if method not in DRIVEABLE_EVOLUTION_METHODS:
             continue
         parameter = int(getattr(evolution, "parameter", 0) or 0)
-        if method in (1, 4):
+        if method == 1:  # EVO_FRIENDSHIP: friendship 220 on level-up, parameter 0 in FRLG
+            return ("friendship", None)
+        if method == 4:  # EVO_LEVEL
             return (f"level {parameter}", None) if parameter > 0 else None
-        if method == 7:
+        if method == 7:  # EVO_ITEM (stone)
             try:
                 item = str(tables.item_name(parameter)).title()
             except (AttributeError, IndexError, KeyError, TypeError, ValueError):
                 return None
             return (item, parameter) if item else None
-        if method in (2, 3):
-            return ("friendship", None)
     return None
 
 
