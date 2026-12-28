@@ -332,3 +332,35 @@ def test_time_of_day_friendship_evolutions_are_not_advertised():
         Tables(names, evolutions),
     )
     assert not rows or all(row["species"] not in ("Vaporeon", "Jolteon") for row in rows)
+
+
+def test_a_party_pre_evolution_past_the_eighth_target_is_still_listed():
+    pairs = [
+        (25, 26, "Pikachu", "Raichu", 30),
+        (35, 36, "Clefairy", "Clefable", 30),
+        (39, 40, "Jigglypuff", "Wigglytuff", 30),
+        (58, 59, "Growlithe", "Arcanine", 30),
+        (60, 61, "Poliwag", "Poliwhirl", 25),
+        (66, 67, "Machop", "Machoke", 28),
+        (72, 73, "Tentacool", "Tentacruel", 30),
+        (77, 78, "Ponyta", "Rapidash", 40),
+        (98, 99, "Krabby", "Kingler", 28),
+    ]
+    names, evolutions = {}, {}
+    for base, target, base_name, target_name, level in pairs:
+        names[base] = base_name
+        names[target] = target_name
+        evolutions[base] = (N(method=4, parameter=level, target_species=target),)
+    bases = [pair[0] for pair in pairs]
+    rows = _dex_targets_context(
+        _snapshot(bases, party=(98,), boxed=tuple(b for b in bases if b != 98)),
+        World({}, ()),
+        Tables(names, evolutions),
+    )
+    assert len(rows) == 4
+    assert rows[0] == {
+        "species": "Kingler",
+        "how": "evolve Krabby",
+        "where": "party",
+        "needs": "level 28",
+    }
