@@ -539,6 +539,22 @@ def _shop_places(world: Any) -> dict[int, str]:
     return {item_id: places(keys) for item_id, keys in sites.items()}
 
 
+def _collect_places(world: Any, snapshot: Any, item_id: int, limit: int = 2) -> str | None:
+    """Where an item no shop sells can be picked up (world.collect_sources, live status)."""
+    try:
+        sources = world.collect_sources(snapshot, int(item_id))
+    except Exception:  # bare worlds carry no source index
+        return None
+    names: list[str] = []
+    for source in sources:
+        if getattr(source, "status", None) in ("used", "locked"):
+            continue
+        name = getattr(source, "map_name", None)
+        if isinstance(name, str) and name and name not in names:
+            names.append(name)
+    return ", ".join(names[:limit]) if names else None
+
+
 def _dex_targets_for_context(
     objective: Any, snapshot: Any, world: Any, tables: Any
 ) -> list[dict[str, Any]] | None:
@@ -636,6 +652,10 @@ def _dex_targets_context(
                             shop_places = _shop_places(world)
                         if need[1] in shop_places:
                             entry["buy_at"] = shop_places[need[1]]
+                        else:
+                            get_at = _collect_places(world, snapshot, need[1])
+                            if get_at:
+                                entry["get_at"] = get_at
                 rows.append(entry)
             elif how == "gift":
                 where = (row.get("where") or [{}])[0]

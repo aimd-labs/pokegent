@@ -227,3 +227,43 @@ def test_free_play_keeps_the_dex_targets_and_other_objectives_do_not():
     assert _dex_targets_for_context(N(kind="dex"), snapshot, world, tables)
     assert _dex_targets_for_context(N(kind="train"), snapshot, world, tables) is None
     assert _dex_targets_for_context(N(kind="reach"), snapshot, world, tables) is None
+
+
+
+class _Source:
+    def __init__(self, name, status):
+        self.map_name = name
+        self.status = status
+
+
+class MoonTables(ItemTables):
+    ITEMS = {94: "MOON STONE"}
+
+
+class SourceWorld(World):
+    def collect_sources(self, snapshot, item_id):
+        assert item_id == 94
+        return (
+            _Source("Mt Moon 1F", "available"),
+            _Source("Rocket Hideout B2F", "available"),
+            _Source("Old Place", "used"),
+        )
+
+
+def test_a_stone_no_shop_sells_names_its_item_ball_maps():
+    evolutions = {35: (N(method=7, parameter=94, target_species=36),)}
+    names = {35: "Clefairy", 36: "Clefable"}
+    rows = _dex_targets_context(
+        _snapshot((35,), party=(35,)),
+        SourceWorld({}, ()),
+        MoonTables(names, evolutions),
+    )
+    assert rows == [
+        {
+            "species": "Clefable",
+            "how": "evolve Clefairy",
+            "where": "party",
+            "needs": "Moon Stone",
+            "get_at": "Mt Moon 1F, Rocket Hideout B2F",
+        }
+    ]
