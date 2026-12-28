@@ -88,6 +88,42 @@ def test_rows_are_capped_at_four_and_carry_gift_and_wild_shape():
     assert rows[3] == {"species": "Squirtle", "how": "wild", "where": "Route 24 Surf"}
 
 
+def test_a_stone_evolution_names_a_shop_that_sells_the_stone(monkeypatch):
+    from pokegent.navigation import errands as errands_module
+
+    class _Service:
+        def __init__(self, map_key, sells):
+            self.map_key = map_key
+            self.sells = frozenset(sells)
+
+    class _Errands:
+        def __init__(self, world):
+            self.services = (_Service((3, 22), {96}),)
+
+    monkeypatch.setattr(errands_module, "Errands", _Errands)
+    monkeypatch.setattr(
+        errands_module,
+        "places",
+        lambda keys, limit=6: "Celadon City Department Store 4F",
+    )
+    evolutions = {25: (N(method=7, parameter=96, target_species=26),)}
+    names = {25: "Pikachu", 26: "Raichu"}
+    rows = _dex_targets_context(
+        _snapshot((25,), party=(25,)),
+        World({}, ()),
+        ItemTables(names, evolutions),
+    )
+    assert rows == [
+        {
+            "species": "Raichu",
+            "how": "evolve Pikachu",
+            "where": "party",
+            "needs": "Thunderstone",
+            "buy_at": "Celadon City Department Store 4F",
+        }
+    ]
+
+
 def test_no_pokedex_or_empty_owned_returns_none():
     world, tables = World(ENCOUNTERS, GIFTS), Tables(NAMES, EVOLUTIONS)
     assert _dex_targets_context(_snapshot(()), world, tables) is None
