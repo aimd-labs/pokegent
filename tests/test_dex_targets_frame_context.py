@@ -295,6 +295,6 @@ def test_hidden_item_spots_name_get_at_when_no_item_ball_is_left():
             "how": "evolve Jigglypuff",
             "where": "party",
             "needs": "Moon Stone",
-            "get_at": "PokemonMansion_1F, MtMoon_B2F",
+            "get_at": "PokemonMansion_1F (2,21), MtMoon_B2F (20,16)",
         }
     ]
