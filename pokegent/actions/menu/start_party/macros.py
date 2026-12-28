@@ -312,8 +312,6 @@ def select(ctx: StepContext):
         # The item row is the give input: ``Task_ItemContext_FieldGive`` closes the bag, then the
         # game gives directly (empty slot) or asks the two-entry swap question.  There is no bag
         # context menu and no second bag confirmation.
-        observation = yield Tap("a", hold_frames=4, wait_frames=20)
-
         def give_applied(current) -> bool:
             if _bag_item_quantity(current.snapshot, item_id) != bag_count - 1:
                 return False
@@ -347,8 +345,22 @@ def select(ctx: StepContext):
             give_applied(current) or swap_bound(current) or prompt_candidate(current)
             or _party_input_ready(current)
         )
+
+        def give_wait(current) -> bool:
+            return settled(current) or swap_message(current)
+
+        # The item row is the give input.  The game drops an A that lands right after the bag
+        # opens: live-1169 05:20:25Z had the remembered bag cursor already on the row (no cursor
+        # tap before the A), the bag stayed open for the whole 600-frame wait, and an offline
+        # replay of ckpt-0000100.state shows a second A gives normally (issue #1044).  Keep the
+        # A honest: tap again only while the bag is still open and nothing changed.
+        observation = yield Tap("a", hold_frames=4, wait_frames=20)
+        for _attempt in range(3):
+            if give_wait(observation) or not bag_ready(observation):
+                break
+            observation = yield Tap("a", hold_frames=4, wait_frames=40)
         observation = yield WaitUntil(
-            lambda current: settled(current) or swap_message(current),
+            give_wait,
             max_frames=600,
             failure_reason="party give did not reach a transfer or party menu",
         )
