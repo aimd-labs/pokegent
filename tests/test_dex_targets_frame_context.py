@@ -216,3 +216,14 @@ def test_a_box_pre_evolution_carries_its_box_and_slot():
             "needs": "Thunderstone",
         }
     ]
+
+
+def test_free_play_keeps_the_dex_targets_and_other_objectives_do_not():
+    from pokegent.actions.field.builder import _dex_targets_for_context
+
+    snapshot = _snapshot((1, 129), party=(1,), boxed=(129,))
+    world, tables = World(ENCOUNTERS, GIFTS), Tables(NAMES, EVOLUTIONS)
+    assert _dex_targets_for_context(None, snapshot, world, tables)
+    assert _dex_targets_for_context(N(kind="dex"), snapshot, world, tables)
+    assert _dex_targets_for_context(N(kind="train"), snapshot, world, tables) is None
+    assert _dex_targets_for_context(N(kind="reach"), snapshot, world, tables) is None
