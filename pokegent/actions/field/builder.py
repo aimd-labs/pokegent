@@ -470,6 +470,92 @@ def _shop_objective_reason(world_view, resolved: ResolvedObjective, ident, world
     return f"unmet: {item_name} is not sold on {ident.name} (stock: {stock})"
 
 
+_DEX_TARGETS_MEMO: dict[tuple[Any, ...], tuple[Any, Any, list[dict[str, Any]] | None]] = {}
+
+
+def _dex_targets_context(
+    snapshot: Any, world: Any, tables: Any
+) -> list[dict[str, Any]] | None:
+    """Up to four missing dex species and how to obtain them, for a ``dex`` objective.
+
+    The briefing carries the whole list (#1013).  The frame carries the compact form so the
+    agent itself sees that the wild tables are already owned and which pre-evolution (and
+    whether it sits in the party or a box) still yields an entry.  Memoised per
+    (world, tables, owned, party, boxed) because the ROM wild index is scanned once per
+    pokedex change, not per frame.
+    """
+    if world is None or tables is None:
+        return None
+    pokedex = getattr(snapshot, "pokedex", None)
+    owned = tuple(sorted(int(number) for number in getattr(pokedex, "owned", ()) or ()))
+    if not owned:
+        return None
+
+    def _name(species: int) -> str | None:
+        try:
+            return str(tables.species_name(int(species)))
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            return None
+
+    party = frozenset(
+        name
+        for member in getattr(snapshot, "party", ()) or ()
+        if (name := _name(getattr(member, "species", 0))) is not None
+    )
+    storage = getattr(snapshot, "storage", None)
+    boxed = frozenset(
+        name
+        for box in (getattr(storage, "boxes", ()) if storage is not None else ())
+        for mon in box or ()
+        if mon is not None and (name := _name(getattr(mon, "species", 0))) is not None
+    )
+    key = (id(world), id(tables), owned, tuple(sorted(party)), tuple(sorted(boxed)))
+    hit = _DEX_TARGETS_MEMO.get(key)
+    if hit is not None and hit[0] is world and hit[1] is tables:
+        return hit[2]
+    try:
+        from pokegent.state.briefing import _dex_targets
+
+        result = _dex_targets(snapshot, world, tables)
+    except Exception:  # a broken ROM index must never break the frame
+        result = None
+    rows: list[dict[str, Any]] | None = None
+    if result:
+        targets, _no_source = result
+        rows = []
+        for row in targets[:4]:
+            name = row.get("name")
+            if not name:
+                continue
+            how = row.get("how")
+            if how == "evolve":
+                base = row.get("from")
+                entry: dict[str, Any] = {"species": name, "how": f"evolve {base}"}
+                if base in party:
+                    entry["where"] = "party"
+                elif base in boxed:
+                    entry["where"] = "box"
+                rows.append(entry)
+            elif how == "gift":
+                where = (row.get("where") or [{}])[0]
+                rows.append({"species": name, "how": "gift", "where": where.get("map")})
+            else:
+                where = (row.get("where") or [{}])[0]
+                rows.append(
+                    {
+                        "species": name,
+                        "how": "wild",
+                        "where": f"{where.get('map')} {where.get('method')}",
+                    }
+                )
+        if not rows:
+            rows = None
+    if len(_DEX_TARGETS_MEMO) > 16:
+        _DEX_TARGETS_MEMO.clear()
+    _DEX_TARGETS_MEMO[key] = (world, tables, rows)
+    return rows
+
+
 def _shop_clerk_context(world_view) -> list[dict]:
     """The clerks on this map that sell something (#1001).
 
@@ -1673,6 +1759,10 @@ class FieldBuilder:
                     "caught": world_view.dex.oak_next_count,
                     "reward": world_view.dex.oak_next_reward,
                 }
+            if objective is not None and objective.kind == "dex":
+                dex_rows = _dex_targets_context(snap, self.world, self.tables)
+                if dex_rows:
+                    context["dex_targets"] = dex_rows
             if world_view.party_need:
                 context["team_needs"] = list(world_view.party_need)
             if not snap.party:
