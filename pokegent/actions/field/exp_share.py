@@ -1,18 +1,26 @@
-"""Where the Exp. Share (item 182) is when no party member holds it (field and battle frames)."""
+"""Where the Exp. Share (item 182) is on field and battle frames: party holder, bag or boxes."""
 
 from typing import Any
 
 
 def exp_share_context(snapshot: Any, tables: Any) -> dict[str, Any] | None:
-    """Return the holder facts, or None when a party member holds the item.
+    """Return the holder facts, or None when the item is nowhere the frame can name.
 
     ``team_review.exp_share`` only rides on Pokemon Center frames; on the field and in battle a
-    boxed holder (e.g. a training mon deposited holding it, live-1161 04:00Z) is invisible and
-    the party members that do not fight gain no EXP.
+    holder is otherwise invisible and the party members that do not fight gain no EXP. A party
+    holder is named first (``party_holder``) because the field frame carries no per-member held
+    item row: without it a Player cannot tell which member holds the Share (#1058, live-1182).
     """
     party = getattr(snapshot, "party", ()) or ()
-    if any(getattr(mon, "held_item", None) == 182 for mon in party):
-        return None
+    for slot_index, mon in enumerate(party, start=1):
+        if getattr(mon, "held_item", None) != 182:
+            continue
+        name = None
+        try:
+            name = str(tables.species_name(int(mon.species))).title()
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            pass
+        return {"party_holder": {"slot": slot_index, "species": name}}
     try:
         in_bag = any(
             getattr(item, "item_id", None) == 182 and (getattr(item, "quantity", 0) or 0) > 0
