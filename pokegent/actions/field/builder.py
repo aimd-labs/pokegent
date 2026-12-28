@@ -645,7 +645,9 @@ def _dex_targets_context(
     try:
         from pokegent.state.briefing import _dex_targets
 
-        result = _dex_targets(snapshot, world, tables)
+        # Rank before the eight-row briefing cap (#1013): the party pre-evolution may sit past
+        # the eighth evolve row, so the full list is ranked here and only the frame keeps four.
+        result = _dex_targets(snapshot, world, tables, limit=None)
     except Exception:  # a broken ROM index must never break the frame
         result = None
     rows: list[dict[str, Any]] | None = None
@@ -653,7 +655,7 @@ def _dex_targets_context(
         targets, _no_source = result
         rows = []
         shop_places: dict[int, str] | None = None
-        for row in targets[:12]:
+        for row in targets:
             name = row.get("name")
             if not name:
                 continue

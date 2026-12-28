@@ -90,7 +90,7 @@ def _map_key_label(key: Any) -> str:
 
 
 def _dex_targets(
-    snapshot: Any, world: Any, tables: Any
+    snapshot: Any, world: Any, tables: Any, *, limit: int | None = DEX_TARGET_LIMIT
 ) -> tuple[list[dict[str, Any]], int] | None:
     """Where the missing species can still be obtained, from the ROM sources.
 
@@ -253,7 +253,7 @@ def _dex_targets(
             row["species"],
         )
     )
-    return targets[:DEX_TARGET_LIMIT], no_source
+    return (targets[:limit] if limit is not None else targets), no_source
 
 
 #: Room for a full bag and all PC boxes of a normal game; read on request, not on every frame.
