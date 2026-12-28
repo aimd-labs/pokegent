@@ -365,3 +365,28 @@ def test_field_no_options_is_blocked_path_only_with_route_evidence():
         )
         assert summary.status is RunStatus.ESCALATED
         assert sink.requests[0].details["recovery_reason"] == expected
+
+
+def test_menu_scenes_have_their_own_no_progress_budget():
+    # A single party-menu errand costs several decisions before it can change the state
+    # (live-1170 05:31:23Z: open_start .. give, cancel x3 -> decision_limit:8, issue #1003).
+    # Menu scenes therefore leave the field budget alone and have their own bound.
+    options = tuple(f"party:row{i}" for i in range(20))
+    executor = SimpleNamespace(
+        perceiver=True, last_emulator_frame=None, bind_perceiver=lambda _p: None,
+        executors={}, actor=None,
+        execute=lambda frame, option: ActionResult(
+            status="applied", option_id=option, progressed=False, verified_outcome=True),
+    )
+    summary, events = _run(
+        executor,
+        scene="party.list",
+        perceiver=_Perceiver(scene="party.list", options=options),
+        decider=_CyclingDecider(options),
+        max_steps=40,
+        no_progress_limit=2,
+    )
+
+    assert summary.status is RunStatus.ESCALATED
+    assert summary.stop_details["reason"].startswith("menu_decision_limit:")
+    assert summary.stop_details["recovery_reason"] == "decision_limit"
