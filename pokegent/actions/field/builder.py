@@ -592,7 +592,7 @@ def _dex_targets_context(
         targets, _no_source = result
         rows = []
         shop_places: dict[int, str] | None = None
-        for row in targets[:4]:
+        for row in targets[:12]:
             name = row.get("name")
             if not name:
                 continue
@@ -625,7 +625,12 @@ def _dex_targets_context(
                         "where": f"{where.get('map')} {where.get('method')}",
                     }
                 )
-        if not rows:
+        if rows:
+            # The pre-evolution already in the party is the one entry that can be taken right
+            # now; put those rows first (stable) before the list is capped to four.
+            rows.sort(key=lambda entry: 0 if entry.get("where") == "party" else 1)
+            rows = rows[:4]
+        else:
             rows = None
     if len(_DEX_TARGETS_MEMO) > 16:
         _DEX_TARGETS_MEMO.clear()
