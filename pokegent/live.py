@@ -66,7 +66,15 @@ def successor_state(run_dir: Path, *, allow_checkpoint: bool = False) -> Path:
     not be overridden by the mere presence of a file. Without a summary (hard stop), only
     the runner's atomic final publication or explicitly enabled checkpoint recovery is used.
     """
-    summary = read_json(run_dir / "summary.json")
+    summary_path = run_dir / "summary.json"
+    summary_present = summary_path.exists() or summary_path.is_symlink()
+    summary = read_json(summary_path) if summary_present else None
+    if summary_present and summary is None:
+        # Present-but-unreadable metadata is NOT absence: a malformed, unreadable or
+        # non-object summary must fail closed instead of taking the hard-stop path
+        # (accepting a final without an accepted-state receipt) or the absence path
+        # that lets a controlled interrupt fall back to an old pointer.
+        raise ValueError("summary.json is present but unreadable")
     states = summary.get("states") if summary is not None else None
     final = run_dir / "final.state"
     if final.is_symlink() or final.exists():
