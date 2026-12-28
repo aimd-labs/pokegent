@@ -105,6 +105,8 @@ def test_goal_less_open_cave_indoor_land_offers_far_ordinary_walks(behavior):
     assert all(option.facts.get("route_step") is not True for option in tiles)
     assert all(option.facts.get("on_route") is not True for option in tiles)
     assert draft.context["objective"].startswith("none set")
+    assert "pokejev_set_objective" in draft.context["objective"]
+    assert "dex_targets" in draft.context["objective"]
 
 
 def test_goal_less_choices_are_deterministic_and_at_most_six():
