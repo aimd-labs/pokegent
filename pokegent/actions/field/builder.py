@@ -556,15 +556,9 @@ def _collect_places(world: Any, snapshot: Any, item_id: int, limit: int = 2) -> 
         )
         if label and label not in names:
             names.append(label)
-    try:  # hidden items (Itemfinder spots) are not part of collect_sources (#1034)
-        hidden = world.hidden_item_sources(snapshot, int(item_id))
-    except Exception:
-        hidden = ()
-    for row in hidden:
-        if isinstance(row, tuple) and len(row) >= 3:
-            label = _place_label(row[0], row[1], row[2])
-            if label and label not in names:
-                names.append(label)
+    # Hidden items are deliberately left out: field.hidden_item is a REAL_GAP and the documented
+    # limitation is "do not reveal hidden locations by default" (compatibility.yaml, issue #1039).
+    # Only visible item balls and NPC gifts from collect_sources are named.
     return ", ".join(names[:limit]) if names else None
 
 
