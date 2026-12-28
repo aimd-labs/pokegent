@@ -1018,6 +1018,37 @@ def test_an_unreadable_successor_is_not_an_absent_one(tmp_path, states):
     assert not isinstance(refused.value, NoPublishedSuccessor)
 
 
+@pytest.mark.parametrize("bad", ["{not json", "[]", "\"text\"", ""])
+def test_a_malformed_summary_with_a_final_is_refused(tmp_path, bad):
+    # QA #936 classification boundary: present-but-unreadable metadata is not absence.
+    (tmp_path / "summary.json").write_text(bad)
+    (tmp_path / "final.state").write_text("state")
+    with pytest.raises(ValueError, match="unreadable") as refused:
+        successor_state(tmp_path, allow_checkpoint=True)
+    assert not isinstance(refused.value, NoPublishedSuccessor)
+
+
+@pytest.mark.parametrize("bad", ["{not json", "[]"])
+def test_a_malformed_summary_without_a_final_is_not_absence(tmp_path, bad):
+    # No final.state: a malformed summary must not become NoPublishedSuccessor, which
+    # would let a controlled interrupt fall back to an old pointer.
+    (tmp_path / "summary.json").write_text(bad)
+    with pytest.raises(ValueError, match="unreadable") as refused:
+        successor_state(tmp_path)
+    assert not isinstance(refused.value, NoPublishedSuccessor)
+
+
+def test_an_absent_summary_still_accepts_the_atomic_final(tmp_path):
+    (tmp_path / "final.state").write_text("state")
+    assert successor_state(tmp_path) == (tmp_path / "final.state").resolve()
+
+
+def test_an_absent_summary_without_publication_is_absence(tmp_path):
+    # #33: nothing was published at all -> the genuine absence path stays.
+    with pytest.raises(NoPublishedSuccessor):
+        successor_state(tmp_path)
+
+
 def test_atomic_pointer_replaces_only_after_complete_write(tmp_path, monkeypatch):
     pointer = tmp_path / "current.state"
     pointer.write_text("previous\n")
