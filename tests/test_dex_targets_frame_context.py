@@ -46,7 +46,12 @@ def test_evolve_rows_say_where_the_pre_evolution_is():
     )
     assert rows[:2] == [
         {"species": "Ivysaur", "how": "evolve Bulbasaur", "where": "party", "needs": "level 16"},
-        {"species": "Gyarados", "how": "evolve Magikarp", "where": "box", "needs": "level 20"},
+        {
+            "species": "Gyarados",
+            "how": "evolve Magikarp",
+            "where": "box 1 slot 1",
+            "needs": "level 20",
+        },
     ]
 
 
@@ -140,7 +145,12 @@ def test_raw_upper_case_species_names_still_match_the_evolve_row():
     )
     assert rows[:2] == [
         {"species": "Ivysaur", "how": "evolve Bulbasaur", "where": "party", "needs": "level 16"},
-        {"species": "Gyarados", "how": "evolve Magikarp", "where": "box", "needs": "level 20"},
+        {
+            "species": "Gyarados",
+            "how": "evolve Magikarp",
+            "where": "box 1 slot 1",
+            "needs": "level 20",
+        },
     ]
 
 
@@ -187,3 +197,22 @@ def test_the_party_pre_evolution_is_listed_first_even_past_the_four_row_cap():
         "needs": "level 28",
     }
     assert rows[1]["species"] == "Raichu"
+
+
+def test_a_box_pre_evolution_carries_its_box_and_slot():
+    names = {25: "Pikachu", 26: "Raichu"}
+    evolutions = {25: (N(method=7, parameter=96, target_species=26),)}
+    snap = N(
+        pokedex=Pokedex(owned=(25,), seen=(25,)),
+        party=(),
+        storage=N(boxes=((N(species=1), N(species=4)), (N(species=129), N(species=25)))),
+    )
+    rows = _dex_targets_context(snap, World({}, ()), ItemTables(names, evolutions))
+    assert rows == [
+        {
+            "species": "Raichu",
+            "how": "evolve Pikachu",
+            "where": "box 2 slot 2",
+            "needs": "Thunderstone",
+        }
+    ]

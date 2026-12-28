@@ -571,13 +571,22 @@ def _dex_targets_context(
         if (name := _name(getattr(member, "species", 0))) is not None
     )
     storage = getattr(snapshot, "storage", None)
-    boxed = frozenset(
-        name
-        for box in (getattr(storage, "boxes", ()) if storage is not None else ())
-        for mon in box or ()
-        if mon is not None and (name := _name(getattr(mon, "species", 0))) is not None
+    boxes = (getattr(storage, "boxes", ()) if storage is not None else ()) or ()
+    boxed: dict[str, tuple[int, int]] = {}
+    for box_index, box in enumerate(boxes, start=1):
+        for slot_index, mon in enumerate(box or (), start=1):
+            if mon is None:
+                continue
+            name = _name(getattr(mon, "species", 0))
+            if name is not None:
+                boxed.setdefault(name, (box_index, slot_index))
+    key = (
+        id(world),
+        id(tables),
+        owned,
+        tuple(sorted(party)),
+        tuple(sorted(boxed.items())),
     )
-    key = (id(world), id(tables), owned, tuple(sorted(party)), tuple(sorted(boxed)))
     hit = _DEX_TARGETS_MEMO.get(key)
     if hit is not None and hit[0] is world and hit[1] is tables:
         return hit[2]
@@ -603,7 +612,8 @@ def _dex_targets_context(
                 if base in party:
                     entry["where"] = "party"
                 elif base in boxed:
-                    entry["where"] = "box"
+                    box_index, slot_index = boxed[base]
+                    entry["where"] = f"box {box_index} slot {slot_index}"
                 need = _evolve_need(tables, base, name)
                 if need:
                     entry["needs"] = need[0]
