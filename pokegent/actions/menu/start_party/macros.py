@@ -32,7 +32,7 @@ def _bag_item_quantity(snapshot, item_id: int) -> int:
 MAIL_ITEM_IDS = frozenset(range(121, 133))
 
 
-def _swap_binding(
+def _swap_binding_failures(
     snapshot,
     *,
     selected_slot,
@@ -41,50 +41,64 @@ def _swap_binding(
     item_id,
     bag_count,
     pre_action,
-) -> bool:
-    """Prove the prompt is the swap question for THIS member/item from owned transition facts."""
+) -> tuple[str, ...]:
+    """Named premises of the swap prompt that do not hold (empty = bound).
+
+    The names ride in the Interrupt reason so the next live occurrence shows which premise the
+    reader missed (issue #1044: live-1163 04:46:15Z interrupted with no way to tell).
+    """
     if not 1 <= item_id <= 65535 or item_id in MAIL_ITEM_IDS:
-        return False
+        return ("item_id",)
     if old_held in (0, item_id) or old_held in MAIL_ITEM_IDS:
-        return False
+        return ("old_held",)
     ui = snapshot.ui
     if ui is None or ui.menu is None:
-        return False
+        return ("ui",)
     # ``ui.valid`` is only ``main.valid``: every section is read independently and an invalid
     # section's empty/None values mean unknown, never "no task/window/fade/script".
-    for section in (ui.main, ui.tasks, ui.text, ui.script, ui.menu, ui.field):
+    for section_name in ("main", "tasks", "text", "script", "menu", "field"):
+        section = getattr(ui, section_name, None)
         if section is None or section.valid is not True:
-            return False
+            return (f"ui_invalid:{section_name}",)
     script = ui.script
     # A loaded script is a positive fact; None (unknown) is not proof that no script exists.
     if script.running is not False:
-        return False
+        return ("script_running",)
     if not _party_prompt_candidate(snapshot):
-        return False
+        return ("prompt_shape",)
     party, menu, yes_no, text = ui.menu.party, ui.menu.menu, ui.menu.yes_no, ui.text
     callback = ui.main.callback2
     mon = next((member for member in snapshot.party if member.slot == selected_slot), None)
     if callback is None or callback.name != "CB2_UpdatePartyMenu" or callback.verified is not True:
-        return False
+        return ("callback",)
     if party.slot_id != selected_slot or party.item_id != item_id:
-        return False
+        return ("slot_or_item",)
     # The source preserves gPartyMenu.action across CursorCB_Give/CB2_GiveHoldItem.  Require the
     # same proven pre-give action, restricted to the two source-owned give entries.
     if pre_action not in ("choose_mon", "give_item") or party.action_name != pre_action:
-        return False
+        return ("pre_action",)
     if mon is None or mon.personality != target_personality or mon.held_item != old_held:
-        return False
+        return ("member",)
     if _bag_item_quantity(snapshot, item_id) != bag_count:
-        return False
+        return ("bag_count",)
     if script is not None and (script.running is True or script.controls_locked is True):
-        return False
+        return ("script_locked",)
     if text is None or text.valid is not True:
-        return False
-    if yes_no is None or yes_no.window_in_use is not True or menu.cursor_pos != 0:
-        return False
+        return ("text",)
+    if yes_no is None or yes_no.window_in_use is not True:
+        return ("yes_no_window",)
+    if menu.cursor_pos != 0:
+        return ("yes_no_cursor",)
     if menu.window_id != yes_no.window_id:
-        return False
-    return any(window.window_id == yes_no.window_id for window in text.windows)
+        return ("window_id",)
+    if not any(window.window_id == yes_no.window_id for window in text.windows):
+        return ("text_windows",)
+    return ()
+
+
+def _swap_binding(snapshot, **kwargs) -> bool:
+    """Prove the prompt is the swap question for THIS member/item from owned transition facts."""
+    return not _swap_binding_failures(snapshot, **kwargs)
 
 
 def _swap_message_waiting(snapshot, *, selected_slot, target_personality, old_held, item_id,
@@ -364,9 +378,18 @@ def select(ctx: StepContext):
         elif not give_applied(observation) and prompt_candidate(observation):
             # No proven swap binding: zero confirmation.  Every identity premise (callback, slot,
             # PID, old/current item, bag count, YES/NO window) must hold before the single YES.
+            unmet = _swap_binding_failures(
+                observation.snapshot,
+                selected_slot=selected_slot,
+                target_personality=target_personality,
+                old_held=old_held,
+                item_id=item_id,
+                bag_count=bag_count,
+                pre_action=pre_action,
+            )
             yield Interrupt(
                 "party give reached an unverified swap prompt: the game asks whether to swap the "
-                "held items, which is not answered here"
+                f"held items, which is not answered here (unmet: {', '.join(unmet) or 'none'})"
             )
         return observation
     if scene != R.PARTY_LIST or stable_key == "party:cancel":

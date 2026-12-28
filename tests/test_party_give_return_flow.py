@@ -414,6 +414,27 @@ def test_existing_held_item_prompt_is_refused_without_confirmation(monkeypatch):
     assert tuple(actor.taps) == ("a", "a")
 
 
+def test_unverified_swap_prompt_reason_names_the_unmet_premise(monkeypatch):
+    """The Interrupt reason carries the first unmet premise, so a live case is diagnosable."""
+    registries, option, spec, before = _give_setup(monkeypatch, held_item=OLD_ITEM)
+    bag = _bag_snapshot(held_item=OLD_ITEM, quantity=2)
+    prompt = _prompt_snapshot(held_item=OLD_ITEM, cursor=0)
+    perceiver = _Perceiver(
+        [
+            _obs(before, _party_scene(before)),
+            _obs(bag, _bag_scene(registries, bag)),
+            _obs(bag, _bag_scene(registries, bag)),
+            _obs(prompt, _party_scene(prompt)),
+        ],
+        _obs(prompt, _party_scene(prompt)),
+    )
+
+    result, _actor = _run(registries, option, spec, before, perceiver)
+
+    assert result.status is ActionStatus.INTERRUPTED
+    assert result.reason.endswith("(unmet: callback)")
+
+
 def test_unrelated_two_entry_party_prompt_gets_zero_confirmation(monkeypatch):
     """Even with an empty held slot, an anonymous two-entry party menu is not an authorized YES."""
     registries, option, spec, before = _give_setup(monkeypatch)
