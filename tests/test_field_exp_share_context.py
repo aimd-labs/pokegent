@@ -1,4 +1,4 @@
-"""The field frame says where the Exp. Share is when no party member holds it."""
+"""The field frame says where the Exp. Share is: the party holder, the bag or the boxes."""
 
 from types import SimpleNamespace as N
 
@@ -7,7 +7,7 @@ from pokegent.actions.field.builder import _exp_share_context
 
 class _Tables:
     def species_name(self, species):
-        return {1: "Bulbasaur", 98: "Krabby"}[species]
+        return {1: "Bulbasaur", 98: "Krabby", 103: "Exeggutor"}[species]
 
 
 def test_exp_share_boxed_holder_is_named():
@@ -21,9 +21,28 @@ def test_exp_share_boxed_holder_is_named():
     }
 
 
-def test_exp_share_on_a_party_member_is_not_reported():
-    snap = N(party=(N(species=1, held_item=182),), bag=(), storage=N(boxes=()))
-    assert _exp_share_context(snap, _Tables()) is None
+def test_exp_share_party_holder_is_named_by_slot():
+    # #1058: the field frame names the party holder (live-1182: the Share sat on Exeggutor
+    # while the Player believed Arcanine was receiving it).
+    snap = N(
+        party=(N(species=1, held_item=None), N(species=103, held_item=182)),
+        bag=(),
+        storage=N(boxes=()),
+    )
+    assert _exp_share_context(snap, _Tables()) == {
+        "party_holder": {"slot": 2, "species": "Exeggutor"}
+    }
+
+
+def test_exp_share_party_holder_wins_over_a_boxed_holder():
+    snap = N(
+        party=(N(species=1, held_item=182),),
+        bag=(),
+        storage=N(boxes=((N(species=98, held_item=182),),)),
+    )
+    assert _exp_share_context(snap, _Tables()) == {
+        "party_holder": {"slot": 1, "species": "Bulbasaur"}
+    }
 
 
 def test_exp_share_in_the_bag_is_reported():
