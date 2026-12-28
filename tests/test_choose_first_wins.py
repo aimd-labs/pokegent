@@ -164,3 +164,54 @@ def test_legal_choice_below_the_limit_still_wins(no_sockets):
 
 def test_the_shipped_bound_is_small():
     assert REPEATED_REJECTED_CHOICE_LIMIT == SHIPPED_BOUND
+
+
+def test_armed_rejection_is_not_overwritten_by_other_rejections(no_sockets):
+    """#664 QA control: three rejects of X arm the bound; X/Y after that changes nothing."""
+    decider = ExternalDecider(port=19760, timeout=30.0, frame_wait_timeout=5.0)
+    thread, outcome = _start_offer(decider, _frame())
+
+    with decider._condition:
+        for _ in range(REPEATED_REJECTED_CHOICE_LIMIT):
+            with pytest.raises(ValueError, match="not in the current frame"):
+                _choose(decider, "fly:VermilionCity")
+        armed = decider._choice_rejection
+        assert armed is not None and armed.option_id == "fly:VermilionCity"
+        # A different unknown id after the terminal state must not overwrite the armed bound.
+        with pytest.raises(LookupError, match="already rejected"):
+            _choose(decider, "fly:CeladonCity")
+        assert decider._choice_rejection is armed
+        assert decider._rejected_choice_option == "fly:VermilionCity"
+        assert decider._rejected_choice_repeats == REPEATED_REJECTED_CHOICE_LIMIT
+        # Nor does another X change the stored count.
+        with pytest.raises(LookupError, match="already rejected"):
+            _choose(decider, "fly:VermilionCity")
+        assert decider._choice_rejection is armed
+        assert decider._rejected_choice_repeats == REPEATED_REJECTED_CHOICE_LIMIT
+
+    thread.join(timeout=3.0)
+    assert not thread.is_alive()
+    error = outcome.get("error")
+    assert isinstance(error, RejectedChoiceLimit)
+    assert error.option_id == "fly:VermilionCity"
+    assert error.repeats == REPEATED_REJECTED_CHOICE_LIMIT
+
+
+def test_unknown_ids_after_a_legal_choice_do_not_arm_a_rejection(no_sockets):
+    """#664 QA control: a queued legal choice owns the frame; unknown ids stay fail-closed."""
+    decider = ExternalDecider(port=19760, timeout=30.0, frame_wait_timeout=5.0)
+    thread, outcome = _start_offer(decider, _frame())
+
+    with decider._condition:
+        assert _choose(decider, "sign")["accepted"] is True
+        for _ in range(REPEATED_REJECTED_CHOICE_LIMIT):
+            with pytest.raises(LookupError, match="already queued"):
+                _choose(decider, "fly:VermilionCity")
+        assert decider._choice_rejection is None
+        assert decider._rejected_choice_repeats == 0
+        assert decider._choice == "sign"
+
+    thread.join(timeout=3.0)
+    assert not thread.is_alive()
+    assert outcome["result"].option_id == "sign"
+    assert "error" not in outcome

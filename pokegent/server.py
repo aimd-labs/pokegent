@@ -1710,6 +1710,20 @@ class ExternalDecider:
             model_id = body.get("model_id", "")
             if not isinstance(model_id, str):
                 raise ValueError("model_id must be a string")
+            # First-wins, before any bookkeeping (#664): an armed rejection or an already-queued
+            # legal choice owns this frame.  A later submission — legal or an unknown id — must
+            # not mutate the rejection counters or supersede it before the waiter consumes it.
+            if self._choice_rejection is not None:
+                raise LookupError("choice already rejected for this frame")
+            if self._choice is not None:
+                if body["option_id"] == self._choice:
+                    return {
+                        "accepted": True,
+                        "frame_id": body["frame_id"],
+                        "option_id": body["option_id"],
+                        "status": "queued",
+                    }
+                raise LookupError("a choice for this frame is already queued")
             allowed = {option["id"] for option in self._frame["options"]}
             allowed.update(option["id"] for option in self._frame.get("all_options", ()))
             made = None
@@ -1732,19 +1746,6 @@ class ExternalDecider:
                 raise ValueError(
                     made if isinstance(made, str) else "option_id is not in the current frame"
                 )
-            # First-wins: an armed rejection or an already-queued legal choice owns this frame.
-            # A later submission must not supersede it before the waiter consumes it (#664).
-            if self._choice_rejection is not None:
-                raise LookupError("choice already rejected for this frame")
-            if self._choice is not None:
-                if body["option_id"] == self._choice:
-                    return {
-                        "accepted": True,
-                        "frame_id": body["frame_id"],
-                        "option_id": body["option_id"],
-                        "status": "queued",
-                    }
-                raise LookupError("a choice for this frame is already queued")
             self._rejected_choice_option = None
             self._rejected_choice_repeats = 0
             self._choice = body["option_id"]
