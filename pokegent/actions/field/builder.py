@@ -473,8 +473,8 @@ def _shop_objective_reason(world_view, resolved: ResolvedObjective, ident, world
 _DEX_TARGETS_MEMO: dict[tuple[Any, ...], tuple[Any, Any, list[dict[str, Any]] | None]] = {}
 
 
-def _evolve_need(tables: Any, base_name: Any, target_name: Any) -> str | None:
-    """How the pre-evolution reaches the missing species (level N, stone name, friendship)."""
+def _evolve_need(tables: Any, base_name: Any, target_name: Any) -> tuple[str, int | None] | None:
+    """How the pre-evolution reaches the missing species: (text, required item id or None)."""
     if not isinstance(base_name, str) or not isinstance(target_name, str):
         return None
     try:
@@ -508,16 +508,35 @@ def _evolve_need(tables: Any, base_name: Any, target_name: Any) -> str | None:
             continue
         parameter = int(getattr(evolution, "parameter", 0) or 0)
         if method in (1, 4):
-            return f"level {parameter}" if parameter > 0 else None
+            return (f"level {parameter}", None) if parameter > 0 else None
         if method == 7:
             try:
                 item = str(tables.item_name(parameter)).title()
             except (AttributeError, IndexError, KeyError, TypeError, ValueError):
                 return None
-            return item or None
+            return (item, parameter) if item else None
         if method in (2, 3):
-            return "friendship"
+            return ("friendship", None)
     return None
+
+
+def _shop_places(world: Any) -> dict[int, str]:
+    """item id -> the places whose clerks sell it (Errands.services, the map-script index).
+
+    Only computed for a ``dex`` objective that actually needs an item, and memoised with the
+    targets list, so the all-maps script scan is not paid per frame.
+    """
+    try:
+        from pokegent.navigation.errands import Errands, places
+
+        services = Errands(world).services
+    except Exception:  # a bare world (tests) or a broken ROM index carries no shops
+        return {}
+    sites: dict[int, set[tuple[int, int]]] = {}
+    for service in services:
+        for item_id in service.sells:
+            sites.setdefault(int(item_id), set()).add(service.map_key)
+    return {item_id: places(keys) for item_id, keys in sites.items()}
 
 
 def _dex_targets_context(
@@ -572,6 +591,7 @@ def _dex_targets_context(
     if result:
         targets, _no_source = result
         rows = []
+        shop_places: dict[int, str] | None = None
         for row in targets[:4]:
             name = row.get("name")
             if not name:
@@ -584,9 +604,14 @@ def _dex_targets_context(
                     entry["where"] = "party"
                 elif base in boxed:
                     entry["where"] = "box"
-                needs = _evolve_need(tables, base, name)
-                if needs:
-                    entry["needs"] = needs
+                need = _evolve_need(tables, base, name)
+                if need:
+                    entry["needs"] = need[0]
+                    if need[1] is not None:
+                        if shop_places is None:
+                            shop_places = _shop_places(world)
+                        if need[1] in shop_places:
+                            entry["buy_at"] = shop_places[need[1]]
                 rows.append(entry)
             elif how == "gift":
                 where = (row.get("where") or [{}])[0]
