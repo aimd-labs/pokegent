@@ -541,15 +541,23 @@ def _shop_places(world: Any) -> dict[int, str]:
 
 def _collect_places(world: Any, snapshot: Any, item_id: int, limit: int = 2) -> str | None:
     """Where an item no shop sells can be picked up (world.collect_sources, live status)."""
+    names: list[str] = []
     try:
         sources = world.collect_sources(snapshot, int(item_id))
     except Exception:  # bare worlds carry no source index
-        return None
-    names: list[str] = []
+        sources = ()
     for source in sources:
         if getattr(source, "status", None) in ("used", "locked"):
             continue
         name = getattr(source, "map_name", None)
+        if isinstance(name, str) and name and name not in names:
+            names.append(name)
+    try:  # hidden items (Itemfinder spots) are not part of collect_sources (#1034)
+        hidden = world.hidden_item_sources(snapshot, int(item_id))
+    except Exception:
+        hidden = ()
+    for row in hidden:
+        name = row[0] if isinstance(row, tuple) and row else None
         if isinstance(name, str) and name and name not in names:
             names.append(name)
     return ", ".join(names[:limit]) if names else None

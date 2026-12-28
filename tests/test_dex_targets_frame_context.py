@@ -267,3 +267,34 @@ def test_a_stone_no_shop_sells_names_its_item_ball_maps():
             "get_at": "Mt Moon 1F, Rocket Hideout B2F",
         }
     ]
+
+
+class HiddenWorld(World):
+    def collect_sources(self, snapshot, item_id):
+        return ()
+
+    def hidden_item_sources(self, snapshot, item_id):
+        assert item_id == 94
+        return (
+            ("PokemonMansion_1F", 2, 21, "available"),
+            ("MtMoon_B2F", 20, 16, "available"),
+        )
+
+
+def test_hidden_item_spots_name_get_at_when_no_item_ball_is_left():
+    evolutions = {39: (N(method=7, parameter=94, target_species=40),)}
+    names = {39: "Jigglypuff", 40: "Wigglytuff"}
+    rows = _dex_targets_context(
+        _snapshot((39,), party=(39,)),
+        HiddenWorld({}, ()),
+        MoonTables(names, evolutions),
+    )
+    assert rows == [
+        {
+            "species": "Wigglytuff",
+            "how": "evolve Jigglypuff",
+            "where": "party",
+            "needs": "Moon Stone",
+            "get_at": "PokemonMansion_1F, MtMoon_B2F",
+        }
+    ]
