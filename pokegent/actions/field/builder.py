@@ -571,6 +571,43 @@ def _place_label(name: Any, x: Any, y: Any) -> str | None:
     return name
 
 
+def _exp_share_context(snapshot: Any, tables: Any) -> dict[str, Any] | None:
+    """Where the Exp. Share (item 182) is when no party member holds it.
+
+    ``team_review.exp_share`` only rides on Pokemon Center frames; on the field a boxed holder
+    (e.g. a training mon deposited holding it, live-1161 04:00Z) is invisible and the party
+    members that do not fight gain no EXP (issue #1037 follow-up, same shape as the shops note).
+    """
+    party = getattr(snapshot, "party", ()) or ()
+    if any(getattr(mon, "held_item", None) == 182 for mon in party):
+        return None
+    try:
+        in_bag = any(
+            getattr(item, "item_id", None) == 182 and (getattr(item, "quantity", 0) or 0) > 0
+            for pocket in getattr(snapshot, "bag", ()) or ()
+            for item in (getattr(pocket, "items", ()) or ())
+        )
+    except (AttributeError, TypeError):
+        in_bag = False
+    if in_bag:
+        return {"in_bag": True}
+    storage = getattr(snapshot, "storage", None)
+    holders: list[dict[str, Any]] = []
+    for box_index, box in enumerate(getattr(storage, "boxes", ()) or (), start=1):
+        for slot_index, mon in enumerate(box or (), start=1):
+            if mon is None or getattr(mon, "held_item", None) != 182:
+                continue
+            name = None
+            try:
+                name = str(tables.species_name(int(mon.species))).title()
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+                pass
+            holders.append({"box": box_index, "slot": slot_index, "species": name})
+    if holders:
+        return {"boxed_holders": holders}
+    return None
+
+
 def _dex_targets_for_context(
     objective: Any, snapshot: Any, world: Any, tables: Any
 ) -> list[dict[str, Any]] | None:
@@ -1913,6 +1950,9 @@ class FieldBuilder:
                 context["dex_targets"] = dex_rows
             if world_view.party_need:
                 context["team_needs"] = list(world_view.party_need)
+            exp_share = _exp_share_context(snap, self.tables)
+            if exp_share:
+                context["exp_share"] = exp_share
             if not snap.party:
                 context["early_game_guidance"] = (
                     "You have no Pokémon yet: pick a starter at Professor Oak's lab table."
