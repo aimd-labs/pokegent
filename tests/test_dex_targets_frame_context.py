@@ -152,3 +152,38 @@ def test_owned_species_drop_out_of_the_rows():
     )
     assert "Ivysaur" not in [row["species"] for row in rows]
     assert rows[0]["species"] == "Gyarados"
+
+
+def test_the_party_pre_evolution_is_listed_first_even_past_the_four_row_cap():
+    names = {
+        25: "Pikachu",
+        26: "Raichu",
+        35: "Clefairy",
+        36: "Clefable",
+        39: "Jigglypuff",
+        40: "Wigglytuff",
+        58: "Growlithe",
+        59: "Arcanine",
+        98: "Krabby",
+        99: "Kingler",
+    }
+    evolutions = {
+        25: (N(method=7, parameter=96, target_species=26),),
+        35: (N(method=7, parameter=93, target_species=36),),
+        39: (N(method=7, parameter=93, target_species=40),),
+        58: (N(method=7, parameter=95, target_species=59),),
+        98: (N(method=4, parameter=28, target_species=99),),
+    }
+    rows = _dex_targets_context(
+        _snapshot((25, 35, 39, 58, 98), party=(98,), boxed=(25, 35, 39, 58)),
+        World({}, ()),
+        ItemTables(names, evolutions),
+    )
+    assert len(rows) == 4
+    assert rows[0] == {
+        "species": "Kingler",
+        "how": "evolve Krabby",
+        "where": "party",
+        "needs": "level 28",
+    }
+    assert rows[1]["species"] == "Raichu"
