@@ -204,3 +204,44 @@ def test_cancel_after_a_or_b_press_beside_an_unknown_task_stays_busy() -> None:
         _party_snapshot("Task_CancelAfterAorBPress", "Task_SomeOtherOwner")
     )
     assert scene is not None and scene.busy is True
+
+
+def _take_ack_snapshot(yes_no_task_active: bool = False) -> SimpleNamespace:
+    """Live-1182 #1056: the EXP. Share was taken off a party member, message waiting for A.
+
+    The party message owns window 6 and the stale ``sYesNoWindowId`` points at that same
+    window: ``window_in_use`` is True while no yes/no task is live (``task_active`` False).
+    """
+    snap = _party_snapshot("Task_UpdateHeldItemSprite", "Task_PrintAndWaitForText")
+    ui = snap.ui
+    ui.main.callback2 = SimpleNamespace(name="CB2_UpdatePartyMenu", verified=True)
+    ui.menu.party.action_name, ui.menu.party.slot_id, ui.menu.party.item_id = "choose_mon", 1, 20
+    ui.menu.party.action_ids = (4, 5, 9)
+    ui.menu.yes_no = SimpleNamespace(
+        window_id=6, window_in_use=True, task_active=yes_no_task_active
+    )
+    ui.text = SimpleNamespace(
+        valid=True,
+        windows=(SimpleNamespace(window_id=6),),
+        printers=(SimpleNamespace(window_id=6, waiting_for_button=True),),
+    )
+    return snap
+
+
+def test_taken_held_item_message_offers_a_ack() -> None:
+    """#1056: the post-TAKE message must be acknowledged, not a busy load_party loop."""
+    snap = _take_ack_snapshot()
+    scene = StartPartyDetector().detect(snap)
+    assert scene is not None and scene.scene_id == R.PARTY_LIST
+    assert not scene.busy
+    assert scene.evidence["phase"] == "ack_message"
+    assert [(o.id, o.verb) for o in _frame(snap).options] == [
+        ("acknowledge_party_message", "ADVANCE_TEXT")
+    ]
+
+
+def test_taken_held_item_message_with_a_live_yes_no_task_stays_busy() -> None:
+    """A live yes/no task still blocks the A acknowledge (fail closed)."""
+    snap = _take_ack_snapshot(yes_no_task_active=True)
+    scene = StartPartyDetector().detect(snap)
+    assert scene is not None and scene.busy

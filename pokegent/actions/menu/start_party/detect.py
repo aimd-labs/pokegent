@@ -163,8 +163,18 @@ def party_message_ack_waiting(ui: Any, task_names: frozenset[str]) -> bool:
     }:
         return False
     menu = ui.menu
+    # ``sYesNoWindowId`` is a global that outlives the question and can point at the window the
+    # party message is printed in (take a held item: window 6, #1056). Only a live yes/no task
+    # makes A a cursor answer; a stale window id with ``task_active is False`` does not, and a
+    # live yes/no was already taken by ``party_exit_yes_no_open`` / ``party_learning_yes_no_task``.
+    yes_no = getattr(menu, "yes_no", None)
+    if (
+        yes_no is not None
+        and getattr(yes_no, "window_in_use", False)
+        and getattr(yes_no, "task_active", None) is not False
+    ):
+        return False
     for box in (
-        getattr(menu, "yes_no", None),
         getattr(menu, "menu", None),
         getattr(menu, "multichoice", None),
         getattr(menu, "list_menu", None),
