@@ -1200,7 +1200,7 @@ class Runner:
         """Classify a bounded no-progress verdict by the detector evidence it observed."""
         if reason == "agent recovery window exhausted":
             return RECOVERY_REASON_RECOVERY_EXHAUSTED
-        if reason.startswith("decision_limit:"):
+        if reason.startswith(("decision_limit:", "menu_decision_limit:")):
             return RECOVERY_REASON_DECISION_LIMIT
         if reason.startswith("option_loop:"):
             return (RECOVERY_REASON_MAP_CYCLE if self._progress.map_cycle_proven(reason)
@@ -1220,6 +1220,7 @@ class Runner:
         details = {
             "reason": reason,
             "decisions_since_progress": self._progress.decisions_since_progress,
+            "menu_decisions_since_progress": self._progress.menu_decisions_since_progress,
             "last_progress_iteration": self._progress.last_progress_iteration,
             # The typed reason names the detector's actual observation (issue #133), never an
             # inferred cause: only loop evidence with two exact maps is a map cycle.
@@ -2726,6 +2727,7 @@ class Runner:
                     and result.verified_outcome is True
                 ),
                 repeat_eligible=self._progress_tracks_scene(frame.scene_id),
+                menu=frame.scene_id in _FIELD_MENU_SCENES,
             )
         self._record_dialog_block(frame, option_id, result, source=source)
         self._record_result(frame, option_id, result)
