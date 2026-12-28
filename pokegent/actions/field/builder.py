@@ -549,18 +549,32 @@ def _collect_places(world: Any, snapshot: Any, item_id: int, limit: int = 2) -> 
     for source in sources:
         if getattr(source, "status", None) in ("used", "locked"):
             continue
-        name = getattr(source, "map_name", None)
-        if isinstance(name, str) and name and name not in names:
-            names.append(name)
+        label = _place_label(
+            getattr(source, "map_name", None),
+            getattr(source, "x", None),
+            getattr(source, "y", None),
+        )
+        if label and label not in names:
+            names.append(label)
     try:  # hidden items (Itemfinder spots) are not part of collect_sources (#1034)
         hidden = world.hidden_item_sources(snapshot, int(item_id))
     except Exception:
         hidden = ()
     for row in hidden:
-        name = row[0] if isinstance(row, tuple) and row else None
-        if isinstance(name, str) and name and name not in names:
-            names.append(name)
+        if isinstance(row, tuple) and len(row) >= 3:
+            label = _place_label(row[0], row[1], row[2])
+            if label and label not in names:
+                names.append(label)
     return ", ".join(names[:limit]) if names else None
+
+
+def _place_label(name: Any, x: Any, y: Any) -> str | None:
+    """'MtMoon_B2F (20,16)' so a hidden-item spot can be reached by tile; 'Map' without coords."""
+    if not isinstance(name, str) or not name:
+        return None
+    if isinstance(x, int) and isinstance(y, int):
+        return f"{name} ({x},{y})"
+    return name
 
 
 def _dex_targets_for_context(
