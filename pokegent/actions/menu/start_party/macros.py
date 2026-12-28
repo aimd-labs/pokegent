@@ -349,14 +349,50 @@ def select(ctx: StepContext):
         def give_wait(current) -> bool:
             return settled(current) or swap_message(current)
 
+        def bag_row_bound(current) -> bool:
+            """The bag still shows the verified pocket row for this item, member and count.
+
+            bag_ready only proves an open active bag/list window (QA on #1044): before a retry A
+            the row is re-bound to the CURRENT pocket contents, never the cached index, and the
+            recipient and the bag count must be unchanged.  Anything uncertain stops the retry.
+            """
+            snap = current.snapshot
+            if snap.health is None or snap.health.valid is not True:
+                return False
+            ui = snap.ui
+            if ui is None or ui.valid is not True or ui.menu is None or ui.menu.bag is None:
+                return False
+            if not bag_ready(current):
+                return False
+            if ui.menu.bag.pocket != pocket_index:
+                return False
+            if list_row(current) != row:
+                return False
+            pocket = next(
+                (one for one in snap.bag if pocket_names.get(one.pocket) == pocket_index), None
+            )
+            if pocket is None or row >= len(pocket.items):
+                return False
+            if pocket.items[row].item_id != item_id:
+                return False
+            if _bag_item_quantity(snap, item_id) != bag_count:
+                return False
+            member = next((mon for mon in snap.party if mon.slot == selected_slot), None)
+            if member is None or member.personality != target_personality:
+                return False
+            return member.held_item == old_held
+
         # The item row is the give input.  The game drops an A that lands right after the bag
         # opens: live-1169 05:20:25Z had the remembered bag cursor already on the row (no cursor
         # tap before the A), the bag stayed open for the whole 600-frame wait, and an offline
         # replay of ckpt-0000100.state shows a second A gives normally (issue #1044).  Keep the
-        # A honest: tap again only while the bag is still open and nothing changed.
+        # A honest: tap again only while the bag is still open, the row is rebound and nothing
+        # changed.
         observation = yield Tap("a", hold_frames=4, wait_frames=20)
         for _attempt in range(3):
             if give_wait(observation) or not bag_ready(observation):
+                break
+            if not bag_row_bound(observation):
                 break
             observation = yield Tap("a", hold_frames=4, wait_frames=40)
         observation = yield WaitUntil(

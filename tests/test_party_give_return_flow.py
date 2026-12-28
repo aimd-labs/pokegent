@@ -662,6 +662,112 @@ def test_give_retaps_while_the_bag_stays_open_after_the_item_row(monkeypatch):
     assert tuple(actor.taps) == ("a", "a", "a", "a")
 
 
+def _give_with_dropped_snapshot(monkeypatch, dropped_snapshot):
+    """Run GIVE where the row tap's observation is ``dropped_snapshot`` (and the fallback too)."""
+    registries, option, spec, before = _give_setup(monkeypatch, held_item=OLD_ITEM)
+    bag = _bag_snapshot(held_item=OLD_ITEM, quantity=2)
+    try:
+        dropped_scene = _bag_scene(registries, dropped_snapshot)
+    except AssertionError:
+        dropped_scene = _bag_scene(registries, bag)
+    dropped = _obs(dropped_snapshot, dropped_scene)
+    ref = {"taps": 0}
+
+    class TapCountingPerceiver(_Perceiver):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._dropped = False
+
+        def observe(self):
+            if ref["taps"] == 2 and not self._dropped:
+                self._dropped = True
+                return dropped
+            return super().observe()
+
+    class CountingActor(_Actor):
+        def tap(self, buttons, hold_frames=2, wait_frames=1):
+            ref["taps"] += 1
+            return super().tap(buttons, hold_frames, wait_frames)
+
+    monkeypatch.setattr(sys.modules[__name__], "_Actor", CountingActor)
+    perceiver = TapCountingPerceiver(
+        [
+            _obs(before, _party_scene(before)),
+            _obs(bag, _bag_scene(registries, bag)),
+            _obs(bag, _bag_scene(registries, bag)),
+            _obs(bag, _bag_scene(registries, bag)),
+            _obs(bag, _bag_scene(registries, bag)),
+        ],
+        dropped,
+    )
+    result, actor = _run(registries, option, spec, before, perceiver)
+    return result, actor
+
+
+def test_give_retry_never_taps_when_the_bag_cursor_moved(monkeypatch):
+    moved = _bag_snapshot(held_item=OLD_ITEM, quantity=2)
+    ui = moved.ui
+    listing = ui.menu.list_menu.model_copy(update={"cursor_row": 1})
+    menu = ui.menu.model_copy(update={"list_menu": listing})
+    moved.ui = ui.model_copy(update={"menu": menu})
+
+    result, actor = _give_with_dropped_snapshot(monkeypatch, moved)
+
+    assert tuple(actor.taps) == ("a", "a")
+    assert result.status is not ActionStatus.APPLIED
+
+
+def test_give_retry_never_taps_when_the_bag_pocket_moved(monkeypatch):
+    moved = _bag_snapshot(held_item=OLD_ITEM, quantity=2)
+    ui = moved.ui
+    bag = ui.menu.bag.model_copy(update={"pocket": 1})
+    menu = ui.menu.model_copy(update={"bag": bag})
+    moved.ui = ui.model_copy(update={"menu": menu})
+
+    result, actor = _give_with_dropped_snapshot(monkeypatch, moved)
+
+    assert tuple(actor.taps) == ("a", "a")
+    assert result.status is not ActionStatus.APPLIED
+
+
+def test_give_retry_never_taps_when_the_count_changed(monkeypatch):
+    changed = _bag_snapshot(held_item=OLD_ITEM, quantity=3)
+
+    result, actor = _give_with_dropped_snapshot(monkeypatch, changed)
+
+    assert tuple(actor.taps) == ("a", "a")
+    assert result.status is not ActionStatus.APPLIED
+
+
+def test_give_retry_never_taps_when_the_recipient_changed(monkeypatch):
+    changed = _bag_snapshot(held_item=OLD_ITEM, quantity=2)
+    changed.party = (_mon(0, OTHER_PID, OLD_ITEM),)
+
+    result, actor = _give_with_dropped_snapshot(monkeypatch, changed)
+
+    assert tuple(actor.taps) == ("a", "a")
+    assert result.status is not ActionStatus.APPLIED
+
+
+def test_give_retry_never_taps_on_an_invalid_observation(monkeypatch):
+    invalid = _bag_snapshot(held_item=OLD_ITEM, quantity=2)
+    invalid.ui = invalid.ui.model_copy(update={"valid": False})
+
+    result, actor = _give_with_dropped_snapshot(monkeypatch, invalid)
+
+    assert tuple(actor.taps) == ("a", "a")
+    assert result.status is not ActionStatus.APPLIED
+
+
+def test_give_retry_budget_is_bounded(monkeypatch):
+    unchanged = _bag_snapshot(held_item=OLD_ITEM, quantity=2)
+
+    result, actor = _give_with_dropped_snapshot(monkeypatch, unchanged)
+
+    assert tuple(actor.taps) == ("a", "a", "a", "a", "a")
+    assert result.status is not ActionStatus.APPLIED
+
+
 def test_bound_swap_prompt_with_field_controls_locked_still_taps_yes_once(monkeypatch):
     """sLockFieldControls stays set through the out-of-battle item script (live-1163, #1044)."""
     registries, option, spec, before = _give_setup(monkeypatch, held_item=OLD_ITEM)
