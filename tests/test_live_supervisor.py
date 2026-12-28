@@ -1451,6 +1451,37 @@ def test_interrupted_rejected_successor_stays_fail_closed(live):
     assert "not accepted" in record["state_error"]
 
 
+@pytest.mark.parametrize("with_final", [True, False])
+def test_interrupted_malformed_summary_stays_fail_closed(live, with_final):
+    """#936 acceptance: a malformed summary is not an absent one at the supervisor boundary.
+
+    Disposable live home, real supervisor: blocked/requested record kept, current.state
+    unchanged, no launch and no exit receipt.
+    """
+    home, start = live
+    initial = home / "initial.state"
+    (home / "runs").mkdir(exist_ok=True)
+    out = home / "runs" / "live-0092"
+    out.mkdir()
+    if with_final:
+        (out / "final.state").write_text("unaccepted-final")
+    (out / "summary.json").write_text("{not json")
+    before = (home / "current.state").read_text()
+    (home / "live-run.json").write_text(json.dumps({
+        "run_id": "live-0092", "out": str(out), "state": str(initial),
+        "status": "blocked", "verdict": "interrupted", "requested": True, "forced": False,
+        "rc": -15, "state_error": "no final state", "state_path": None,
+    }))
+    child = start([{"summary": {"game_cleared": True}}])
+    assert child.wait(timeout=5) == 4
+    assert not (home / "calls.jsonl").exists()
+    assert (home / "current.state").read_text() == before
+    assert not (out / "exit.json").exists()
+    record = load(home / "live-run.json")
+    assert record["status"] == "blocked" and record["requested"] is True
+    assert "unreadable" in record["state_error"]
+
+
 def _blocked_interrupt(home, run_id, *, summary_states=None, final=None):
     out = home / "runs" / run_id
     out.mkdir(parents=True)
