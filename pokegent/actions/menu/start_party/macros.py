@@ -81,8 +81,10 @@ def _swap_binding_failures(
         return ("member",)
     if _bag_item_quantity(snapshot, item_id) != bag_count:
         return ("bag_count",)
-    if script is not None and (script.running is True or script.controls_locked is True):
-        return ("script_locked",)
+    # sLockFieldControls stays set for the whole out-of-battle item script: the live give
+    # (live-1163 04:46:15Z) and an offline replay of ckpt-0000125.state both stop here with
+    # '(unmet: script_locked)'.  The lock blocks field movement, not the party menu input - the
+    # message acknowledgement and the YES/NO window work with the lock set (issue #1044).
     if text is None or text.valid is not True:
         return ("text",)
     if yes_no is None or yes_no.window_in_use is not True:
