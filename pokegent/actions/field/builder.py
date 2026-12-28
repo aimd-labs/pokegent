@@ -493,7 +493,9 @@ def _dex_targets_context(
 
     def _name(species: int) -> str | None:
         try:
-            return str(tables.species_name(int(species)))
+            # briefing._name title-cases the raw ROM species name ("PIKACHU" -> "Pikachu"), and
+            # the evolve rows' ``from`` carries that shape, so the sets must match it.
+            return str(tables.species_name(int(species))).title()
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             return None
 

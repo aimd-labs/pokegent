@@ -68,6 +68,19 @@ def test_no_pokedex_or_empty_owned_returns_none():
     assert _dex_targets_context(_snapshot((1, 129), party=(1,)), None, tables) is None
 
 
+def test_raw_upper_case_species_names_still_match_the_evolve_row():
+    upper = {species: name.upper() for species, name in NAMES.items()}
+    rows = _dex_targets_context(
+        _snapshot((1, 129), party=(1,), boxed=(129,)),
+        World(ENCOUNTERS, GIFTS),
+        Tables(upper, EVOLUTIONS),
+    )
+    assert rows[:2] == [
+        {"species": "Ivysaur", "how": "evolve Bulbasaur", "where": "party"},
+        {"species": "Gyarados", "how": "evolve Magikarp", "where": "box"},
+    ]
+
+
 def test_owned_species_drop_out_of_the_rows():
     rows = _dex_targets_context(
         _snapshot((1, 129, 2), party=(1,), boxed=(129,)),
