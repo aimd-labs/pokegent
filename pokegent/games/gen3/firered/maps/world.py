@@ -1122,6 +1122,36 @@ class WorldAdapter:
             )
         return tuple(out)
 
+    def hidden_item_sources(
+        self, snapshot: StateSnapshot, item_id: int
+    ) -> tuple[tuple[str, int, int, str], ...]:
+        """(map name, x, y, status) of every ROM hidden item for ``item_id`` not yet picked.
+
+        Hidden items are bg_events (Itemfinder spots), not the object/gift scripts that
+        collect_sources indexes: after both Moon Stone item balls are taken the PokemonMansion_1F
+        and MtMoon_B2F hidden Moon Stones are the only sources left (issue #1034).  Flags are read
+        from the snapshot when present; without RAM the status is unknown and the row is kept.
+        """
+        out: list[tuple[str, int, int, str]] = []
+        flags = snapshot.flags
+        for group, size in enumerate(map_names.group_sizes()):
+            for number in range(size):
+                result = self.map_reader.read_static(group, number)
+                state = result.state if result.usable else None
+                if state is None:
+                    continue
+                name = state.identity.name or map_names.map_name(group, number)
+                for bg in state.bg_events:
+                    hidden = bg.hidden_item
+                    if hidden is None or hidden.item_id != item_id:
+                        continue
+                    status = "unknown"
+                    if flags is not None:
+                        status = "used" if flags.is_set(hidden.flag_id) else "available"
+                    if status != "used":
+                        out.append((name, bg.x, bg.y, status))
+        return tuple(out)
+
     def _collect_sources_for(self, item_id: int):
         cached = self._collect_sources.get(item_id)
         if cached is not None:
