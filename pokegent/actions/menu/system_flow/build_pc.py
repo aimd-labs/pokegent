@@ -898,6 +898,40 @@ def _pc_main(
         )
     else:
         back_to_menu = None
+    if menu == "pc_storage" and storage is not None and int(storage.box_option or 0) == 2:
+        # Issue #1060: while a Pokémon is carried in MOVE mode (holding=True, e.g. after a
+        # swap into an occupied slot) B backs out of nothing: the exit paths only answer
+        # the "Continue BOX operations?" prompt that appears with nothing carried.  Say
+        # so in the frame instead of advertising exits that cannot work.
+        held = getattr(storage, "is_holding_mon", None)
+        if held is not False:
+            carried = held is True
+            why = (
+                "a Pokémon is carried in MOVE mode: put it back first (move:cancel)"
+                if carried
+                else "held state unknown: put back or place the Pokémon first (move:cancel)"
+            )
+            level = Legality.UNAVAILABLE if carried else Legality.UNKNOWN
+            if back is not None:
+                back = back.model_copy(
+                    update={
+                        "legality": level,
+                        "executor_ref": None,
+                        "postcondition_ref": None,
+                        "description": f"{why}.",
+                        "facts": {**back.facts, "reason": why},
+                    }
+                )
+            if back_to_menu is not None:
+                back_to_menu = back_to_menu.model_copy(
+                    update={
+                        "legality": level,
+                        "executor_ref": None,
+                        "postcondition_ref": None,
+                        "description": f"{why}.",
+                        "facts": {**back_to_menu.facts, "reason": why},
+                    }
+                )
     actions: list[Option] = []
     if mode == 0:
         candidates = _box_candidates(snapshot, tables)
@@ -1033,6 +1067,25 @@ def _pc_main(
                     risk=Risk.LOW,
                     verb="CANCEL",
                     facts={"operation": "move", "move_phase": "cancel", "escape": True},
+                )
+            )
+        elif holding is True:
+            # Issue #1060: a swap into an occupied slot keeps the displaced Pokémon
+            # carried, and B is no exit while carrying.  Offer the put-back instead.
+            actions.append(
+                Option(
+                    id="move:cancel",
+                    label="Put the carried Pokémon back (cancel the move)",
+                    description=(
+                        "Press B once: FireRed puts the carried Pokémon back where it "
+                        "came from and ends the carry."
+                    ),
+                    legality=Legality.LEGAL,
+                    executor_ref=R.REF_PC_MOVE_PUT_BACK,
+                    postcondition_ref=R.POST_PC_MOVE_PUT_BACK,
+                    risk=Risk.LOW,
+                    verb="CANCEL",
+                    facts={"operation": "move", "move_phase": "cancel_hold", "escape": True},
                 )
             )
     if mode == ITEMS and storage is not None:

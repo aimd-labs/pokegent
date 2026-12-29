@@ -717,6 +717,30 @@ def _pc_move_cancel(ctx: StepContext):
     )
 
 
+def _pc_move_put_back(ctx: StepContext):
+    """Put the carried Pokémon back so MOVE mode stops holding it (issue #1060).
+
+    A swap into an occupied slot legitimately leaves the displaced Pokémon carried, and
+    while carrying, B is not an exit: the storage back-out paths wait for the
+    "Continue BOX operations?" prompt that only appears with nothing carried.
+    """
+    before = ctx.snapshot.storage
+    if before is None or before.box_option != 2 or _is_holding_mon(before) is not True:
+        raise CursorMismatch("MOVE put-back requires MOVE mode with a held Pokémon")
+    yield Tap("b", hold_frames=HOLD, wait_frames=RELEASE)
+    yield WaitUntil(
+        lambda current: bool(
+            current.snapshot.storage is not None
+            and current.snapshot.storage.box_option == 2
+            and _is_holding_mon(current.snapshot.storage) is False
+        ),
+        max_frames=240,
+        max_wall_s=12.0,
+        check_every=2,
+        failure_reason="MOVE put-back did not release the held Pokémon",
+    )
+
+
 def _pc_storage_back(ctx: StepContext):
     """Back out of storage, answering Continue BOX operations? with NO."""
     yield _tap("b")
@@ -1701,6 +1725,16 @@ def executor_specs(foreign: frozenset[str] = frozenset(), menus=None) -> tuple[E
             allowed_scenes=frozenset({R.PC_MAIN}),
             max_inputs=1,
             max_frames=180,
+            settle_frames=120,
+            settle_wall_s=8.0,
+        ),
+        ExecutorSpec(
+            R.REF_PC_MOVE_PUT_BACK,
+            ExecutionKind.MACRO,
+            _pc_move_put_back,
+            allowed_scenes=frozenset({R.PC_MAIN}),
+            max_inputs=1,
+            max_frames=300,
             settle_frames=120,
             settle_wall_s=8.0,
         ),
