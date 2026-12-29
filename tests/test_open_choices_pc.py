@@ -140,7 +140,8 @@ def test_what_is_not_there_is_refused_with_a_reason(wrong):
 
 def test_a_carried_pokemon_has_one_free_place_and_a_form_for_all_others():
     draft = _boxes(holding=_mon(77))
-    assert _ids(draft) == ["move:place:box:0:1"] and "N77" in draft.context["summary"]
+    assert _ids(draft) == ["move:place:box:0:1", "move:cancel"]
+    assert "N77" in draft.context["summary"]
     assert _make(draft, "place:2:1").executor_args["target_box"] == 1
     assert _make(draft, "place:0:6").executor_args["target_kind"] == "party"
     assert isinstance(_make(draft, "place:9:1"), str)
