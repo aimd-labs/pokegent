@@ -551,11 +551,17 @@ def classify(snapshot: StateSnapshot, text: DialogText | None = None) -> Verdict
             scene = MULTICHOICE if sm.columns <= 1 else GRID_CHOICE
             return v(scene, 0.9, entries=sm.max_cursor_pos + 1, columns=sm.columns)
         return v(UNKNOWN_DIALOG, 0.65, reason="multichoice_task_without_menu_corroboration")
+    # A field LIST menu can show a question above it ("Which one?"); its SMenu struct still
+    # looks like the two-entry prompt menu (window_id 1, min 0 / max 1) and the script is
+    # locked, so question_menu_open() fired first and claimed dialog.yes_no busy forever:
+    # live-1197 froze in CeruleanCity_House1 with a 9-entry list and no option (30.12.2026).
+    # The open list is the scene; only when no list is open is the question a yes/no prompt.
     question_menu = bool(
         info is not None
         and info.question
         and info.question.rstrip().endswith("?")
         and question_menu_open(ui)
+        and not list_open(ui)
     )
     if question_menu:
         return v(
