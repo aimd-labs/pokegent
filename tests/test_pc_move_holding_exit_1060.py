@@ -133,8 +133,8 @@ def _frame(holding: object, held: object, fill_box: bool = False) -> dict[str, A
     return {option.id: option for option in _draft(holding, held, fill_box).options}
 
 
-def _draft(holding: object, held: object, fill_box: bool = False):
-    snapshot = StateSnapshot.create(
+def _snapshot(storage: PokemonStorage) -> StateSnapshot:
+    return StateSnapshot.create(
         rom_profile="synthetic",
         snapshot_seq=1,
         health=Health(valid=True, confidence={}),
@@ -154,8 +154,12 @@ def _draft(holding: object, held: object, fill_box: bool = False):
         party=(_mon(0, 101), _mon(1, 102)),
         flags=FlagSet(),
         vars=VarTable(),
-        storage=_storage(holding, held, fill_box),
+        storage=storage,
     )
+
+
+def _draft(holding: object, held: object, fill_box: bool = False):
+    snapshot = _snapshot(_storage(holding, held, fill_box))
     ctx = BuildContext(
         snapshot=snapshot,
         scene=SceneResult(scene_id=R.PC_MAIN, confidence=0.95),
@@ -227,3 +231,106 @@ def test_carrying_summary_says_a_pokemon_is_carried_and_how_to_end_it():
     assert "first empty slot" in summary
 
     assert _draft(False, None).context["summary"] == "The PC storage screen is open."
+
+
+def _storage_with(
+    box0: dict[int, BoxMon], *, holding: object, held: object, origin_slot: int = 0
+) -> PokemonStorage:
+    boxes = [list(None for _ in range(BOX_CAPACITY)) for _ in range(BOX_COUNT)]
+    for slot, mon in box0.items():
+        boxes[0][slot] = mon
+    return PokemonStorage(
+        current_box=0,
+        boxes=tuple(tuple(row) for row in boxes),
+        names=tuple(f"Box {index}" for index in range(BOX_COUNT)),
+        wallpapers=tuple(range(BOX_COUNT)),
+        box_option=2,
+        ui_state=0,
+        is_holding_mon=holding,
+        held_mon=held,
+        held_origin_kind="box",
+        held_origin_box=0,
+        held_origin_slot=origin_slot,
+    )
+
+
+def _placed_predicate(monkeypatch):
+    monkeypatch.delenv("FIRERED_ROM_PATH", raising=False)
+    from pokegent.actions import Registries, register_all
+
+    registries = Registries.new()
+    register_all(registries)
+    spec = registries.verifiers.get(R.POST_PC_MOVE_PLACED)
+    assert spec is not None
+    return spec.predicate
+
+
+def _verify(predicate, before_storage, after_storage, args):
+    from pokegent.actions._exec.registry import VerifyContext
+
+    scene = SceneResult(scene_id=R.PC_MAIN, confidence=0.95)
+    return predicate(
+        VerifyContext(
+            before=_snapshot(before_storage),
+            after=_snapshot(after_storage),
+            scene=scene,
+            option=None,
+            frame=None,
+            args=args,
+        )
+    )
+
+
+def test_move_placed_verifier_empty_slot_clears_holding(monkeypatch):
+    """Executor/verifier outcome: a place into an EMPTY slot ends the carry."""
+    predicate = _placed_predicate(monkeypatch)
+    carried = _box_mon(201)
+    args = {"pid": 201, "target_kind": "box", "target_box": 0, "target_slot": 0}
+    before = _storage_with({}, holding=True, held=carried)
+    after = _storage_with({0: carried}, holding=False, held=None)
+
+    assert _verify(predicate, before, after, args) is True
+    # Negative control: nothing changed (still carried, target still empty) never verifies.
+    assert _verify(predicate, before, before, args) is False
+
+
+def test_move_placed_verifier_occupied_swap_keeps_the_displaced_identity_held(monkeypatch):
+    """Executor/verifier outcome: an occupied target is a swap, not a release."""
+    predicate = _placed_predicate(monkeypatch)
+    carried, displaced = _box_mon(201), _box_mon(202)
+    args = {"pid": 201, "target_kind": "box", "target_box": 0, "target_slot": 0}
+    before = _storage_with({0: displaced}, holding=True, held=carried)
+    swapped = _storage_with({0: carried}, holding=True, held=displaced, origin_slot=0)
+
+    assert _verify(predicate, before, swapped, args) is True
+    # Negative controls: the carried identity must move, and the displaced mon must be the
+    # one held with its origin at the target slot.
+    assert _verify(predicate, before, before, args) is False
+    wrong_held = _storage_with({0: carried}, holding=True, held=_box_mon(999), origin_slot=0)
+    assert _verify(predicate, before, wrong_held, args) is False
+    wrong_origin = _storage_with({0: carried}, holding=True, held=displaced, origin_slot=5)
+    assert _verify(predicate, before, wrong_origin, args) is False
+    released = _storage_with({0: carried}, holding=False, held=None)
+    assert _verify(predicate, before, released, args) is False
+
+
+def test_ordinary_exit_executor_refuses_while_holding_is_true_or_unknown():
+    """Issue #1067 QA: revalidate fresh holding at ordinary exit execution."""
+    from types import SimpleNamespace as NS
+
+    from pokegent.actions.menu.system_flow.macros import _carried_blocks_exit
+
+    def obs(storage):
+        return NS(snapshot=NS(storage=storage))
+
+    carrying = _storage_with({}, holding=True, held=_box_mon(201))
+    assert _carried_blocks_exit(obs(carrying)) is not None
+    unknown = _storage_with({}, holding=None, held=None)
+    assert _carried_blocks_exit(obs(unknown)) is not None
+    assert _carried_blocks_exit(obs(_storage_with({}, holding=False, held=None))) is None
+    assert _carried_blocks_exit(obs(None)) is None
+    # Not in MOVE mode: a missing held flag must not block the ordinary exit.
+    from dataclasses import replace
+
+    other = replace(_storage_with({}, holding=None, held=None), box_option=0)
+    assert _carried_blocks_exit(obs(other)) is None
