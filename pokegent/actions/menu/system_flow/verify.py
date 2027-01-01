@@ -237,13 +237,6 @@ def _pc_move_cancelled(v: VerifyContext) -> bool:
     )
 
 
-def _pc_move_put_back_done(v: VerifyContext) -> bool:
-    storage = v.after.storage
-    return bool(
-        storage is not None and storage.box_option == 2 and storage.is_holding_mon is False
-    )
-
-
 def _pc_move_pick_failure(v: VerifyContext) -> str:
     storage = v.after.storage
     if storage is None:
@@ -432,13 +425,6 @@ def verifier_specs(foreign: frozenset[str] = frozenset()) -> tuple[VerifierSpec,
             max_frames=120,
             max_wall_s=8.0,
             failure_reason=lambda v: "move_cancel_prompt_not_observed",
-        ),
-        VerifierSpec(
-            R.POST_PC_MOVE_PUT_BACK,
-            _pc_move_put_back_done,
-            max_frames=300,
-            max_wall_s=12.0,
-            failure_reason=lambda v: "move_put_back_still_held",
         ),
         VerifierSpec(R.POST_PC_ITEM_CHANGED, _pc_item_changed, max_frames=2400, max_wall_s=120.0),
         VerifierSpec(R.POST_MENU_CLOSED, _pc_item_menu_closed, max_frames=600, max_wall_s=30.0),

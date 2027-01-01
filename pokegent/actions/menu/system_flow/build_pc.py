@@ -907,9 +907,11 @@ def _pc_main(
         if held is not False:
             carried = held is True
             why = (
-                "a Pokémon is carried in MOVE mode: put it back first (move:cancel)"
+                "a Pokémon is carried in MOVE mode: place it into an empty slot first "
+                "(move:cancel puts it in the first empty slot)"
                 if carried
-                else "held state unknown: put back or place the Pokémon first (move:cancel)"
+                else "held state unknown: place the Pokémon into an empty slot first "
+                "(move:cancel or move:place:box:...)"
             )
             level = Legality.UNAVAILABLE if carried else Legality.UNKNOWN
             if back is not None:
@@ -1070,24 +1072,67 @@ def _pc_main(
                 )
             )
         elif holding is True:
-            # Issue #1060: a swap into an occupied slot keeps the displaced Pokémon
-            # carried, and B is no exit while carrying.  Offer the put-back instead.
-            actions.append(
-                Option(
-                    id="move:cancel",
-                    label="Put the carried Pokémon back (cancel the move)",
-                    description=(
-                        "Press B once: FireRed puts the carried Pokémon back where it "
-                        "came from and ends the carry."
-                    ),
-                    legality=Legality.LEGAL,
-                    executor_ref=R.REF_PC_MOVE_PUT_BACK,
-                    postcondition_ref=R.POST_PC_MOVE_PUT_BACK,
-                    risk=Risk.LOW,
-                    verb="CANCEL",
-                    facts={"operation": "move", "move_phase": "cancel_hold", "escape": True},
+            # Issue #1067: in FireRed MOVE mode B is NOT an exit while carrying (its
+            # Task_OnBPressed only prints the holding-a-Pokemon line and the mon stays
+            # carried), and the carried mon never goes back on its own.  The carry ends
+            # only with a real place into an EMPTY slot.  Offer that explicitly; when this
+            # box is full, offer the box pages instead.
+            current_box = int(storage.current_box)
+            first_empty = _first_empty_slot(storage, current_box)
+            if first_empty is not None and storage.held_mon is not None:
+                actions.append(
+                    Option(
+                        id="move:cancel",
+                        label=(
+                            f"Put the carried Pokémon in box {current_box + 1}, "
+                            f"slot {first_empty + 1} (first empty slot)"
+                        ),
+                        description=(
+                            "Place the carried Pokémon into the first empty slot of this box: "
+                            "a real place ends the carry (B does not put it back)."
+                        ),
+                        legality=Legality.LEGAL,
+                        executor_ref=R.REF_PC_MOVE_PLACE,
+                        executor_args={
+                            "pid": int(storage.held_mon.personality),
+                            "target_kind": "box",
+                            "target_box": current_box,
+                            "target_slot": first_empty,
+                        },
+                        postcondition_ref=R.POST_PC_MOVE_PLACED,
+                        risk=Risk.LOW,
+                        verb="PLACE",
+                        facts={
+                            "operation": "move",
+                            "move_phase": "place",
+                            "box": current_box,
+                            "slot": first_empty,
+                            "destination": "empty",
+                            "escape": True,
+                        },
+                    )
                 )
-            )
+            else:
+                for target in range(len(storage.boxes)):
+                    if target == current_box or _first_empty_slot(storage, target) is None:
+                        continue
+                    actions.append(
+                        Option(
+                            id=f"box:{target + 1}",
+                            label=f"Show box {target + 1} (has an empty slot)",
+                            description=(
+                                "Turn the page to a box with an empty slot to put the "
+                                "carried Pokémon down."
+                            ),
+                            legality=Legality.LEGAL,
+                            executor_ref=screen.REF_GO,
+                            executor_args={"box": target},
+                            postcondition_ref=screen.POST_BOX,
+                            risk=Risk.LOW,
+                            verb="PAGE",
+                            facts={"operation": "move", "box": target, "escape": True},
+                        )
+                    )
     if mode == ITEMS and storage is not None:
         # MOVE ITEMS (OPTION_MOVE_ITEMS): A on a boxed Pokemon opens its item menu
         # (SetMenuTextsForItem); the rows are then on the screen with the cursor in the sMenu.
@@ -1171,6 +1216,35 @@ def _pc_main(
                         facts=facts,
                     )
                 )
+    summary = "The PC storage screen is open."
+    if menu == "pc_storage" and storage is not None and int(storage.box_option or 0) == 2:
+        # Issue #1067: say out loud that a Pokémon is carried and how the carry ends.
+        held_state = getattr(storage, "is_holding_mon", None)
+        if held_state is True and storage.held_mon is not None:
+            try:
+                name = _mon_label(_mon_facts(storage.held_mon, options.game_tables()))
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+                name = "a Pokémon"
+            origin_kind = getattr(storage, "held_origin_kind", None)
+            origin_box = getattr(storage, "held_origin_box", None)
+            origin_slot = getattr(storage, "held_origin_slot", None)
+            if origin_kind == "box" and origin_box is not None and origin_slot is not None:
+                where = f"box {int(origin_box) + 1}, slot {int(origin_slot) + 1}"
+            elif origin_kind == "party" and origin_slot is not None:
+                where = f"party slot {int(origin_slot) + 1}"
+            else:
+                where = None
+            came_from = f" (came from {where})" if where is not None else ""
+            summary = (
+                f"MOVE mode: carrying {name}{came_from}. B does not put it back: "
+                "place it into an empty slot to end the carry (move:cancel does that with the "
+                "first empty slot)."
+            )
+        elif held_state is None:
+            summary = (
+                "MOVE mode: whether a Pokémon is carried is unreadable; place it into an "
+                "empty slot first (move:cancel or move:place:box:...)."
+            )
     return FrameDraft(
         options=(back, *actions, back_to_menu) if back_to_menu is not None else (back, *actions),
         state_fingerprint=fingerprint(
@@ -1182,7 +1256,7 @@ def _pc_main(
             mode=mode,
         ),
         context={
-            "summary": "The PC storage screen is open.",
+            "summary": summary,
             "repetition_scope": "pc_choice",
         },
         deadline_ms=10000,
