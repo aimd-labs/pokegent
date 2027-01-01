@@ -91,6 +91,7 @@ from pokegent.pipeline import (
 from pokegent.recovery import (
     ProgressMonitor,
     ineffective_eligible,
+    ineffective_option_eligible,
     semantic_progress_signature,
 )
 from pokegent.state.catalog import SceneCatalog
@@ -2711,7 +2712,8 @@ class Runner:
                 self._warp_battle_interrupts.pop(warp_key, None)
         option = frame.get(option_id)
         if (result.status is ActionStatus.APPLIED and option_signature is not None
-                and ineffective_eligible(frame.scene_id)):
+                and ineffective_eligible(frame.scene_id)
+                and (option is None or ineffective_option_eligible(option))):
             self._progress.note_applied_option(option_id, option_signature)
         if self._progress_tracks_scene(frame.scene_id) or self._hybrid_no_progress_active:
             self._progress.note_decision(
