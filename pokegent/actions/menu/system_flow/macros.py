@@ -96,9 +96,31 @@ def _pc_exit_key(observation) -> tuple[str, object]:
     return (observation.scene.scene_id, E.phase_key(verdict))
 
 
+def _carried_blocks_exit(obs: object) -> str | None:
+    """Issue #1067: revalidate fresh holding when an ordinary PC exit executes.
+
+    While a Pokemon is carried in MOVE mode (is_holding_mon True) B only prints the
+    holding line and never reaches the "Continue BOX operations?" prompt, so the exit
+    executors must refuse instead of tapping B eight times.  The held flag being
+    unreadable inside MOVE mode is refused too (cannot prove the prompt will appear).
+    """
+    storage = getattr(obs.snapshot, "storage", None)
+    if storage is None:
+        return None
+    held = getattr(storage, "is_holding_mon", None)
+    if held is True:
+        return "MOVE mode is carrying a Pokemon: place it into an empty slot before backing out"
+    if held is None and getattr(storage, "box_option", None) == 2:
+        return "MOVE mode held state unknown: cannot back out of storage"
+    return None
+
+
 def _leave_pc(ctx: StepContext):
     """Back out of storage/menu layers until the PC choice box is visible."""
     obs = ctx
+    blocked = _carried_blocks_exit(obs)
+    if blocked is not None:
+        raise CursorMismatch(blocked)
     for _ in range(8):
         if obs.scene.scene_id == "dialog.multichoice":
             return
@@ -719,6 +741,9 @@ def _pc_move_cancel(ctx: StepContext):
 
 def _pc_storage_back(ctx: StepContext):
     """Back out of storage, answering Continue BOX operations? with NO."""
+    blocked = _carried_blocks_exit(ctx)
+    if blocked is not None:
+        raise CursorMismatch(blocked)
     yield _tap("b")
     obs = yield WaitUntil(
         lambda current: (
