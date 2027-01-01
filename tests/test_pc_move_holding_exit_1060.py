@@ -1,16 +1,22 @@
-"""Issue #1060: MOVE mode while carrying a Pokémon has to offer the put-back.
+"""Issue #1060 / #1067: MOVE mode while carrying a Pokémon.
 
 A swap into an occupied slot keeps the displaced Pokémon carried (holding=True), and the
 storage back-out paths (log_off / back_to_pc_menu) only answer the "Continue BOX
 operations?" prompt that appears with nothing carried.  The frame must not advertise
-those exits as legal while carrying; it must offer move:cancel with the put-back
-executor instead.
+those exits as legal while carrying.
+
+Issue #1067: FireRed's B button does NOT put the carried Pokémon back (Task_OnBPressed
+only prints the holding-a-Pokemon line), so there is no B put-back verb.  The carry ends
+only with a real place into an EMPTY slot: move:cancel while carrying is that place (the
+first empty slot of the current box), and when the box is full the frame offers the box
+pages instead.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from pokegent.actions.menu.system_flow import box as screen
 from pokegent.actions.menu.system_flow import refs as R
 from pokegent.actions.menu.system_flow.build_pc import pc_main
 from pokegent.actions.menu.system_flow.evidence import Verdict
@@ -103,8 +109,11 @@ def _box_mon(pid: int) -> BoxMon:
     )
 
 
-def _storage(holding: object, held: object) -> PokemonStorage:
-    boxes = tuple(tuple(None for _ in range(BOX_CAPACITY)) for _ in range(BOX_COUNT))
+def _storage(holding: object, held: object, fill_box: bool = False) -> PokemonStorage:
+    boxes = [list(None for _ in range(BOX_CAPACITY)) for _ in range(BOX_COUNT)]
+    if fill_box:
+        boxes[0] = [_box_mon(300 + slot) for slot in range(BOX_CAPACITY)]
+    boxes = tuple(tuple(row) for row in boxes)
     return PokemonStorage(
         current_box=0,
         boxes=boxes,
@@ -120,7 +129,11 @@ def _storage(holding: object, held: object) -> PokemonStorage:
     )
 
 
-def _frame(holding: object, held: object) -> dict[str, Any]:
+def _frame(holding: object, held: object, fill_box: bool = False) -> dict[str, Any]:
+    return {option.id: option for option in _draft(holding, held, fill_box).options}
+
+
+def _draft(holding: object, held: object, fill_box: bool = False):
     snapshot = StateSnapshot.create(
         rom_profile="synthetic",
         snapshot_seq=1,
@@ -141,29 +154,48 @@ def _frame(holding: object, held: object) -> dict[str, Any]:
         party=(_mon(0, 101), _mon(1, 102)),
         flags=FlagSet(),
         vars=VarTable(),
-        storage=_storage(holding, held),
+        storage=_storage(holding, held, fill_box),
     )
     ctx = BuildContext(
         snapshot=snapshot,
         scene=SceneResult(scene_id=R.PC_MAIN, confidence=0.95),
     )
     verdict = Verdict(R.PC_MAIN, 0.95, evidence={"menu": "pc_storage", "phase": "storage"})
-    draft = pc_main(ctx, snapshot, verdict, SystemFlowOptions())
-    return {option.id: option for option in draft.options}
+    return pc_main(ctx, snapshot, verdict, SystemFlowOptions())
 
 
-def test_carrying_offers_put_back_and_hides_the_exits():
+def test_carrying_offers_a_real_place_into_the_first_empty_slot_and_hides_the_exits():
     options = _frame(True, _box_mon(201))
 
     assert "move:place:party:0" in options
     cancel = options["move:cancel"]
     assert cancel.legality is Legality.LEGAL
-    assert cancel.executor_ref == R.REF_PC_MOVE_PUT_BACK
+    # Issue #1067: B does not put the carried mon back; move:cancel is a real place.
+    assert cancel.executor_ref == R.REF_PC_MOVE_PLACE
+    assert cancel.postcondition_ref == R.POST_PC_MOVE_PLACED
+    assert cancel.executor_args == {
+        "pid": 201,
+        "target_kind": "box",
+        "target_box": 0,
+        "target_slot": 0,
+    }
 
     assert options["log_off"].legality is Legality.UNAVAILABLE
     assert options["log_off"].executor_ref is None
     assert options["back_to_pc_menu"].legality is Legality.UNAVAILABLE
     assert options["back_to_pc_menu"].executor_ref is None
+
+
+def test_carrying_in_a_full_box_offers_the_box_pages_instead_of_move_cancel():
+    options = _frame(True, _box_mon(201), fill_box=True)
+
+    assert "move:cancel" not in options
+    pages = [key for key in options if key.startswith("box:")]
+    assert pages == [f"box:{number}" for number in range(2, BOX_COUNT + 1)]
+    page = options["box:2"]
+    assert page.legality is Legality.LEGAL
+    assert page.executor_ref == screen.REF_GO
+    assert page.executor_args == {"box": 1}
 
 
 def test_not_carrying_keeps_the_existing_cancel_and_exits():
@@ -186,3 +218,12 @@ def test_unknown_held_state_makes_exits_unknown():
     assert options["log_off"].legality is Legality.UNKNOWN
     assert options["log_off"].executor_ref is None
     assert options["back_to_pc_menu"].legality is Legality.UNKNOWN
+
+
+def test_carrying_summary_says_a_pokemon_is_carried_and_how_to_end_it():
+    summary = _draft(True, _box_mon(201)).context["summary"]
+    assert "MOVE mode: carrying" in summary
+    assert "B does not put it back" in summary
+    assert "first empty slot" in summary
+
+    assert _draft(False, None).context["summary"] == "The PC storage screen is open."
