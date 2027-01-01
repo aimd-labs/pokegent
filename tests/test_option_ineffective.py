@@ -162,3 +162,14 @@ def test_field_scenes_are_eligible():
     from pokegent.recovery import ineffective_eligible
 
     assert ineffective_eligible("field.free") is True
+
+
+def test_a_fishing_cast_never_counts_as_an_ineffective_offer():
+    """A rod cast is a chance try: a no-bite cast leaves the signature unchanged by design."""
+    from types import SimpleNamespace as NS
+
+    from pokegent.recovery import ineffective_option_eligible
+
+    assert ineffective_option_eligible(NS(executor_ref="field.fish")) is False
+    assert ineffective_option_eligible(NS(executor_ref="field.talk")) is True
+    assert ineffective_option_eligible(NS()) is True

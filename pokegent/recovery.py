@@ -20,6 +20,17 @@ def ineffective_eligible(scene_id: str | None) -> bool:
     return bool(scene_id) and scene_id.startswith("field.")
 
 
+#: Executors whose applied result legitimately leaves the semantic signature unchanged because the
+#: outcome is a random roll: a fishing cast with no bite (Route 13 Super Rod Psyduck hunt, 1 Jan
+#: 18:31Z) reported "did nothing" three times in a row.  Those are chance tries, not a dead offer.
+INEFFECTIVE_IGNORED_EXECUTORS = frozenset({"field.fish"})
+
+
+def ineffective_option_eligible(option: Any) -> bool:
+    """Whether an applied option may count towards the "did nothing" advisory."""
+    return getattr(option, "executor_ref", None) not in INEFFECTIVE_IGNORED_EXECUTORS
+
+
 class ProgressMonitor:
     """Measure semantic progress across action-bearing field decisions.
 
