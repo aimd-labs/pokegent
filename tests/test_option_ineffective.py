@@ -173,3 +173,33 @@ def test_a_fishing_cast_never_counts_as_an_ineffective_offer():
     assert ineffective_option_eligible(NS(executor_ref="field.fish")) is False
     assert ineffective_option_eligible(NS(executor_ref="field.talk")) is True
     assert ineffective_option_eligible(NS()) is True
+
+
+def test_fishing_cast_never_reaches_the_ineffective_event(harness):
+    """Runner-level (#1071 QA): an applied field.fish cast with unchanged state is a chance try."""
+    from dataclasses import replace
+
+    from pokegent.actions._exec.models import ExecutionKind, Tap
+    from pokegent.actions._exec.registry import ExecutorSpec
+
+    h = harness(amount=999)
+    h.registries.executors.register(ExecutorSpec(
+        "field.fish", ExecutionKind.ATOMIC, lambda ctx: Tap("a"), max_frames=60))
+    builder = h.registries.builders.for_scene("field.free")
+    real_build = builder.build
+
+    def build(ctx):
+        draft = real_build(ctx)
+        options = tuple(
+            option.model_copy(update={"executor_ref": "field.fish"})
+            if option.id == "tap:b"
+            else option
+            for option in draft.options
+        )
+        return replace(draft, options=options)
+
+    builder.build = build
+    for _ in range(4):
+        assert h.runner._iteration() is None
+    assert not _events(h)
+    assert "ineffective" not in h.seen[-1][1].get("tap:b").facts
