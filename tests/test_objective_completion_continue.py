@@ -50,7 +50,8 @@ def objective(revision=1, *, objective_id="first", set_by="agent", amount=1):
 
 @pytest.fixture
 def harness(tmp_path):
-    def build(*, set_by="agent", policy="continue", amount=1, plan=None):
+    def build(*, set_by="agent", policy="continue", amount=1, plan=None,
+              no_progress_limit=20, max_steps=6):
         store = ObjectiveStore(tmp_path / "objective.json")
         script = ScriptedObjectiveSource(store, plan) if plan else None
         if script is None:
@@ -125,7 +126,8 @@ def harness(tmp_path):
                                   record_action_result=lambda f, r: results.append(r))
         runner = Runner(decider=decider, executor=executor, perceiver=perceiver, events=events,
                         objectives=session, config=RunnerConfig(
-                            run_id="synthetic", max_steps=6, no_progress_limit=20,
+                            run_id="synthetic", max_steps=max_steps,
+                            no_progress_limit=no_progress_limit,
                             on_objective_done=policy, hold_idle_frames=0, hold_poll_s=0,
                             invalid_retries=0))
         return SimpleNamespace(**locals())

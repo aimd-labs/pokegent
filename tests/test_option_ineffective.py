@@ -110,6 +110,80 @@ def test_real_iteration_records_applied_options(harness):
     assert len(_events(h)) == 1
 
 
+def test_a_small_no_progress_limit_still_escalates(harness, monkeypatch):
+    """QA on #1074: matched positive boundary control.  With no_progress_limit=4 an APPLIED
+    option that reports no progress still trips the stuck escalation on the fourth decision, so
+    the fishing exemption did not disable the decision-budget accounting."""
+    from pokegent.actions._exec.models import ActionStatus
+
+    h = harness(amount=999, no_progress_limit=4, max_steps=8)
+
+    def applied_without_progress(frame, oid):
+        return ActionResult(
+            status=ActionStatus.APPLIED, decision_id=frame.decision_id, option_id=oid,
+            executor_ref="unknown.tap_stable", verified_outcome=True, progressed=False,
+            non_positional_progress=False,
+        )
+
+    monkeypatch.setattr(h.executor, "execute", applied_without_progress)
+    for _ in range(3):
+        assert h.runner._iteration() is None
+    status = h.runner._iteration()
+    assert status is not None
+    stuck = [e for e in h.events.events if e.type == EventType.PROGRESS_STUCK]
+    assert len(stuck) == 1
+    assert dict(stuck[0].details)["option_id"] == "tap:b"
+    assert dict(stuck[0].details)["repeats"] == 4
+    assert len(_events(h)) == 1  # the ineffective advisory fired on the way
+
+
+def test_the_fishing_cast_still_hits_the_no_progress_stop_without_the_ineffective_advisory(
+        harness, monkeypatch):
+    """QA on #1074: matched control at the same small no_progress_limit.  The decision-budget
+    accounting still stops the run (PROGRESS_STUCK, repeats == the limit) while the fishing
+    exemption keeps the ineffective advisory off."""
+    from dataclasses import replace
+
+    from pokegent.actions._exec.models import ActionStatus, ExecutionKind, Tap
+    from pokegent.actions._exec.registry import ExecutorSpec
+
+    h = harness(amount=999, no_progress_limit=4, max_steps=8)
+    h.registries.executors.register(ExecutorSpec(
+        "field.fish", ExecutionKind.ATOMIC, lambda ctx: Tap("a"), max_frames=60))
+    builder = h.registries.builders.for_scene("field.free")
+    real_build = builder.build
+
+    def build(ctx):
+        draft = real_build(ctx)
+        options = tuple(
+            option.model_copy(update={"executor_ref": "field.fish"})
+            if option.id == "tap:b"
+            else option
+            for option in draft.options
+        )
+        return replace(draft, options=options)
+
+    builder.build = build
+
+    def applied_without_progress(frame, oid):
+        return ActionResult(
+            status=ActionStatus.APPLIED, decision_id=frame.decision_id, option_id=oid,
+            executor_ref="field.fish", verified_outcome=True, progressed=False,
+            non_positional_progress=False,
+        )
+
+    monkeypatch.setattr(h.executor, "execute", applied_without_progress)
+    for _ in range(3):
+        assert h.runner._iteration() is None
+    status = h.runner._iteration()
+    assert status is not None
+    stuck = [e for e in h.events.events if e.type == EventType.PROGRESS_STUCK]
+    assert len(stuck) == 1
+    assert dict(stuck[0].details)["option_id"] == "tap:b"
+    assert dict(stuck[0].details)["repeats"] == 4
+    assert not _events(h)
+
+
 def test_event_type_is_registered_and_validated():
     assert EventType.OPTIONS_INEFFECTIVE.value == "options.ineffective"
     assert EventEnvelope(id="synthetic:1", run_id="synthetic", seq=1,
