@@ -7,6 +7,7 @@ from test_probe_primitives import snapshot
 
 from pokegent.actions._exec.models import Tap, Terminal
 from pokegent.actions._exec.registry import StepContext
+from pokegent.actions.field import controls
 from pokegent.actions.field.builder import FieldBuilder
 from pokegent.actions.field.macros import FieldMacros
 from pokegent.actions.field.nav import Navigator
@@ -540,3 +541,8 @@ def test_off_map_objective_frame_offers_walk_but_still_no_far_tile_through_force
     assert tiles  # local walking on this open tile is still recovered
     assert "tile:3:20" not in {o.id for o in tiles}  # no far tile through the forced block
 
+
+
+def test_free_walk_offers_a_twelve_step_stride():
+    """Free movement needs strides, not 4-step nudges: one walk action covers 12 steps."""
+    assert (1, 4, 12) == controls.WALK_STEPS

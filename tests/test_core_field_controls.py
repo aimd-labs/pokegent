@@ -83,7 +83,7 @@ def test_controls_are_offered_when_the_planner_offers_nothing(monkeypatch):
     assert {"ctl:face:N", "ctl:face:W", "ctl:face:E"} <= ids and "ctl:face:S" not in ids
     assert {"ctl:press:a", "ctl:press:b", "ctl:press:start", "ctl:field_move:cut"} <= ids
     # Readable for an agent: a handful of controls, not one per step count.
-    assert len([i for i in ids if i.startswith("ctl:")]) <= 16
+    assert len([i for i in ids if i.startswith("ctl:")]) <= 4 * len(controls.WALK_STEPS) + 12
 
 
 def test_start_is_not_offered_when_field_menus_are_disabled(monkeypatch):
@@ -445,8 +445,8 @@ def test_face_and_press_are_verified(run):
 def test_control_args_are_bounded():
     specs = {spec.ref: spec for spec in macros.executor_specs()}
     walk = specs[controls.WALK]
-    assert walk.check_args({"direction": "N", "steps": 4}) is None
-    assert walk.check_args({"direction": "N", "steps": 9}) is not None
+    assert walk.check_args({"direction": "N", "steps": controls.MAX_WALK_STEPS}) is None
+    assert walk.check_args({"direction": "N", "steps": controls.MAX_WALK_STEPS + 1}) is not None
     assert walk.check_args({"direction": "NE", "steps": 1}) is not None
     assert walk.max_inputs == controls.MAX_WALK_STEPS + 1
     press = specs[controls.PRESS]

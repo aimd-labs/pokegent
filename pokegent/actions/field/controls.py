@@ -37,7 +37,7 @@ PC_FACING = "field.facing"
 DIRECTIONS = ("N", "S", "W", "E")
 COMPASS = {"N": "north", "S": "south", "W": "west", "E": "east"}
 #: Bounded step counts. The walk stops early when a step does not move the avatar.
-WALK_STEPS = (1, 4)
+WALK_STEPS = (1, 4, 12)
 MAX_WALK_STEPS = max(WALK_STEPS)
 #: frames a press may take to settle (a step is 16 frames, a turn 8; busy-but-owned frames wait)
 STEP_SETTLE = 80
