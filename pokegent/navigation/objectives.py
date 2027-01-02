@@ -9,7 +9,7 @@ from pokegent.games.gen3.firered.maps.world import _commands
 from pokegent.games.gen3.firered.rom.rom_cache import RomDataError
 from pokegent.games.gen3.firered.rom.wild import ROD_ITEMS
 from pokegent.goals.models import probe_leaves
-from pokegent.goals.validate import ResolvedObjective, ResolvedTarget
+from pokegent.goals.validate import ResolvedObjective, ResolvedTarget, resolve_map
 
 # Land/water are walked/surfed encounter tiles.  Fishing is a task-owned cast from a
 # water-adjacent tile (Field: rod -> `field.fish`); it must be routable or every fish-only
@@ -73,6 +73,41 @@ def _static_source_gone(world, snapshot, map_key: tuple[int, int]) -> bool:
         obj.role == "snorlax" and obj.hidden_flag_id and flags.is_set(obj.hidden_flag_id)
         for obj in state.objects
     )
+
+
+
+def _probe_map_navigation(snapshot, resolved: ResolvedObjective) -> ResolvedObjective:
+    """Issue #1068: a map-less objective that carries a map_arrival probe is a trip there.
+
+    A count-only dex objective names no species and no map, so nothing resolved a
+    navigation target and the field builder emitted no route at all (live-1226 on
+    Route 9 offered only edge:E back to Route 10 while the objective's success probe
+    was Route 2).  The first probe map that is not the map the player stands on
+    becomes the navigation target.
+    """
+    if resolved.objective.target.map is not None:
+        return resolved
+    state = getattr(snapshot, "map", None)
+    here = None
+    if state is not None and getattr(state, "identity", None) is not None:
+        here = (state.identity.group, state.identity.number)
+    for probe in probe_leaves(resolved.objective.success_probes):
+        if probe.kind != "map_arrival":
+            continue
+        name = getattr(probe, "map", None)
+        if not name:
+            continue
+        key = resolve_map(name)
+        if key is None or key == here:
+            continue
+        group, number = key
+        target = ResolvedTarget(
+            group=group,
+            number=number,
+            map_name=map_names.map_name(group, number) or str(name),
+        )
+        return replace(resolved, navigation_target=target, navigation_reason=None)
+    return resolved
 
 
 def resolve_collect_navigation(snapshot, resolved: ResolvedObjective | None, world):
@@ -210,7 +245,7 @@ def resolve_collect_navigation(snapshot, resolved: ResolvedObjective | None, wor
         and resolved.target.map_key is None
     )
     if not is_collect_item and not is_pokemon:
-        return resolved, ()
+        return _probe_map_navigation(snapshot, resolved), ()
     if is_pokemon:
         sources = world.pokemon_gift_sources(snapshot, species)
         routable = tuple(source for source in sources if source.status not in {"used", "locked"})
