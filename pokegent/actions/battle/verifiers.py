@@ -114,7 +114,14 @@ def switch_done(ctx: VerifyContext) -> bool:
     if not ctx.args.get("_done"):
         return False
     before, after = battle_of(ctx.before), battle_of(ctx.after)
-    if after is None or not after.valid or not after.active:
+    if after is None or not after.active:
+        # The choice was confirmed and the battle is over: a wild Pokemon can use Teleport and
+        # flee on the very turn the switch is committed (live-1228 07:46Z/07:51Z/07:57Z:
+        # switch:5 to Raichu against Abra waited the whole frame limit for battle.switch_done).
+        # A finished battle cannot show the sent-out mon; an unknown read (valid False) still
+        # keeps waiting.
+        return after is None or after.valid
+    if not after.valid:
         return False
     wanted = ctx.args["personality"]
     if any(mon.personality == wanted for mon in after.player_battlers):
