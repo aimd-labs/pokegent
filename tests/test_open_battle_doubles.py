@@ -66,24 +66,43 @@ def test_a_switch_of_the_second_pokemon_is_proven_by_its_own_choice(after, done)
     assert switch_done(ctx) is done
 
 
-@pytest.mark.parametrize("valid,answer", [(True, True), (False, False)])
-def test_a_switch_committed_before_a_wild_flee_is_not_a_failed_action(valid, answer):
+def _with_battle(block):
+    after = _snapshot()
+    return NS(battle=block, party=after.party, bag=after.bag, player=after.player, usable=True)
+
+
+def test_a_switch_committed_before_a_wild_flee_is_not_a_failed_action():
     """live-1228 07:46Z/07:51Z/07:57Z: switch:5 to Raichu against a wild Abra; the Abra used
     Teleport and fled on the turn the switch was committed, and battle.switch_done waited the
     whole frame limit (3 x E_POSTCONDITION_NOT_MET).  A finished battle cannot show the sent-out
-    mon: the confirmed switch plus an inactive battle block is the outcome, not a failure."""
-    after = _snapshot()
-    block = S.BattleBlock(active=False, valid=valid)
-    after = NS(battle=block, party=after.party, bag=after.bag, player=after.player, usable=True)
-    ctx = NS(before=_snapshot(), after=after, args={"_done": True, "personality": 103})
-    assert switch_done(ctx) is answer
-
-
-def test_a_switch_committed_into_a_missing_battle_block_is_not_a_failed_action():
-    after = _snapshot()
-    after = NS(battle=None, party=after.party, bag=after.bag, player=after.player, usable=True)
+    mon: the confirmed switch plus a VALID inactive battle block is the outcome, not a failure."""
+    after = _with_battle(S.BattleBlock(active=False, valid=True))
     ctx = NS(before=_snapshot(), after=after, args={"_done": True, "personality": 103})
     assert switch_done(ctx) is True
+
+
+@pytest.mark.parametrize("label,block", [
+    ("missing-block", None),
+    ("unreadable-block", S.BattleBlock(active=False, valid=False)),
+    ("still-in-battle", S.BattleBlock(active=True, valid=True, turn_marker=1)),
+    ("unreadable-active", S.BattleBlock(active=True, valid=False, turn_marker=1)),
+])
+def test_a_missing_or_unproven_encounter_end_still_waits(label, block):
+    """Negative controls for the wild-flee fix: only a valid inactive block proves the encounter
+    ended.  A missing battle block, an unreadable block, or a read that still says the battle is
+    on must not be accepted as a completed switch (it never shows the sent-out mon)."""
+    after = _with_battle(block)
+    ctx = NS(before=_snapshot(), after=after, args={"_done": True, "personality": 103})
+    assert switch_done(ctx) is False
+
+
+def test_an_unconfirmed_selection_does_not_accept_a_finished_battle():
+    """The final A on the party screen is not a commitment by itself: without _done the shared
+    _party_select_and_confirm macro has not confirmed the choice, so an ended encounter is not
+    the switch's outcome."""
+    after = _with_battle(S.BattleBlock(active=False, valid=True))
+    ctx = NS(before=_snapshot(), after=after, args={"personality": 103})
+    assert switch_done(ctx) is False
 
 
 @pytest.mark.parametrize("callback,slots", [
