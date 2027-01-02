@@ -201,5 +201,20 @@ def test_fishing_cast_never_reaches_the_ineffective_event(harness):
     builder.build = build
     for _ in range(4):
         assert h.runner._iteration() is None
+    # QA on #1072: the four decisions really executed and verified (an unsuccessful
+    # execution would also satisfy the absence of the advisory), and the stuck/escalation
+    # budget accounting is still in place for the unchanged signature.
+    from pokegent.actions._exec.models import ActionStatus
+
+    assert h.state.actions == 4
+    assert len(h.results) == 4
+    assert all(r.option_id == "tap:b" and r.executor_ref == "field.fish" for r in h.results)
+    assert all(r.status is ActionStatus.APPLIED for r in h.results)
+    assert all(r.verified_outcome is True for r in h.results)
     assert not _events(h)
     assert "ineffective" not in h.seen[-1][1].get("tap:b").facts
+    assert not [
+        event
+        for event in h.events.events
+        if event.type in (EventType.PROGRESS_STUCK, EventType.ESCALATION_REQUESTED)
+    ]
