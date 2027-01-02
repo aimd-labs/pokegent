@@ -66,6 +66,26 @@ def test_a_switch_of_the_second_pokemon_is_proven_by_its_own_choice(after, done)
     assert switch_done(ctx) is done
 
 
+@pytest.mark.parametrize("valid,answer", [(True, True), (False, False)])
+def test_a_switch_committed_before_a_wild_flee_is_not_a_failed_action(valid, answer):
+    """live-1228 07:46Z/07:51Z/07:57Z: switch:5 to Raichu against a wild Abra; the Abra used
+    Teleport and fled on the turn the switch was committed, and battle.switch_done waited the
+    whole frame limit (3 x E_POSTCONDITION_NOT_MET).  A finished battle cannot show the sent-out
+    mon: the confirmed switch plus an inactive battle block is the outcome, not a failure."""
+    after = _snapshot()
+    block = S.BattleBlock(active=False, valid=valid)
+    after = NS(battle=block, party=after.party, bag=after.bag, player=after.player, usable=True)
+    ctx = NS(before=_snapshot(), after=after, args={"_done": True, "personality": 103})
+    assert switch_done(ctx) is answer
+
+
+def test_a_switch_committed_into_a_missing_battle_block_is_not_a_failed_action():
+    after = _snapshot()
+    after = NS(battle=None, party=after.party, bag=after.bag, player=after.player, usable=True)
+    ctx = NS(before=_snapshot(), after=after, args={"_done": True, "personality": 103})
+    assert switch_done(ctx) is True
+
+
 @pytest.mark.parametrize("callback,slots", [
     ("CB2_BattleMain", {0: 100, 1: 101, 2: 102, 3: 103}),
     # Slot 2 fights: the open party screen lists it first and the first one third.
