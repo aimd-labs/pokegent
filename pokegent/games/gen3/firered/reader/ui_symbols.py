@@ -321,6 +321,7 @@ CALLBACK2_KINDS: dict[str, str] = {
     "CB2_LoadMap": "map_load",
     "CB2_LoadMap2": "map_load",
     "CB2_DoChangeMap": "map_load",
+    "CB2_ChangeMapMain": "map_load",
     "CB2_ReturnToField": "map_load",
     "CB2_ReturnToFieldLocal": "map_load",
     "CB2_ReturnToFieldWithOpenMenu": "map_load",

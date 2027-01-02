@@ -696,6 +696,12 @@ profiles:
           - "ui_survey: historical local validation over 1279 raw mGBA states of this ROM in local RAM fixtures (RAM images), 2026-10-08: seen as gMain.callback2 in 1 states"
           - "rom_pool_refs: historical local validation on the host ROM (read-only), literal pool of CB2_LoadMap holds its pointer; CB2_LoadMap2 holds CB2_Overworld"
           - "ui_probe: historical local validation, real inputs on the real emulator via EmulatorActor, 2026-10-08, scenario overworld_warp: callback2 for the frames before the field resumes"
+      CB2_ChangeMapMain:
+        address: 0x080C9BD0
+        source: "derived 2027-01-02 (Coach): live scene.unknown after a Silph Co 1F map transition showed gMain.callback2 = fn:0x080C9BD0 with one task fn:0x080CA190; in the ROM this function is push {lr} + four BL + pop + bx lr sitting 44 bytes before CB2_DoChangeMap (0x080C9BFC) with VBC_ChangeMapVBlank (three BL) between them, the source order of src/fldeff_flash.c (CB2_ChangeMapMain, VBC_ChangeMapVBlank, CB2_DoChangeMap)"
+        verified_by:
+          - "rom bytes: 0x080C9BD0 = push {lr}; BL 0x8077576, BL 0x8006B5A, BL 0x8006BA6, BL 0x80704CE (RunTasks, AnimateSprites, BuildOamBuffer, UpdatePaletteFade); pop; bx lr; the next function (0x080C9BEA) has three BL = VBC_ChangeMapVBlank, then CB2_DoChangeMap at 0x080C9BFC"
+          - "live: issue #1079 incident states (live-1234 10:45:40Z, live-1242 10:52:52Z) read gMain.callback2 as fn:0x080C9BD0 during the Silph Co 1F entrance transition"
       CB2_DoChangeMap:
         address: 0x080C9BFC
         source: "earlier AIMD Labs runtime reference: live pokemon-agent b49c8d9 firered/symbols.py CB2_DO_CHANGE_MAP (claims pret pokefirered.sym 338ec9d95); decomp: CB2_DoChangeMap (src/field_fadetransition.c?)"
