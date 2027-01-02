@@ -57,7 +57,7 @@ def test_press_requests_are_parsed_to_the_shared_walk_id(raw, expected):
         {"direction": "a", "duration": 1},  # no confirm button through press
         {"direction": "start", "duration": 1},
         {"direction": "left", "duration": 0},
-        {"direction": "left", "duration": 9},
+        {"direction": "left", "duration": 13},
         {"direction": "left", "duration": True},
         {"direction": "left", "duration": 1.5},
         {"direction": "left", "duration": 1, "button": "A"},
@@ -70,7 +70,7 @@ def test_malformed_or_non_dpad_requests_are_refused(raw):
 
 def test_only_canonical_walk_ids_count_as_a_press():
     assert direct.parse_option_id("ctl:walk:W:3") == ("W", 3)
-    for other in ("ctl:walk:W:0", "ctl:walk:W:9", "ctl:walk:NE:1", "ctl:walk:W:01",
+    for other in ("ctl:walk:W:0", "ctl:walk:W:13", "ctl:walk:NE:1", "ctl:walk:W:01",
                   "ctl:press:a", "ctl:face:W", "warp:3:61:0"):  # fmt: skip
         assert direct.parse_option_id(other) is None
 
